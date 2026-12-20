@@ -5,33 +5,38 @@ import SwiftUI
 
 struct PastePreferencesView: View {
     @ObservedObject var permission: PastePermission
-    let slots: String
-    @State var showOptions = false
+    @State var inspected = false
     @State private var confirmReset = false
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    status.fixedSize()
-                    Spacer()
-                    diagnosticsButton.fixedSize()
+            status
+            PreferenceActions {
+                primaryAction
+                checkButton
+                if !permission.allowed {
+                    Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }
                 }
-                VStack(alignment: .leading, spacing: 8) { status; diagnosticsButton }
             }
-            if !permission.allowed || permission.restartNeeded { primaryAction }
             recoveryStatus
+            if inspected {
+                Text(verbatim: permission.diagnosticText)
+                    .textSelection(.enabled).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(L10n.tr("Диагностика доступа"))
+                    .accessibilityValue(permission.diagnosticText)
+            }
+            Divider()
+            PreferenceActions {
+                Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }
+                Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+            }
+            resetButton
         }
-        .sheet(isPresented: $showOptions) { diagnostics }
         .onAppear { permission.refresh() }
         .onReceive(timer) { _ in permission.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await permission.checkAgain() } }
-    }
-
-    private var diagnosticsButton: some View {
-        Button(L10n.tr("Диагностика доступа")) { showOptions = true }
-            .help(L10n.tr("Автовставка") + " · " + slots)
     }
 
     private var status: some View {
@@ -60,7 +65,7 @@ struct PastePreferencesView: View {
 
     private var checkButton: some View {
         Button(permission.checking ? L10n.tr("Проверяем…") : L10n.tr("Проверить доступ")) {
-            Task { await permission.checkAgain(force: true) }
+            Task { await permission.checkAgain(force: true); inspected = true }
         }.disabled(permission.checking)
     }
 
@@ -70,43 +75,16 @@ struct PastePreferencesView: View {
         }
     }
 
-    private var diagnostics: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("Диагностика доступа")).font(.headline).accessibilityAddTraits(.isHeader)
-            status
-            PreferenceActions {
-                primaryAction
-                checkButton
-                if !permission.allowed {
-                    Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }
+    private var resetButton: some View {
+        Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) { confirmReset = true }
+            .confirmationDialog(L10n.tr("Сбросить разрешение только Lenta"), isPresented: $confirmReset) {
+                Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) {
+                    Task { await permission.resetAccess() }
                 }
+                Button(L10n.tr("Отменить"), role: .cancel) {}
+            } message: {
+                Text(L10n.tr("Используйте сброс, только если обычная проверка и перезапуск не помогли. Новое разрешение подтверждается в настройках macOS."))
             }
-            recoveryStatus
-            Divider()
-            ScrollView {
-                Text(permission.diagnosticText)
-                    .font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: 126)
-            PreferenceActions {
-                Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }
-                Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-            }
-            Divider()
-            PreferenceActions {
-                Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) { confirmReset = true }
-                    .confirmationDialog(L10n.tr("Сбросить разрешение только Lenta"), isPresented: $confirmReset) {
-                        Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) {
-                            Task { await permission.resetAccess() }
-                        }
-                        Button(L10n.tr("Отменить"), role: .cancel) {}
-                    } message: {
-                        Text(L10n.tr("Используйте сброс, только если обычная проверка и перезапуск не помогли. Новое разрешение подтверждается в настройках macOS."))
-                    }
-                Button(L10n.tr("Закрыть")) { showOptions = false }.keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 460)
+            .buttonStyle(.borderless).font(.callout)
     }
 }

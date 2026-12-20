@@ -144,7 +144,12 @@ import UniformTypeIdentifiers
     @Published var keepDuplicates = false {
         didSet { settingsDefaults.set(keepDuplicates, forKey: "history.keepDuplicates") }
     }
-    @Published var editingRule: SmartCollection?
+    private(set) var editingRuleStamp: Stamp?
+    @Published var editingRule: SmartCollection? {
+        didSet {
+            editingRuleStamp = editingRule.flatMap { collectionCatalog.organization?.smartCollectionStamp(id: $0.id) }
+        }
+    }
     func beginSmartCollection(name: String = "") {
         let rule = selectedRule
         editingRule = SmartCollection(name: name, query: rule?.query ?? query, filter: rule?.filter ?? filter)
@@ -402,7 +407,7 @@ import UniformTypeIdentifiers
             historySearchIndex = HistorySearchIndex()
             cachedSearch = nil
             scheduleOCRUpdate()
-            if hasTextSearch { refreshTextSearch(historyChanged: true) }
+            if hasTextSearch || selectedRule?.smartFilter.usesDomains == true { refreshTextSearch(historyChanged: true) }
         }
     }
     private var ocrScheduleTask: Task<Void,Never>?
@@ -431,6 +436,16 @@ import UniformTypeIdentifiers
     private var cachedSearch: (section: String, query: String, filter: ClipFilter, order: [UUID], chronological: Bool, timeBucket: Int, result: [Clip])?
     @Published private(set) var searching = false
     private var textMatches: [Clip]?
+    private var alternateMatches: [Clip]?
+    private(set) var layoutAlternative: String?
+    var effectiveSearchQuery: String {
+        if let layoutAlternative { return layoutAlternative }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? (selectedRule?.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : term
+    }
+    // A cached text index is independent of collection rules. Filter its results
+    // afterwards so an identical query in a different collection stays correct.
+    private var backgroundRule: SmartFilter?
     private var imagesIndexedDuringSearch = Set<UUID>()
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
@@ -441,6 +456,11 @@ import UniformTypeIdentifiers
         let query: String
         let recognized: [UUID: LocalTextIndex.Entry]
         var ruleQuery = ""
+
+        func alternate() -> Self? {
+            guard let replacement = SearchLayout.alternative(for: query) else { return nil }
+            return Self(query: replacement, recognized: recognized, ruleQuery: ruleQuery)
+        }
 
         func recognizedText(_ clip: Clip) -> String? {
             guard let entry = recognized[clip.id], entry.fingerprint == clip.content?.value.fingerprint else { return nil }
@@ -455,6 +475,19 @@ import UniformTypeIdentifiers
                 return recognizedText(clip)?.localizedStandardContains(term) == true
             }
             return contains(ruleQuery) && contains(query)
+        }
+    }
+
+    // Domain-only rules can reject records before sorting a cold history.
+    // These results must never populate the index keyed only by text.
+    nonisolated static func matchingRule(_ input: HistorySearchIndex.Input, rule: SmartFilter, now: Date) throws -> [Clip] {
+        func matches(_ clip: Clip) throws -> Bool {
+            try Task.checkCancellation()
+            return rule.matches(clip, now: now)
+        }
+        switch input {
+        case .cold(let replica): return try replica.visible(matching: matches)
+        case .ordered(let records): return try records.filter(matches)
         }
     }
 
@@ -491,7 +524,8 @@ import UniformTypeIdentifiers
 
     private func refreshTextSearch(historyChanged: Bool = false) {
         cachedSearch = nil
-        let background = hasTextSearch && needsBackgroundSearch
+        let rule = selectedRule?.smartFilter
+        let background = (hasTextSearch || rule?.usesDomains == true) && needsBackgroundSearch
         // Writes during debounce are included in the snapshot. Writes during
         // the scan are picked up by one follow-up after publishing its results.
         if historyChanged && background && searchTask != nil { return }
@@ -500,7 +534,12 @@ import UniformTypeIdentifiers
         searchTask = nil
         let generation = UUID()
         searchGeneration = generation
-        if !historyChanged || !background { textMatches = nil }
+        backgroundRule = background ? rule : nil
+        if !historyChanged || !background {
+            textMatches = nil
+            alternateMatches = nil
+            layoutAlternative = nil
+        }
         guard background else {
             if searching { searching = false }
             return
@@ -508,29 +547,48 @@ import UniformTypeIdentifiers
         if !searching { searching = true }
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
-            guard let (search, input, revision, snapshot) = await self?.searchInputs(generation: generation) else { return }
+            guard let (search, input, revision, snapshot, saved, temporary) = await self?.searchInputs(generation: generation) else { return }
             do {
                 var index = snapshot
-                let matches = try index.search(input, query: search.query, rule: search.ruleQuery,
-                                               recognized: search.recognizedText, matches: search.matches)
+                let now = Date()
+                func collect(_ text: TextSearch) throws -> [Clip] {
+                    if text.query.isEmpty, text.ruleQuery.isEmpty, let saved {
+                        return try AppModel.matchingRule(input, rule: saved, now: now)
+                    }
+                    let hits = try index.search(input, query: text.query, rule: text.ruleQuery,
+                                                recognized: text.recognizedText, matches: text.matches)
+                    guard let saved, saved.active else { return hits }
+                    return try hits.filter { clip in
+                        try Task.checkCancellation()
+                        return saved.matches(clip, now: now)
+                    }
+                }
+                let matches = try collect(search)
+                var alternative: [Clip]?
+                if let alternate = search.alternate(),
+                   !matches.contains(where: { temporary.matches($0, now: now) }) {
+                    alternative = try collect(alternate)
+                }
                 try Task.checkCancellation()
-                await self?.finishTextSearch(matches, generation: generation, snapshotRevision: revision, index: index)
+                await self?.finishTextSearch(matches, alternative: alternative, generation: generation, temporary: temporary,
+                                             snapshotRevision: revision, index: index)
             } catch { return }
         }
     }
 
     // Taking the snapshot after debounce avoids copying the replica on each intervening write.
-    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex)? {
+    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex, SmartFilter?, ClipFilter)? {
         guard generation == searchGeneration else { return nil }
         // Earlier OCR completions are already part of this snapshot.
         imagesIndexedDuringSearch.removeAll()
         let input = cachedLibrary.map { HistorySearchIndex.Input.ordered($0.visible) } ?? .cold(replica)
-        return (currentTextSearch, input, revision, historySearchIndex)
+        return (currentTextSearch, input, revision, historySearchIndex, backgroundRule, filter)
     }
 
-    private func finishTextSearch(_ matches: [Clip], generation: UUID, snapshotRevision: Int, index: HistorySearchIndex) {
+    private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, generation: UUID, temporary: ClipFilter, snapshotRevision: Int, index: HistorySearchIndex) {
         guard searchGeneration == generation else { return }
         textMatches = matches
+        alternateMatches = alternative
         // A touched card may have moved. Never insert into the old order
         // using a new timestamp. The follow-up scan includes the new index.
         if snapshotRevision == revision {
@@ -540,11 +598,13 @@ import UniformTypeIdentifiers
         imagesIndexedDuringSearch.removeAll()
         searchTask = nil
         cachedSearch = nil
-        if snapshotRevision != revision {
+        if snapshotRevision != revision || (temporary != filter && alternative == nil &&
+            currentTextSearch.alternate() != nil && !matches.contains(where: { filter.matches($0) })) {
             refreshTextSearch(historyChanged: true)
             objectWillChange.send()
         } else {
             searching = false
+            if !marked.isEmpty { marked.formIntersection(clips.map(\.id)) }
         }
         reconcileSearchSelection()
     }
@@ -561,6 +621,21 @@ import UniformTypeIdentifiers
               let content = clip.content?.value, textIndex.enabled, let entry = textIndex.entries[id],
               entry.fingerprint == content.fingerprint else { return }
         let search = currentTextSearch
+        guard backgroundRule?.matches(clip) != false else { return }
+        // A new literal hit always takes precedence over converted text.
+        // Keep both sets separate so a late image never mixes the two.
+        if let alternate = search.alternate(),
+           (entry.text.localizedStandardContains(alternate.query) ||
+            (!alternate.ruleQuery.isEmpty && entry.text.localizedStandardContains(alternate.ruleQuery))),
+           alternate.matches(clip) {
+            if let existing = alternateMatches {
+                let position = LibrarySnapshot.position(clip, in: existing)
+                if position == existing.count || existing[position].id != id {
+                    alternateMatches?.insert(clip, at: position)
+                    cachedSearch = nil
+                }
+            }
+        }
         let hitQuery = !search.query.isEmpty && entry.text.localizedStandardContains(search.query)
         let hitRule = !search.ruleQuery.isEmpty && entry.text.localizedStandardContains(search.ruleQuery)
         guard hitQuery || hitRule else { return }
@@ -618,7 +693,16 @@ import UniformTypeIdentifiers
         if let cachedLibrary { return cachedLibrary }
         let value = LibrarySnapshot(replica: replica); cachedLibrary = value; return value
     }
-    @Published var filter = ClipFilter() { didSet { if !openingSection, filter != oldValue { resetResultSelection() } } }
+    @Published var filter = ClipFilter() {
+        didSet {
+            guard !openingSection, filter != oldValue else { return }
+            resetResultSelection()
+            if clips.isEmpty, !searching, alternateMatches == nil, currentTextSearch.alternate() != nil,
+               needsBackgroundSearch {
+                refreshTextSearch(historyChanged: true)
+            }
+        }
+    }
     func resetResultSelection() {
         if !marked.isEmpty { marked = [] }
         selected = clips.first?.id
@@ -1344,7 +1428,7 @@ import UniformTypeIdentifiers
         let order = savedOrder(in: section), chronological = chronologicalSections.contains(collectionIdentity(section) ?? section)
         let timeBucket = hasTimeFilter ? Int(Date().timeIntervalSince1970 / 60) : 0
         if let cache = cachedSearch, cache.section == section, cache.query == query, cache.filter == filter, cache.order == order, cache.chronological == chronological, cache.timeBucket == timeBucket { return cache.result }
-        let now = Date(), textSearch = hasTextSearch
+        let now = Date(), textSearch = hasTextSearch || backgroundRule != nil
         let matches: [Clip]
         if !textSearch {
             matches = orderedRecords(in: section)
@@ -1365,18 +1449,29 @@ import UniformTypeIdentifiers
             matches = library.visible.filter(search.matches)
             textMatches = matches
         }
-        let savedFilter = selectedRule?.smartFilter
+        let savedFilter = backgroundRule == nil ? selectedRule?.smartFilter : nil
         let cacheable = savedFilter.flatMap { $0.usesDomains && $0.period == .all ? $0 : nil }
         if domainRule != cacheable {
             domainRule = cacheable
             domainMatches.removeAll()
         }
-        var result = matches
-        if filter.active || savedFilter?.active == true {
-            result = matches.filter { clip in
+        func scoped(_ rows: [Clip]) -> [Clip] {
+            guard filter.active || savedFilter?.active == true else { return rows }
+            return rows.filter { clip in
                 guard filter.matches(clip, now: now) else { return false }
                 if let cacheable { return matchesDomainRule(clip, rule: cacheable, now: now) }
                 return savedFilter?.matches(clip, now: now) != false
+            }
+        }
+        var result = scoped(matches)
+        layoutAlternative = nil
+        if result.isEmpty, textSearch, !searching, let alternate = currentTextSearch.alternate() {
+            if alternateMatches == nil && !needsBackgroundSearch {
+                alternateMatches = library.visible.filter(alternate.matches)
+            }
+            if let alternateMatches {
+                result = scoped(alternateMatches)
+                if !result.isEmpty { layoutAlternative = alternate.query }
             }
         }
         if section == "История", !textSearch, let ids = collectionCatalog.organization?.pinnedIDs, !ids.isEmpty {
@@ -1539,6 +1634,7 @@ import UniformTypeIdentifiers
         maintenanceTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 if let self, self.hasTimeFilter {
+                    if self.backgroundRule != nil { self.refreshTextSearch(historyChanged: true) }
                     self.cachedSearch = nil
                     self.marked.formIntersection(self.clips.map(\.id))
                     self.reconcileSearchSelection()

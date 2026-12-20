@@ -20,6 +20,9 @@ struct PreferencesView: View {
     @State private var confirmCleanup = false
     @State private var keyboardError: (action: ShortcutAction, message: String)?
     @State private var retention = RetentionSelection()
+    @State private var settingsQuery = ""
+    @State private var jump: SettingsDestination.Jump?
+    @FocusState private var finding: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,25 +42,7 @@ struct PreferencesView: View {
             HStack(spacing: 0) {
                 sidebar
                 Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(L10n.tr(page.rawValue))
-                            .font(model.theme.typeface(21, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                        switch page {
-                        case .general: general
-                        case .sync: synchronization
-                        case .privacy: privacy
-                        case .mouse: MousePreferencesView(mouse: model.mouse)
-                        case .keyboard: keyboard
-                        case .data:
-                            storage
-                            FullArchivePreferencesView(model: model)
-                            BackupPreferencesView(model: model)
-                        case .updates: UpdatePreferencesView(updater: model.updates)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
-                        .background(ThinScrollbars(identifier: "lenta.settings.content"))
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
+                detailPane
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 560, minHeight: 500)
@@ -68,6 +53,9 @@ struct PreferencesView: View {
         .environment(\.locale, L10n.locale)
         .onAppear {
             deviceNameDraft = model.deviceName
+            if showPasteOptions {
+                reveal(SettingsDestination(page: .general, heading: L10n.tr("Автовставка"), label: L10n.tr("Диагностика доступа")))
+            }
             guard startGoogleSignIn else { return }
             startGoogleSignIn = false
             if page == .sync, auth.configured, !auth.connected { connectGoogle() }
@@ -77,15 +65,72 @@ struct PreferencesView: View {
         .sheet(isPresented: $showingStorage) { StorageManagementView(model: model) }
     }
 
+    private var detailPane: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(L10n.tr(page.rawValue))
+                        .font(model.theme.typeface(21, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    switch page {
+                    case .general: general
+                    case .sync: synchronization
+                    case .privacy: privacy
+                    case .mouse: MousePreferencesView(mouse: model.mouse)
+                    case .keyboard: keyboard
+                    case .data:
+                        storage
+                        FullArchivePreferencesView(model: model)
+                        BackupPreferencesView(model: model)
+                    case .updates: UpdatePreferencesView(updater: model.updates).id(L10n.tr("Обновления"))
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
+                    .background(ThinScrollbars(identifier: "lenta.settings.content"))
+            }
+            .environment(\.settingsHighlight, jump?.target.page == .updates
+                ? "Lenta \(model.updates.currentVersion)" : jump?.target.heading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
+            .task(id: jump) {
+                guard let ticket = jump, ticket.target.page == page else { return }
+                await Task.yield()
+                guard !Task.isCancelled, jump == ticket else { return }
+                reader.scrollTo(ticket.target.heading, anchor: .top)
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, jump == ticket { jump = nil }
+            }
+        }
+    }
+
+    private func reveal(_ target: SettingsDestination) {
+        settingsQuery = ""
+        finding = false
+        page = target.page
+        jump = .init(target: target)
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 BrandMark(size: 28)
                 Text("Lenta").font(model.theme.typeface(17, weight: .semibold))
-            }.padding(.horizontal, 8).padding(.bottom, 14)
+            }.padding(.horizontal, 8).padding(.bottom, 8)
+            SettingsFindField(query: $settingsQuery, focused: $finding, manualOrder: !model.historyOrder.isEmpty,
+                              icon: pageIcon, reveal: reveal)
+            if settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ScrollView {
+                    pages
+                }.scrollIndicators(.hidden)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 16)
+        .frame(width: 178).frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.primary.opacity(0.029))
+    }
+
+    private var pages: some View {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(Page.allCases, id: \.self) { item in
                 if item == .mouse || item == .data { Divider().padding(.vertical, 6) }
-                Button { page = item } label: {
+                Button { jump = nil; finding = false; page = item } label: {
                     HStack(spacing: 8) {
                         Image(systemName: pageIcon(item)).frame(width: 17)
                             .foregroundStyle(page == item ? style.accent : Color.secondary)
@@ -100,11 +145,7 @@ struct PreferencesView: View {
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected : [])
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).padding(.vertical, 18)
-        .frame(width: 178).frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.029))
     }
 
     private var googleBusy: Bool {
@@ -112,7 +153,6 @@ struct PreferencesView: View {
         model.onboardingDriveFolder || auth.signingIn || model.reconnectingGoogleDrive
     }
 
-    @State private var showingDriveDetails = false
 
     private func googleRecoveryTitle(_ scope: GoogleOAuth.RecoveryScope) -> String {
         switch scope {
@@ -169,9 +209,6 @@ struct PreferencesView: View {
                 Divider()
                 SettingsSwitch(title: L10n.tr("Сохранять повторные копии отдельно"), isOn: $model.keepDuplicates, hint: L10n.tr("Если выключить, повторное копирование поднимет прежнюю карточку в начало истории. Если включить, появится ещё одна карточка."))
             }
-            SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")) {
-                PastePreferencesView(permission: model.pastePermission, slots: model.shortcuts.binding(.slots).title, showOptions: showPasteOptions)
-            }
             SettingsCard(L10n.tr("Вид панели"), icon: "rectangle.bottomthird.inset.filled", help: L10n.tr("Задержите указатель в выбранном углу, чтобы открыть ленту. Задержка помогает избежать случайных открытий.")) {
                 SettingsSwitch(title: L10n.tr("Показывать левое меню"), isOn: Binding(
                     get: { !model.sidebarCollapsed }, set: { model.sidebarCollapsed = !$0 }
@@ -209,6 +246,9 @@ struct PreferencesView: View {
                     caption(L10n.tr("Перезапустите Lenta, чтобы применить язык."))
                     Button(L10n.tr("Перезапустить Lenta")) { model.pastePermission.restartApplication() }
                 }
+            }
+            SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")) {
+                PastePreferencesView(permission: model.pastePermission, inspected: showPasteOptions)
             }
             if !model.historyOrder.isEmpty {
                 SettingsCard(L10n.tr("История"), icon: "clock", help: L10n.tr("Ручной порядок сохраняется при переключении сортировки. Новые записи появляются первыми.")) {
@@ -269,6 +309,10 @@ struct PreferencesView: View {
                     Text(L10n.tr("Бессрочно")).tag(0); Text(L10n.tr("Сутки")).tag(1); Text(L10n.tr("Неделю")).tag(7)
                     Text(L10n.tr("Месяц")).tag(30); Text(L10n.tr("Три месяца")).tag(90); Text(L10n.tr("Год")).tag(365)
                 }.labelsHidden()
+            }
+            Divider()
+            PreferenceControl(title: L10n.tr("Лимит обычной истории")) {
+                HistoryLimitPicker(model: model).labelsHidden().disabled(retention.pending != nil || confirmCleanup)
             }
             if let pending = retention.pending {
                 Text(L10n.tr("Под удаление могут попасть записи этого Mac ({0}). Избранное и коллекции сохранятся.",
@@ -412,15 +456,17 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder private var driveDetails: some View {
-        if canConfigureDrive {
+        Group {
             SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
                 deviceName
-                if model.canUseGoogleDrive {
-                    Button(L10n.tr("Сохранить имя Mac")) {
-                        do { try model.saveDeviceName(deviceNameDraft); feedback(L10n.tr("Имя сохранено.")); Task { await model.synchronize() } }
-                        catch { feedback(error.localizedDescription, error: true) }
-                    }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
-                }
+                Button(L10n.tr("Сохранить имя Mac")) {
+                    do {
+                        try model.saveDeviceName(deviceNameDraft)
+                        deviceNameDraft = model.deviceName
+                        feedback(L10n.tr("Имя сохранено."))
+                        if model.canUseGoogleDrive { Task { await model.synchronize() } }
+                    } catch { feedback(error.localizedDescription, error: true) }
+                }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
             }
             SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
                 if model.canUseGoogleDrive {
@@ -441,7 +487,7 @@ struct PreferencesView: View {
                         .disabled(googleBusy || model.temporaryStorage)
                 }
                 if !model.sharedFolderNeedsConsent && model.pairingReview == nil { trustWarning }
-            }
+            }.disabled(!canConfigureDrive)
         }
     }
 
@@ -485,17 +531,8 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 16) {
             drivePreferences
             sharedSettings
-            if !auth.signingIn && !model.reconnectingGoogleDrive {
-                DisclosureGroup(isExpanded: $showingDriveDetails) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        driveDetails
-                        deviceStorage
-                    }.padding(.top, 8)
-                } label: {
-                    Text(canConfigureDrive ? L10n.tr("Имя Mac, папка и устройства") : L10n.tr("Хранилище устройств"))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            driveDetails.disabled(auth.signingIn || model.reconnectingGoogleDrive)
+            deviceStorage
         }
     }
 
@@ -628,7 +665,7 @@ struct PreferencesView: View {
         guard auth.configured, !googleBusy, !model.temporaryStorage else { return }
         do { try model.saveDeviceName(deviceNameDraft) }
         catch {
-            showingDriveDetails = true
+            reveal(SettingsDestination(page: .sync, heading: L10n.tr("Имя этого Mac"), label: L10n.tr("Имя этого Mac")))
             feedback(error.localizedDescription, error: true)
             return
         }

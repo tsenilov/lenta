@@ -19,7 +19,7 @@ struct StorageManagementView: View {
     }
 
     private enum Action {
-        case erase(Set<UUID>), discard([TrashItem]), limit(Int), merge(HistoryStorage.DuplicateGroup)
+        case erase(Set<UUID>), discard([TrashItem]), merge(HistoryStorage.DuplicateGroup)
         var message: String {
             switch self {
             case .merge(let group):
@@ -29,13 +29,10 @@ struct StorageManagementView: View {
                 return L10n.tr("Карточки исчезнут со всех устройств без корзины. Выбрано: {0}.", arguments: [String(ids.count)])
             case .discard(let items):
                 return L10n.tr("Восстановить из корзины будет невозможно. Выбрано: {0}.", arguments: [String(items.count)])
-            case .limit(let size):
-                return L10n.tr("При превышении {0} ГБ давно не использованные карточки будут удаляться со всех устройств без корзины.", arguments: [String(size)])
             }
         }
         var label: String {
             if case .merge = self { return L10n.tr("Объединить") }
-            if case .limit = self { return L10n.tr("Включить лимит") }
             return L10n.tr("Удалить навсегда")
         }
     }
@@ -72,7 +69,6 @@ struct StorageManagementView: View {
                 case .merge(let group): model.mergeDuplicates(group)
                 case .erase(let ids): model.eraseStorageSelection(ids); selected = []
                 case .discard(let records): model.discardTrash(records)
-                case .limit(let size): model.setHistoryLimit(size)
                 }
             }
         } message: { Text($0.message) }
@@ -109,13 +105,7 @@ struct StorageManagementView: View {
                 }
             }.font(.callout)
             Divider()
-            Picker(L10n.tr("Лимит обычной истории"), selection: Binding(get: { model.historyLimitGB }, set: { value in
-                if value == 0 { model.setHistoryLimit(0) }
-                else if model.historyLimitGB != value { confirmation = .limit(value) }
-            })) {
-                Text(L10n.tr("Без лимита")).tag(0)
-                ForEach([5, 10, 20], id: \.self) { Text(L10n.tr("{0} ГБ", arguments: [String($0)])).tag($0) }
-            }.fixedSize()
+            HistoryLimitPicker(model: model)
             Text(L10n.tr("Избранное, коллекции и закреплённые карточки защищены. Сначала показаны самые крупные."))
                 .font(.caption).foregroundStyle(.secondary)
             List(listing.rows) { row in
@@ -243,6 +233,30 @@ struct StorageManagementView: View {
                 let current = try await model.trashItems()
                 if !Task.isCancelled { items = current }
             } catch { model.error = error.localizedDescription }
+        }
+    }
+}
+
+/// Reuse exactly the same confirmation policy in settings and the disk manager.
+struct HistoryLimitPicker: View {
+    @ObservedObject var model: AppModel
+    @State private var proposed: Int?
+
+    var body: some View {
+        Picker(L10n.tr("Лимит обычной истории"), selection: Binding(get: { model.historyLimitGB }, set: { value in
+            if value == 0 { model.setHistoryLimit(0) }
+            else if model.historyLimitGB != value { proposed = value }
+        })) {
+            Text(L10n.tr("Без лимита")).tag(0)
+            ForEach([5, 10, 20], id: \.self) { Text(L10n.tr("{0} ГБ", arguments: [String($0)])).tag($0) }
+        }.fixedSize()
+        .alert(L10n.tr("Включить лимит"), isPresented: Binding(
+            get: { proposed != nil }, set: { if !$0 { proposed = nil } }
+        ), presenting: proposed) { size in
+            Button(L10n.tr("Отмена"), role: .cancel) {}
+            Button(L10n.tr("Включить лимит"), role: .destructive) { model.setHistoryLimit(size) }
+        } message: { size in
+            Text(L10n.tr("При превышении {0} ГБ давно не использованные карточки будут удаляться со всех устройств без корзины.", arguments: [String(size)]))
         }
     }
 }

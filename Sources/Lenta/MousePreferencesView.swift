@@ -47,11 +47,10 @@ struct MousePreferencesView: View {
                 SettingsSwitch(title: reverseTitle, isOn: $mouse.reverse, hint: reverseHelp)
                 Divider()
                 SettingsSwitch(title: L10n.tr("Плавная прокрутка колесом"), isOn: $mouse.smooth, hint: scrollingHelp)
-                if mouse.smooth {
-                    VStack(alignment: .leading, spacing: 10) {
-                        wheelSettings
-                    }.padding(.leading, 14)
-                }
+                Divider()
+                VStack(alignment: .leading, spacing: 10) {
+                    wheelSettings
+                }.disabled(!mouse.smooth)
                 Divider()
                 Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }
                     .frame(maxWidth: .infinity, alignment: .trailing)

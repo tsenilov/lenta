@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.37 · build 57**
+**Lenta 0.5.38 · build 58**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -90,6 +90,8 @@ A regular mouse wheel over the card viewport scrolls it horizontally; over the
 sidebar it scrolls the whole destination list vertically. Trackpad axes remain native.
 The optional mouse module’s own smoothed wheel frames also follow this routing.
 
+Available settings are visible on their pages. Press **⌘F** to focus the local search in the left pane. Selecting a result opens and highlights its group. Escape clears the search.
+
 Hover over **?** next to a settings group for a short tip. Click **?** for the full explanation. Press Esc or click outside to close it.
 
 ## 4. Preview and compound content
@@ -152,6 +154,8 @@ Right-click a card and choose **Rename…** to give it a searchable title of up 
 4. Open the collection and enter a narrower search, such as “Berlin” inside “Tickets”. The search field and temporary filters refine the results while keeping the saved rule intact. Clear the field or press Esc. If multiple cards are selected, the first Esc clears the selection.
 5. To change the rule, use the edit button near the result count or right-click the collection. Relative dates roll forward automatically.
 
+If another Mac changes or deletes the smart collection while you edit it and that change arrives before you save, accept it or save your draft under a new name.
+
 In the smart collection editor, select multiple source apps from **Application**. Open **Advanced** to enter comma-separated domains such as `example.org, example.net`. Subdomains match too. Exclude `ads.example.org` to skip advertising links. You can also exclude apps.
 
 Choose **All conditions** to require every filter, or **Any condition** to match just one. Search text and exclusions always apply. Earlier versions preserve advanced rules when syncing. Viewing their results requires 0.5.37 or later.
@@ -177,7 +181,11 @@ explicitly deleting a card; read the confirmation for the chosen action.
 
 ## 6. Search and filters
 
-**⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings.
+**⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings. Use the scope menu to search everywhere, in favorites, in a regular or smart collection, or in a device’s history. Matches are highlighted.
+
+Press **⌘Y** to preview a result. Close the preview to return to your search. **⇧↵** pastes plain text by default and follows the binding in Shortcuts.
+
+If there are no direct matches, search tries the other keyboard layout, Russian or English. Your typed query stays unchanged.
 
 Search spans all loaded histories, favorites and collections. Each card appears once.
 Select a section to clear the query or use the arrow in the search field to restore it.
@@ -289,7 +297,7 @@ Open **Settings → Data and backups → Disk space and Trash…**. The largest 
 
 **Duplicates** groups exact copies in this Mac’s history. Preview a group and choose **Merge**. After confirmation, Lenta keeps the most recently used card or the protected copies. Favorites, pins, renamed cards, cards in regular collections and the last 50 deliveries per sender are protected. Other copies remain in local Trash for seven days. Deletions sync across devices.
 
-The optional 5, 10 or 20 GB limit removes least recently used regular cards on this Mac first. Favorites, pinned cards and cards in regular collections are protected. The default is unlimited.
+You can set a limit directly in **Data and backups**. The optional 5, 10 or 20 GB limit removes least recently used regular cards on this Mac first. Favorites, pinned cards and cards in regular collections are protected. The default is unlimited.
 
 Manual deletion from the shelf keeps an encrypted copy on this Mac for seven days. Right-click **History → Trash**. Restoring a card creates a new entry. Temporary history, automatic cleanup and **Delete permanently** bypass Trash. Deletions sync, but other Macs receive no Trash copy. Old backups remain unchanged.
 
@@ -297,7 +305,7 @@ Manual deletion from the shelf keeps an encrypted copy on this Mac for seven day
 
 Google Drive sync is optional. The official release supports direct Google sign-in.
 
-1. Open **Settings → Sync**. Expand **Mac name, folder, and devices** if you want to give your Mac a recognizable name.
+1. Open **Settings → Sync**. Give your Mac a recognizable name directly on the page.
 2. Choose **Sign in with Google**.
 3. Select your Google account in the browser, authorize access and return to Lenta. Use the same account on each Mac.
 
@@ -327,7 +335,7 @@ Turn the switch off on any Mac to keep its current settings and customize it ind
 
 In the sidebar, a clock means waiting, circular arrows mean syncing and a triangle means an error. A checkmark and time show the last successful sync. If Lenta reports incomplete sign-out, check the connection after restarting. Your local history and favorites stay on the Mac.
 
-Expand **Mac name, folder, and devices** for the Mac name, folder selection and device storage. The default is hidden **appDataFolder**, outside My Drive. Choose **Connect and choose a folder…** at first connection or **Sync a specific folder…**
+The Mac name, folder selection and device storage are available directly on the Sync page. The default is hidden **appDataFolder**, outside My Drive. Choose **Connect and choose a folder…** at first connection or **Sync a specific folder…**
 later to select a normal folder. Google grants separate limited folder access;
 Lenta checks that it belongs to the same account. Full-Drive access is not requested.
 
@@ -404,7 +412,7 @@ check the displayed status rather than expecting every image immediately.
 
 If the encrypted journal cannot open, the temporary session keeps newly recognized text in memory. The saved search index stays on disk until the journal opens again.
 
-In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (visible when smooth scrolling is on) and Defaults. App exclusions have their own section.
+In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (enabled when smooth scrolling is on) and Defaults. App exclusions have their own section.
 **Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
 values are preserved. Smoothness is now shown as a tuning value instead of
 milliseconds. Wheel frames now run independently of Lenta's interface thread, and
@@ -418,7 +426,7 @@ if scrolling is wrong; ordinary clipboard history is independent of it.
 
 ## 13. Permissions and updates
 
-General settings show Accessibility status and a diagnostic check. If macOS only
+In General settings, click **Check permission** to view diagnostics next to the Accessibility status. If macOS only
 recognizes permission in a new process, use the offered restart. Permission reset
 is an additional recovery action, not a requirement after every update.
 Lenta cannot grant itself system permission.

@@ -26,7 +26,9 @@ struct LibraryFilterButton: View {
             Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.disabled(!model.filter.active)
             Button(L10n.tr("Выбрать все показанные")) { model.markAll() }.disabled(model.clips.isEmpty)
         } label: {
-            Image(systemName: model.filter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            Label(L10n.tr("Тип, приложение и время копирования"),
+                  systemImage: model.filter.active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .labelStyle(.iconOnly)
                 .font(.system(size: 16))
                 .foregroundStyle(model.filter.active ? Color.accentColor : Color.secondary)
                 .frame(width: 30, height: 30)

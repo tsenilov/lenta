@@ -18,10 +18,38 @@ extension AppModel {
         smartCollection(in: section)
     }
     var activeRule: SmartCollection? { selectedRule }
-    func saveRule(_ rule: SmartCollection) throws {
+
+    enum RuleConflict {
+        case changed, deleted
+
+        var message: String {
+            switch self {
+            case .changed: return L10n.tr("Коллекция изменена. Укажите другое имя для копии.")
+            case .deleted: return L10n.tr("Коллекция удалена. Укажите другое имя для копии.")
+            }
+        }
+    }
+
+    func ruleConflict(for id: UUID) -> RuleConflict? {
+        guard editingRule?.id == id else { return nil }
+        let current = collectionCatalog.organization?.smartCollectionStamp(id: id)
+        guard current != editingRuleStamp else { return nil }
+        return current == nil ? .deleted : .changed
+    }
+
+    func saveRule(_ draft: SmartCollection, asCopy: Bool = false) throws {
+        // Recheck synchronously because the catalog can change before SwiftUI redraws.
+        let rule = SmartCollection(saving: draft, asCopy: asCopy)
+        if asCopy {
+            guard let original = editingRule, original.id == draft.id, original.normalizedName != rule.name else {
+                throw LentaError.message(L10n.tr("Укажите другое название коллекции."))
+            }
+        } else if let conflict = ruleConflict(for: draft.id) {
+            throw LentaError.message(conflict.message)
+        }
         guard rule.valid else { throw LentaError.message(L10n.tr("Укажите название и хотя бы одно условие поиска.")) }
-        guard !collections.contains(rule.name),
-              !smartCollections.contains(where: { $0.id != rule.id && $0.name == rule.name }) else {
+        guard !collections.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == rule.name }),
+              !smartCollections.contains(where: { $0.id != rule.id && $0.normalizedName == rule.name }) else {
             throw LentaError.message(L10n.tr("Коллекция с таким названием уже существует."))
         }
         try updateOrganization(.save(rule))
@@ -211,6 +239,8 @@ struct SmartCollectionEditor: View {
     }
 
     var body: some View {
+        let conflict = model.ruleConflict(for: draft.id)
+        let candidate = SmartCollection(saving: draft)
         VStack(alignment: .leading, spacing: 16) {
             Label(L10n.tr("Умная коллекция"), systemImage: "folder.badge.gearshape")
                 .font(.title3.weight(.semibold))
@@ -273,20 +303,33 @@ struct SmartCollectionEditor: View {
             if !draft.smartFilter.valid {
                 Text(L10n.tr("Проверьте домены и длину списка условий.")).font(.callout).foregroundStyle(.orange)
             }
-            if !expanded {
+            if let conflict {
+                Text(conflict.message).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !expanded {
                 Text(L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.orange) }
+            if conflict != nil { SmartMatchLabel(model: model, rule: draft) }
             HStack {
-                SmartMatchLabel(model: model, rule: draft)
+                if conflict == nil { SmartMatchLabel(model: model, rule: draft) }
                 Spacer()
-                Button(L10n.tr("Отмена")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(L10n.tr("Сохранить")) {
-                    do { try model.saveRule(draft); dismiss() }
+                if let conflict {
+                    Button(conflict == .deleted ? L10n.tr("Принять удаление") : L10n.tr("Принять изменения")) {
+                        dismiss()
+                    }
+                } else {
+                    Button(L10n.tr("Отмена")) { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                Button(conflict == nil ? L10n.tr("Сохранить") : L10n.tr("Сохранить копию")) {
+                    do { try model.saveRule(draft, asCopy: conflict != nil); dismiss() }
                     catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(!draft.valid)
+                }.keyboardShortcut(.defaultAction)
+                    .disabled(!candidate.valid || (conflict != nil && candidate.name == model.editingRule?.normalizedName))
             }
+            .onChange(of: conflict) { error = "" }
+            .onChange(of: draft.name) { error = "" }
         }.frame(width: 380).padding(22).onAppear {
             naming = true
             let conditions = draft.conditions

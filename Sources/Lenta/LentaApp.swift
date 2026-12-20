@@ -301,7 +301,7 @@ final class ClipboardPanel: NSPanel {
             let generation = self.pasteTargetGeneration
             self.previewController.show(clip, model: self.model, paste: { [weak self] item, plain in
                 guard let self, self.pasteTargetGeneration == generation,
-                      !returnToSearch || self.quickSearch.awaitingPreview,
+                      !returnToSearch || (self.quickSearch.awaitingPreview && self.quickTargetValid),
                       let current = self.model.replica.clips[clip.id], !current.deleted,
                       current.content?.value.fingerprint == clip.content?.value.fingerprint else {
                     throw LentaError.message(L10n.tr("Выберите доступные карточки."))
@@ -313,10 +313,7 @@ final class ClipboardPanel: NSPanel {
             }, onClose: { [weak self] in
                 guard let self else { return }
                 if returnToSearch {
-                    let valid = self.previousApp.map { app in
-                        !app.isTerminated && (self.previousWindow?.isFocused(in: app.processIdentifier) ?? true)
-                    } ?? true
-                    self.quickSearch.resumeAfterPreview(target: self.pasteTargetGeneration, targetValid: valid)
+                    self.quickSearch.resumeAfterPreview(target: self.pasteTargetGeneration, targetValid: self.quickTargetValid)
                 } else if returnToPanel { self.panel.makeKeyAndOrderFront(nil) }
             })
         }
@@ -566,6 +563,11 @@ final class ClipboardPanel: NSPanel {
         model.resetResultSelection()
         panel.makeKeyAndOrderFront(nil)
     }
+    private var quickTargetValid: Bool {
+        guard let app = previousApp else { return true }
+        return !app.isTerminated && (previousWindow?.isFocused(in: app.processIdentifier) ?? true)
+    }
+
     @objc private func toggleQuickSearch() {
         guard !previewController.resumeEditedDraft() else { return }
         if quickSearch.isVisible { quickSearch.dismiss(); return }
@@ -577,11 +579,13 @@ final class ClipboardPanel: NSPanel {
         rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
         previousApp = lastExternalApp
         let generation = pasteTargetGeneration
-        quickSearch.show(on: screen, model: model) { [weak self] clip in
+        let deliver: (Clip, Bool) -> Void = { [weak self] clip, plain in
             guard let self, self.pasteTargetGeneration == generation, self.quickSearch.isKeyWindow else { return }
             self.quickSearch.dismiss()
-            self.paste(clip, plain: false)
+            guard self.quickTargetValid else { return }
+            self.paste(clip, plain: plain)
         }
+        quickSearch.show(on: screen, model: model, paste: { deliver($0, false) }, plainPaste: { deliver($0, true) })
     }
 
     @objc private func schedulePause(_ sender: NSMenuItem) { model.pauseFor(minutes: sender.tag) }
@@ -897,6 +901,11 @@ struct ClipboardView: View {
                         .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if !model.marked.isEmpty { SelectionToolsView(model: model, pasteSeparated: pasteSeparated) }
+                if let alternative = model.layoutAlternative {
+                    Text(L10n.tr("Вариант раскладки „{0}“", arguments: [alternative]))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                        .padding(.horizontal, 20).padding(.bottom, 4)
+                }
                 if let rule = model.activeRule {
                     HStack(spacing: 6) {
                         Text(rule.name).lineLimit(1).truncationMode(.tail)
@@ -1090,7 +1099,8 @@ struct ClipboardView: View {
             model.selectCard(clip.id,modifiers:NSEvent.modifierFlags); searchFocused = false
         }) {
         ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
-                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil)
+                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil,
+                                        searchQuery: model.effectiveSearchQuery, recognized: model.textIndex.enabled ? model.textIndex.entries[clip.id] : nil)
                                         .clipped()
                                         .help(L10n.tr("Control + перетаскивание вверх скрывает Lenta и открывает поле под ней"))
                                         .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
@@ -1311,6 +1321,8 @@ struct ClipCard: View {
     var slotHint: String? = nil
     var cardWidth: CGFloat = 218
     var originLabel: String? = nil
+    var searchQuery = ""
+    var recognized: LocalTextIndex.Entry? = nil
     @State private var hovered = false
     @State private var previewImage: NSImage?
     private var kind: ClipKind { clip.content?.value.kind ?? .text }
@@ -1343,14 +1355,22 @@ struct ClipCard: View {
                 .help(clip.isFavorite ? L10n.tr("Убрать из избранного") : L10n.tr("В избранное"))
                 .accessibilityLabel(clip.isFavorite ? L10n.tr("Убрать из избранного") : L10n.tr("В избранное"))
             }.font(.system(size: 11))
-            if let title = clip.title?.value, !title.isEmpty {
+            if searchQuery.isEmpty, let title = clip.title?.value, !title.isEmpty {
                 Text(title).font(theme.typeface(cardWidth < 160 ? 13 : 15, weight: .semibold))
                     .lineLimit(cardWidth < 160 ? 1 : 2)
                     .truncationMode(.middle)
                     .help(title)
                     .layoutPriority(1)
             }
-            if snippet.composite {
+            if !searchQuery.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    SearchExcerpt(clip: clip, query: searchQuery, recognized: recognized)
+                        .font(theme.typeface(14)).lineSpacing(3).lineLimit(5).layoutPriority(1)
+                    if let image = previewImage {
+                        Image(nsImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if snippet.composite {
                 VStack(alignment: .leading, spacing: 6) {
                     if let image = previewImage { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 76).clipShape(RoundedRectangle(cornerRadius: 6)) }
                     if !snippet.body.isEmpty { Text(snippet.body).font(theme.typeface(13)).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading) }
@@ -1388,7 +1408,7 @@ struct ClipCard: View {
                 let image = await ClipThumbnail.image(id:clip.id,content:content)
                 guard !Task.isCancelled else { return }; previewImage = image
             }
-            .accessibilityElement(children: .contain).accessibilityLabel(snippet.accessibleName(kind))
+            .accessibilityElement(children: .contain).accessibilityLabel(searchQuery.isEmpty ? snippet.accessibleName(kind) : L10n.tr("Поиск"))
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

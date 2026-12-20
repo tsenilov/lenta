@@ -1,10 +1,8 @@
-Lenta 0.5.37 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.38 · macOS 14+ · Apple Silicon and Intel
 
-Collect links from specific domains in smart collections. Select multiple apps, add exclusions and match any or all of your filters.
-
-• Press ⌥⌘F in Quick Preview to replace one match or all matches. The original stays intact.
-• Add {{name}} and {{amount}} to templates. Fill in each field once when pasting.
-• The Text menu can offer to compose an email, call a number or show an address on a map.
-• Open Duplicates in Disk space and Trash to merge exact copies. You can recover them on this Mac for seven days.
+• Search highlights the matching passage. If there are no results, Lenta tries the other keyboard layout, English or Russian, and leaves your query intact.
+• Limit Quick search to favorites, a collection or a particular Mac. Press ⌘Y for preview or ⇧↵ to paste plain text.
+• If a change or deletion from another Mac reaches the smart collection you are editing, you can save your draft under a new name.
+• In Settings, press ⌘F and type a setting name. Select a result to open the page and highlight the group. Wheel, hot corner and sync controls are now visible directly on their pages.
 
 This build has no Apple Developer ID signature or notarization. macOS may ask you to confirm the first launch. Sparkle verifies in-app updates.

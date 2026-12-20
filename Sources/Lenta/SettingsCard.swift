@@ -63,6 +63,8 @@ struct SettingsHelpContent: View {
 }
 
 struct SettingsCard<Content: View>: View {
+    @Environment(\.settingsHighlight) private var highlight
+    @AccessibilityFocusState private var found
     @Environment(\.settingsTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -89,6 +91,10 @@ struct SettingsCard<Content: View>: View {
             HStack(spacing: 7) {
                 Image(systemName: icon).foregroundStyle(style.accent).frame(width: 16).accessibilityHidden(true)
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($found)
+                    .onChange(of: highlight, initial: true) {
+                        if highlight == title { found = true }
+                    }
                 Spacer(minLength: 0)
                 if let help { SettingsHelp(title: title, message: help) }
             }
@@ -99,9 +105,11 @@ struct SettingsCard<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .background(style.surface, in: shape)
-                .overlay(shape.strokeBorder(style.border, lineWidth: 1).allowsHitTesting(false))
+                .overlay(shape.strokeBorder(highlight == title ? style.accent : style.border,
+                                            lineWidth: highlight == title ? 2 : 1).allowsHitTesting(false))
         }
         .toggleStyle(.switch)
+        .id(title)
     }
 }
 

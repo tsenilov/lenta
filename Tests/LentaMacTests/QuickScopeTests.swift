@@ -1,0 +1,118 @@
+import AppKit
+import XCTest
+import LentaCore
+@testable import Lenta
+
+final class QuickScopeTests: XCTestCase {
+    @MainActor func testLateLiteralMatchRequiresExplicitSelectionAfterLayoutSuggestion() throws {
+        var replica = Replica(device: "local")
+        let suggestion = UUID(), scan = UUID()
+        replica.make(.insert(.init(kind: .text, text: "hello", source: "Notes", deviceName: "Mac", fingerprint: "a")), clipID: suggestion)
+        replica.make(.insert(.init(kind: .image, text: "scan", source: "Photos", deviceName: "Mac", fingerprint: "b")), clipID: scan)
+        let input = QuickSearch.Request(term: "руддщ", scope: .all, rule: nil, available: true, revision: 1, indexGeneration: UUID())
+        let state = QuickSelection()
+        state.replaceRows([try XCTUnwrap(replica.clips[suggestion])], variant: "hello", input: input)
+        state.selectFirstIfNeeded()
+        state.completed = input
+        XCTAssertEqual(state.id, suggestion)
+        state.replaceRows([], variant: nil, input: input)
+        let entry = LocalTextIndex.Entry(fingerprint: "b", text: input.term, formatVersion: 2)
+        state.includeRecognizedImage(try XCTUnwrap(replica.clips[scan]), entry: entry, term: input.term)
+        XCTAssertEqual(state.rows.map(\.id), [scan])
+        XCTAssertNil(state.id)
+        state.replaceRows(state.rows, variant: nil, input: input)
+        state.selectFirstIfNeeded()
+        XCTAssertNil(state.id)
+        state.move(1)
+        XCTAssertEqual(state.id, scan)
+        state.id = nil
+        state.move(-1)
+        XCTAssertEqual(state.id, scan)
+    }
+
+    func testTimeScopeRefreshesAtExpiryAndHighlightsRuleForEmptyField() throws {
+        var replica = Replica(device: "local")
+        let now = Date()
+        replica.make(.insert(.init(kind: .text, text: "invoice", source: "Notes", deviceName: "Mac",
+                                  copiedAt: now.addingTimeInterval(-86400 + 4), fingerprint: "a")), clipID: UUID())
+        var rule = SmartCollection(name: "Today", query: "invoice", filter: .init())
+        let untimed = QuickSearch.Request(term: "inv", scope: .smart(rule.id), rule: rule, available: true,
+                                          revision: 1, indexGeneration: nil)
+        XCTAssertNil(untimed.refreshDelay(for: replica.visible, now: now))
+        XCTAssertEqual(untimed.highlightTerm, "inv")
+        rule.filter.period = .day
+        let input = QuickSearch.Request(term: "", scope: .smart(rule.id), rule: rule, available: true,
+                                       revision: 1, indexGeneration: nil)
+        XCTAssertEqual(input.highlightTerm, "invoice")
+        let delay = try XCTUnwrap(input.refreshDelay(for: replica.visible, now: now))
+        XCTAssertEqual(delay, 4.1, accuracy: 0.01)
+        let clip = try XCTUnwrap(replica.visible.first)
+        XCTAssertTrue(input.scope.contains(clip, filter: rule.smartFilter, now: now))
+        XCTAssertFalse(input.scope.contains(clip, filter: rule.smartFilter, now: now.addingTimeInterval(delay)))
+    }
+
+    func testScopeBeforeLimit() async {
+        var local = Replica(device: "local"), remote = Replica(device: "remote")
+        let chosen = UUID()
+        local.apply(remote.make(.insert(.init(kind: .text, text: "invoice", source: "Notes", deviceName: "Mac",
+                                              copiedAt: Date(timeIntervalSince1970: 1), fingerprint: "chosen")), clipID: chosen))
+        local.make(.collection("folder"), clipID: chosen)
+        local.make(.favorite(true), clipID: chosen)
+        for offset in 0..<100 {
+            local.make(.insert(.init(kind: .text, text: "invoice", source: "Mail", deviceName: "Mac",
+                                     copiedAt: Date(timeIntervalSince1970: Double(offset + 2)), fingerprint: "\(offset)")),
+                       clipID: UUID())
+        }
+        let rows = LibrarySnapshot(replica: local).visible
+        XCTAssertEqual(rows.last?.id, chosen)
+        var rule = SmartCollection(name: "Notes", query: "", filter: .init())
+        rule.conditions.excludedSources = ["Mail"]
+        let scopes: [QuickSearch.Scope] = [.collection("folder"), .device("remote"), .favorites, .smart(rule.id)]
+        for scope in scopes {
+            let hits = await QuickSearch.results(rows, matching: .init(query: "invoice", recognized: [:]),
+                                                 scope: scope, filter: rule.smartFilter)
+            XCTAssertEqual(hits.map(\.id), [chosen])
+        }
+    }
+
+    @MainActor func testLateOCRRequiresBothQueriesAndHonorsRuleExclusions() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        replica.make(.insert(.init(kind: .image, text: "scan", source: "Photos", deviceName: "Mac", fingerprint: "a")), clipID: id)
+        let clip = try XCTUnwrap(replica.clips[id])
+        var rule = SmartCollection(name: "Receipts", query: "order", filter: .init())
+        let state = QuickSelection()
+        let input = QuickSearch.Request(term: "tea", scope: .smart(rule.id), rule: rule, available: true,
+                                        revision: 1, indexGeneration: UUID())
+        for text in ["order", "tea", "order tea"] {
+            let search = input.search(input.term, entries: [id: .init(fingerprint: "a", text: text, formatVersion: 2)])
+            rule.conditions.excludedSources = ["Photos"]
+            state.insert(clip, matching: search, scope: input.scope, filter: rule.smartFilter)
+            XCTAssertTrue(state.rows.isEmpty)
+            rule.conditions.excludedSources = []
+            state.insert(clip, matching: search, scope: input.scope, filter: rule.smartFilter)
+            XCTAssertEqual(state.rows.count, text == "order tea" ? 1 : 0)
+        }
+    }
+
+    @MainActor func testPreviewAndPlainPasteUsePhysicalKeys() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keys = KeyboardShortcuts(defaults: defaults)
+        func command(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ text: String) throws -> QuickCommand? {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+            return QuickCommand.resolve(event, shortcuts: keys)
+        }
+        XCTAssertEqual(try command(16, .command, "н"), .preview)
+        XCTAssertNil(try command(49, [], " "))
+        XCTAssertEqual(try command(36, [], "\r"), .paste)
+        XCTAssertEqual(try command(36, .shift, "\r"), .plain)
+        try keys.set(QuickCommand.previewKey, for: .plainPaste)
+        XCTAssertNil(try command(36, .shift, "\r"))
+        XCTAssertEqual(try command(16, .command, "y"), .plain)
+        XCTAssertFalse(QuickCommand.previewAvailable(keys))
+    }
+}

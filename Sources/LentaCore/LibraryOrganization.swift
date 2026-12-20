@@ -14,9 +14,18 @@ public struct SmartCollection: Identifiable, Codable, Equatable, Sendable {
         self.filter = filter
     }
 
+    public init(saving draft: SmartCollection, asCopy: Bool = false) {
+        id = asCopy ? UUID() : draft.id
+        name = draft.normalizedName
+        query = draft.query
+        filter = draft.filter
+    }
+
+    public var normalizedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     public var valid: Bool {
         let criteria = smartFilter
-        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 256 &&
+        return !normalizedName.isEmpty && name.utf8.count <= 256 &&
         !name.contains(where: \.isNewline) && query.utf8.count <= 1024 && criteria.valid &&
         (criteria.active || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
@@ -38,6 +47,7 @@ public struct LibraryOrganization: Codable, Equatable, Sendable {
     private var outgoing: [String: Register<[CardDelivery]>] = [:]
 
     public func smartCollection(id: UUID) -> SmartCollection? { rules[id]?.value }
+    public func smartCollectionStamp(id: UUID) -> Stamp? { rules[id]?.stamp }
     public var smartCollections: [SmartCollection] {
         rules.values.map(\.value).sorted {
             let comparison = $0.name.localizedStandardCompare($1.name)
