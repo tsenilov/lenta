@@ -2,10 +2,19 @@
 
 ## Report a vulnerability
 
-Report vulnerabilities privately to the maintainer. Use GitHub's private
-vulnerability reporting option if available, or an established private contact.
-Use synthetic examples. Keep clipboard contents, archives, OAuth configuration,
-tokens and signing keys out of public reports.
+[Report a vulnerability privately on GitHub](https://github.com/tsenilov/lenta/security/advisories/new)
+
+Sign in to GitHub and include the Lenta version, macOS version, steps to
+reproduce the problem and its impact. Use synthetic data. Keep real clipboard
+contents, archives, OAuth credentials and signing keys out of the report.
+Please avoid public issues for security reports.
+
+[Сообщить об уязвимости приватно](https://github.com/tsenilov/lenta/security/advisories/new)
+
+Войдите в GitHub, укажите версии Ленты и macOS, опишите шаги воспроизведения
+и возможные последствия. Используйте вымышленные примеры. Не прикладывайте
+историю буфера, архивы, токены или ключи. Для уязвимостей используйте
+приватную форму вместо публичных задач.
 
 ## Installation and updates
 
