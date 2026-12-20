@@ -1,0 +1,2213 @@
+import AppKit
+import Combine
+import CryptoKit
+import LentaCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor final class AppModel: ObservableObject {
+    @Published var interfaceLanguage = UserDefaults.standard.string(forKey: L10n.preferenceKey) ?? "system" {
+        didSet {
+            guard interfaceLanguage == "system" || L10n.Language(rawValue: interfaceLanguage) != nil else { return }
+            UserDefaults.standard.set(interfaceLanguage, forKey: L10n.preferenceKey)
+        }
+    }
+    @Published var sidebarCollapsed = UserDefaults.standard.bool(forKey: "sidebar.collapsed") {
+        didSet { UserDefaults.standard.set(sidebarCollapsed, forKey: "sidebar.collapsed") }
+    }
+    static func clampedSidebarWidth(_ value: Double) -> Double { value.isFinite ? min(360,max(176,value)) : 216 }
+    @Published private(set) var sidebarWidth = AppModel.clampedSidebarWidth(UserDefaults.standard.object(forKey:"sidebar.width") as? Double ?? 216)
+    func setSidebarWidth(_ value: Double, persist: Bool = true) {
+        let next = Self.clampedSidebarWidth(value)
+        if next != sidebarWidth { sidebarWidth = next }
+        if persist { UserDefaults.standard.set(next,forKey:"sidebar.width") }
+    }
+    var hotCornerChanged: (() -> Void)?
+    @Published var hotCorner = HotCorner(rawValue: UserDefaults.standard.string(forKey: "hotCorner") ?? "") ?? .off {
+        didSet {
+            UserDefaults.standard.set(hotCorner.rawValue, forKey: "hotCorner")
+            hotCornerChanged?()
+        }
+    }
+    @Published var cornerDelay = [200, 400, 800].first { $0 == UserDefaults.standard.integer(forKey: "cornerDelay") } ?? 400 {
+        didSet {
+            UserDefaults.standard.set(cornerDelay, forKey: "cornerDelay")
+            hotCornerChanged?()
+        }
+    }
+    @Published var cornerOption = UserDefaults.standard.bool(forKey: "cornerOption") {
+        didSet {
+            UserDefaults.standard.set(cornerOption, forKey: "cornerOption")
+            hotCornerChanged?()
+        }
+    }
+    var panelSizeChanged: (() -> Void)?
+    static func defaultPanelPercent(for height: CGFloat) -> Double { min(50, max(25, 313 / max(1, Double(height)) * 100)) }
+    @Published var panelPercent = min(50, max(25, (UserDefaults.standard.object(forKey: "panelPercent") as? Double) ?? AppModel.defaultPanelPercent(for: NSScreen.main?.visibleFrame.height ?? 900))) {
+        didSet { UserDefaults.standard.set(panelPercent, forKey: "panelPercent"); panelSizeChanged?() }
+    }
+    var panelHeightFraction: Double { min(50, max(25, panelPercent)) / 100 }
+    func resetPanelSize(visibleHeight: CGFloat? = nil) {
+        panelPercent = Self.defaultPanelPercent(for: visibleHeight ?? NSScreen.main?.visibleFrame.height ?? 900)
+    }
+    @Published var deviceName = UserDefaults.standard.string(forKey: "deviceName") ?? Host.current().localizedName ?? L10n.tr("Мой Mac")
+    @Published private(set) var historyOrder: [UUID] = []
+    @Published private(set) var sectionOrders: [String: [UUID]] = [:]
+    @Published private(set) var chronologicalSections: Set<String> = []
+    @Published var orderCollectionsByName = UserDefaults.standard.bool(forKey: "collections.byName") {
+        didSet { UserDefaults.standard.set(orderCollectionsByName, forKey: "collections.byName") }
+    }
+    @Published private(set) var collectionCatalog = CollectionCatalog() {
+        didSet {
+            // Pins can change without a journal revision.
+            cleanHistory = nil
+            guard let previous = smartCollection(in: section, catalog: oldValue), previous != selectedRule else { return }
+            if selectedRule == nil {
+                openSection("История")
+            } else {
+                // Sync or restore may edit the rule while a refinement is in flight.
+                refreshTextSearch()
+                resetResultSelection()
+            }
+        }
+    }
+    // The catalog still carries appearance for compatibility with earlier clients.
+    // A Mac that opts out keeps its own theme even while its collections sync.
+    @Published private(set) var sharesSettings = true
+    @Published private(set) var settingsSyncError: String?
+    @Published private var independentTheme: LentaTheme?
+    private var settingsGeneration = UUID()
+    private var settingsObservation: AnyCancellable?
+    private var preferencesChanged = false
+    private var settingsDefaults: UserDefaults = .standard
+    var theme: LentaTheme {
+        get { independentTheme ?? collectionCatalog.theme }
+        set {
+            do { try applySharedTheme(newValue) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    func applySharedTheme(_ value: LentaTheme) throws {
+        if !sharesSettings {
+            independentTheme = value
+            settingsDefaults.set(value.rawValue, forKey: "settings.localTheme")
+        } else if collectionCatalog.theme != value {
+            var updated = collectionCatalog
+            try updated.setTheme(value, device: deviceID)
+            try saveCatalog(updated)
+        }
+    }
+
+    func setSharesSettings(_ enabled: Bool) {
+        guard enabled != sharesSettings else { return }
+        if enabled {
+            // Rejoining must pull first, even if a private edit was made while offline.
+            do { try secrets.remove(PreferenceSync.checkpoint) }
+            catch { settingsSyncError = error.localizedDescription; return }
+            independentTheme = nil
+        } else {
+            independentTheme = theme
+            settingsDefaults.set(theme.rawValue, forKey: "settings.localTheme")
+        }
+        sharesSettings = enabled
+        settingsDefaults.set(enabled, forKey: "settings.shared")
+        settingsSyncError = nil
+        settingsGeneration = UUID()
+        preferencesChanged = enabled
+        if enabled && canUseGoogleDrive { scheduleSync(after: 0.5) }
+    }
+    @Published private(set) var knownDevices: [SyncDevice] = []
+    var deviceID: String { emptyReplica.device }
+    static func deviceSection(_ id: String) -> String { "device:" + id }
+    @Published private(set) var hiddenDeviceIDs: Set<String> = []
+    var otherDevices: [SyncDevice] { allOtherDevices.filter { !hiddenDeviceIDs.contains($0.id) } }
+    var allOtherDevices: [SyncDevice] {
+        var devices = Dictionary(knownDevices.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for (origin, records) in library.devices where origin != deviceID && devices[origin] == nil {
+            if let content = records.first?.content { devices[origin] = SyncDevice(id:origin,name:content.value.deviceName) }
+        }
+        return devices.values.filter { $0.id != deviceID }.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    func historyCount(on device: String) -> Int { library.devices[device]?.count ?? 0 }
+    var historySidebarCount: Int {
+        let local = historyCount(on: deviceID)
+        guard let organization = collectionCatalog.organization else { return local }
+        return local + organization.pinnedIDs.filter { id in
+            guard let clip = replica.clips[id], !clip.deleted, let origin = clip.content?.stamp.device else { return false }
+            return origin != deviceID
+        }.count
+    }
+    @Published private(set) var dismissedDeliveries: Set<UUID> = []
+    @Published var keepDuplicates = false {
+        didSet { settingsDefaults.set(keepDuplicates, forKey: "history.keepDuplicates") }
+    }
+    @Published var editingRule: SmartCollection?
+    func beginSmartCollection(name: String = "") {
+        let rule = selectedRule
+        editingRule = SmartCollection(name: name, query: rule?.query ?? query, filter: rule?.filter ?? filter)
+    }
+    @Published var editingCollectionName = false
+    @Published var retentionDays = UserDefaults.standard.integer(forKey: "retentionDays") {
+        didSet { UserDefaults.standard.set(retentionDays, forKey: "retentionDays"); requestPruneHistory() }
+    }
+    @Published var cleanupStatus: String?
+    struct DeviceStorage: Identifiable { let id: String; let name: String; let count: Int; let bytes: Int; let lastSeen: Date?; let hidden: Bool }
+    var deviceStorage: [DeviceStorage] {
+        ([SyncDevice(id:deviceID,name:deviceName,lastSeen:lastSyncedAt)] + allOtherDevices).map { device in
+            let records = library.devices[device.id] ?? []
+            return DeviceStorage(id: device.id, name: device.name, count: records.count, bytes: library.bytesByDevice[device.id] ?? 0,lastSeen:device.lastSeen,hidden:hiddenDeviceIDs.contains(device.id))
+        }
+    }
+    private lazy var localTrash = LocalTrash(directory: localDirectory.appendingPathComponent("Trash"))
+    @Published private(set) var trashRevision = 0
+    var historyLimitGB: Int {
+        let value = settingsDefaults.integer(forKey: "local.historyLimitGB")
+        return [5, 10, 20].contains(value) ? value : 0
+    }
+    func setHistoryLimit(_ value: Int) {
+        guard [0, 5, 10, 20].contains(value) else { return }
+        objectWillChange.send()
+        settingsDefaults.set(value, forKey: "local.historyLimitGB")
+        requestPruneHistory()
+    }
+    func canClean(_ clip: Clip) -> Bool {
+        HistoryStorage.eligible(clip, device: deviceID, pinned: isPinned)
+    }
+    func retentionImpact(days: Int, now: Date = Date()) -> Int {
+        guard days > 0, retentionDays == 0 || days < retentionDays else { return 0 }
+        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
+        return (library.devices[deviceID] ?? []).filter { canClean($0) && $0.lastUsed < cutoff }.count
+    }
+
+    // Only cache an empty result. Failed or partial purges must be retried,
+    // and journal compaction and trash expiry still run on cache hits.
+    private var cleanHistory: (revision: Int, days: Int, limit: Int, oldest: Date?)?
+    func needsHistoryPruneScan(before cutoff: Date) -> Bool {
+        guard let cleanHistory, cleanHistory.revision == revision,
+              cleanHistory.days == retentionDays, cleanHistory.limit == historyLimitGB else { return true }
+        return cleanHistory.oldest.map { $0 < cutoff } ?? false
+    }
+
+    private func historyPruneCandidates(_ session: HistorySession, before cutoff: Date?) -> Set<UUID> {
+        if let cutoff, !needsHistoryPruneScan(before: cutoff) { return [] }
+        var ids = session.localClipIDsAwaitingPurge()
+        var remaining = [Clip]()
+        var oldest: Date?
+        let limit = historyLimitGB * 1_000_000_000
+        for clip in session.replica.clips.values where clip.content?.stamp.device == deviceID {
+            if clip.deleted { ids.insert(clip.id); continue }
+            guard canClean(clip) else { continue }
+            if let cutoff, retentionDays == 0 || clip.lastUsed >= cutoff {
+                if retentionDays != 0 { oldest = min(oldest ?? clip.lastUsed, clip.lastUsed) }
+                if limit > 0 { remaining.append(clip) }
+            } else { ids.insert(clip.id) }
+        }
+        ids.formUnion(HistoryStorage.overflow(remaining, limit: limit))
+        if cutoff != nil && ids.isEmpty {
+            cleanHistory = (revision, retentionDays, historyLimitGB, oldest)
+        }
+        return ids
+    }
+
+    private func trashCipher() throws -> Vault {
+        guard !temporaryStorage, secrets is LocalSecretStore else { throw HistoryError.invalidOperation }
+        let account = "trash-key-v1"
+        if let key = try secrets.get(account) { return try Vault(rawKey: key) }
+        let key = try Vault.randomKey()
+        try secrets.set(key, account: account)
+        return try Vault(rawKey: key)
+    }
+    func trashItems(now: Date = Date()) async throws -> [TrashItem] {
+        let items = try await localTrash.scan(now: now, cipher: trashCipher()).items
+        return items.filter { item in
+            guard let id = item.originalID else { return true }
+            return replica.clips[id]?.deleted != false
+        }
+    }
+    func discardTrash(_ items: [TrashItem]) {
+        enqueueEdit { [weak self] in
+            guard let self else { return }
+            defer { self.trashRevision += 1 }
+            for item in items { try await self.localTrash.remove(item) }
+        }
+    }
+    func restoreTrash(_ item: TrashItem) {
+        enqueueEdit { [weak self] in
+            guard let self, let session = self.session else { return }
+            let record = try await self.localTrash.load(item, cipher: self.trashCipher())
+            let clip = record.clip
+            guard self.session === session, var content = clip.content?.value else { return }
+            // Deletion wins forever for the old ID. Start a new retention period.
+            let id = record.restoredID
+            if let existing = session.replica.clips[id] {
+                // A failed metadata write or unlink can be retried without duplicating the payload.
+                guard !existing.deleted, existing.content?.value.fingerprint == content.fingerprint else {
+                    throw HistoryError.invalidOperation
+                }
+            } else {
+                content.copiedAt = Date()
+                content.deviceName = self.deviceName
+                try await session.changeAsync(.insert(content), clipID: id)
+            }
+            if let title = clip.title?.value { try await session.changeAsync(.title(title), clipID: id) }
+            if clip.isFavorite { try await session.changeAsync(.favorite(true), clipID: id) }
+            if let name = clip.collection?.value, !name.isEmpty, !self.collectionCatalog.isRemoved(name) {
+                try await session.changeAsync(.collection(name), clipID: id)
+            }
+            if record.pinned { try self.setPinned(id, true) }
+            try await self.localTrash.remove(item)
+            self.trashRevision += 1
+        }
+    }
+    @discardableResult private func moveToTrash(_ id: UUID, session: HistorySession, preservingSaved: Bool) async throws -> Bool {
+        guard let clip = session.replica.clips[id], !clip.deleted, clip.content != nil,
+              !preservingSaved || canClean(clip) else { return false }
+        if temporaryStorage {
+            // The temporary session never writes clipboard contents to disk.
+            return try await session.purgeAsync(id, preservingSaved: preservingSaved, lastUsedBefore: nil) {
+                self.temporaryStorage && self.session === session
+            }
+        }
+        let pinned = isPinned(id)
+        let item = try await localTrash.save(clip, pinned: pinned, cipher: trashCipher())
+        do {
+            // Validate after acquiring the writer. A concurrent sync may have
+            // changed metadata while the encrypted recovery copy was written.
+            guard try await session.purgeAsync(id, preservingSaved: preservingSaved, lastUsedBefore: nil, isCurrent: {
+                guard self.session === session, let latest = session.replica.clips[id], !latest.deleted,
+                      latest.content?.stamp == clip.content?.stamp, latest.favorite?.stamp == clip.favorite?.stamp,
+                      latest.collection?.stamp == clip.collection?.stamp, latest.title?.stamp == clip.title?.stamp,
+                      latest.touched?.stamp == clip.touched?.stamp, self.isPinned(id) == pinned else { return false }
+                return !preservingSaved || self.canClean(latest)
+            }) else {
+                try await localTrash.remove(item)
+                return false
+            }
+            trashRevision += 1
+            return true
+        } catch {
+            if session.replica.clips[id]?.deleted != true { try await localTrash.remove(item) }
+            trashRevision += 1
+            throw error
+        }
+    }
+    func eraseStorageSelection(_ ids: Set<UUID>) {
+        guard let session, !temporaryStorage else { return }
+        let confirmed = ids.filter { session.replica.clips[$0].map(canClean) == true }
+        enqueueEdit { [weak self] in
+            guard let self else { return }
+            for id in confirmed {
+                guard self.session === session, let clip = session.replica.clips[id], self.canClean(clip) else { continue }
+                _ = try await session.purgeAsync(id, preservingSaved: true, lastUsedBefore: nil) {
+                    self.session === session && !self.isPinned(id)
+                }
+            }
+        }
+    }
+    func pruneHistory(all: Bool = false, now: Date = Date()) {
+        guard all || !auth.connected, let session, !temporaryStorage else { return }
+        let cutoff = now.addingTimeInterval(-Double(max(0, retentionDays)) * 86400)
+        let expired = historyPruneCandidates(session, before: all ? nil : cutoff)
+        do {
+            try session.compact()
+            for id in expired { try session.purge(id) }
+            if !expired.isEmpty { cleanupStatus = L10n.tr("Удалено записей: {0}. Избранное и коллекции сохранены.", arguments: [String(describing: expired.count)]); revision += 1 }
+        } catch { self.error = L10n.tr("Очистка не завершена: {0}", arguments: [String(describing: error.localizedDescription)]) }
+    }
+    private var openingSection = false
+    // The toolbar holds only transient criteria. A smart section contributes
+    // an independent saved predicate, including when the toolbar is empty.
+    @Published var query = "" {
+        didSet {
+            guard !openingSection, query != oldValue else { return }
+            if isGlobalSearch { previousSearch = nil }
+            refreshTextSearch()
+            resetResultSelection()
+        }
+    }
+    @Published private(set) var previousSearch: String?
+    func restoreSearch() {
+        guard selectedRule == nil, let previousSearch else { return }
+        query = previousSearch
+    }
+    func cancelPanelSelectionOrSearch() -> Bool {
+        if cancelMarkedSelection() { return true }
+        guard selectedRule != nil, !query.isEmpty else { return false }
+        query = ""
+        return true
+    }
+    func openSection(_ name: String) {
+        openingSection = true
+        defer { openingSection = false }
+        if isGlobalSearch { previousSearch = query }
+        let clearFilter = section.hasPrefix("device:@smart/") || name == Self.inbox || smartCollection(in: name) != nil
+        section = name
+        query = ""
+        if clearFilter { filter = ClipFilter() }
+        refreshTextSearch()
+        resetResultSelection()
+    }
+    @Published var section = "История" { didSet { if section != oldValue { marked = [] } } }
+    @Published var selected: UUID?
+    @Published var pauseUntil = UserDefaults.standard.object(forKey: "pauseUntil") as? Date
+    @Published var paused = true
+    @Published var status = L10n.tr("Локально · синхронизация отключена")
+    @Published var syncSummary = L10n.tr("Ожидаем обмена")
+    @Published var syncFailed = false
+    @Published var lastSyncedAt: Date?
+    // Another action can replace the banner while synchronization awaits Drive.
+    private var showingSyncError = false
+    @Published var error: String? { didSet { showingSyncError = false } }
+    @Published var fatalError: String?
+    @Published var syncing = false
+    @Published private(set) var revision = 0 { didSet { cachedSearch = nil; scheduleOCRUpdate(); if hasTextSearch { refreshTextSearch(historyChanged: true) } } }
+    private var ocrScheduleTask: Task<Void,Never>?
+    private func scheduleOCRUpdate() {
+        guard textIndex.enabled, ocrScheduleTask == nil else { return }
+        ocrScheduleTask = Task { [weak self] in
+            await Task.yield()
+            guard let self else { return }; self.ocrScheduleTask = nil
+            if self.textIndex.enabled { self.textIndex.schedule(self.library.visible) }
+        }
+    }
+    private var cachedLibrary: LibrarySnapshot?
+    private var cachedSearch: (section: String, query: String, filter: ClipFilter, order: [UUID], chronological: Bool, timeBucket: Int, result: [Clip])?
+    @Published private(set) var searching = false
+    private var textMatches: [Clip]?
+    private var imagesIndexedDuringSearch = Set<UUID>()
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = UUID()
+
+    private enum SearchRecords: Sendable {
+        case indexed([Clip])
+        case replica(Replica)
+    }
+    struct TextSearch: Sendable {
+        let query: String
+        let recognized: [UUID: LocalTextIndex.Entry]
+        var ruleQuery = ""
+
+        func matches(_ clip: Clip) -> Bool {
+            guard let content = clip.content?.value else { return false }
+            func contains(_ term: String) -> Bool {
+                if term.isEmpty || clip.title?.value.localizedStandardContains(term) == true ||
+                    content.source.localizedStandardContains(term) || content.containsText(term) { return true }
+                guard let entry = recognized[clip.id], entry.fingerprint == content.fingerprint else { return false }
+                return entry.text.localizedStandardContains(term)
+            }
+            return contains(ruleQuery) && contains(query)
+        }
+    }
+
+    private var currentTextSearch: TextSearch {
+        TextSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                   recognized: textIndex.enabled ? textIndex.entries : [:],
+                   ruleQuery: selectedRule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+    private var hasTextSearch: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            selectedRule?.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    private var needsBackgroundSearch: Bool {
+        if replica.clips.count >= 256 { return true }
+        // Keep synchronous search for small libraries only. Avoid decoding representations here.
+        var budget = 512 * 1024
+        for clip in replica.clips.values where !clip.deleted {
+            guard let content = clip.content?.value else { continue }
+            budget -= content.text.utf8.count + (content.representations["public.utf8-plain-text"]?.count ?? 0)
+            for item in content.additionalItems ?? [] {
+                budget -= (item.text?.utf8.count ?? 0) + (item.representations["public.utf8-plain-text"]?.count ?? 0)
+            }
+            if budget <= 0 { return true }
+        }
+        return false
+    }
+
+    private func refreshTextSearch(historyChanged: Bool = false) {
+        cachedSearch = nil
+        let background = hasTextSearch && needsBackgroundSearch
+        // Writes during debounce are included in the snapshot. Writes during
+        // the scan are picked up by one follow-up after publishing its results.
+        if historyChanged && background && searchTask != nil { return }
+        imagesIndexedDuringSearch.removeAll()
+        searchTask?.cancel()
+        searchTask = nil
+        let generation = UUID()
+        searchGeneration = generation
+        if !historyChanged || !background { textMatches = nil }
+        guard background else {
+            if searching { searching = false }
+            return
+        }
+        if !searching { searching = true }
+        searchTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
+            guard let (search, records, revision) = await self?.searchInputs(generation: generation) else { return }
+            let predicate: (Clip) throws -> Bool = { clip in
+                try Task.checkCancellation()
+                return search.matches(clip)
+            }
+            do {
+                let matches: [Clip]
+                switch records {
+                case .indexed(let clips): matches = try clips.filter(predicate)
+                case .replica(let replica): matches = try replica.visible(matching: predicate)
+                }
+                try Task.checkCancellation()
+                await self?.finishTextSearch(matches, generation: generation, snapshotRevision: revision)
+            } catch { return }
+        }
+    }
+
+    // Taking the snapshot after debounce avoids copying the replica on each intervening write.
+    private func searchInputs(generation: UUID) -> (TextSearch, SearchRecords, Int)? {
+        guard generation == searchGeneration else { return nil }
+        // Earlier OCR completions are already part of this snapshot.
+        imagesIndexedDuringSearch.removeAll()
+        let records: SearchRecords
+        if let cachedLibrary { records = .indexed(cachedLibrary.visible) }
+        else { records = .replica(replica) }
+        return (currentTextSearch, records, revision)
+    }
+
+    private func finishTextSearch(_ matches: [Clip], generation: UUID, snapshotRevision: Int) {
+        guard searchGeneration == generation else { return }
+        textMatches = matches
+        // A touched card may have moved. Never insert into the old order
+        // using a new timestamp. The follow-up scan includes the new index.
+        if snapshotRevision == revision {
+            for id in imagesIndexedDuringSearch { includeRecognizedImage(id) }
+        }
+        imagesIndexedDuringSearch.removeAll()
+        searchTask = nil
+        cachedSearch = nil
+        if snapshotRevision != revision {
+            refreshTextSearch(historyChanged: true)
+            objectWillChange.send()
+        } else {
+            searching = false
+        }
+        reconcileSearchSelection()
+    }
+
+    private func reconcileSearchSelection() {
+        let visible = clips
+        if !visible.contains(where: { $0.id == selected }) { selected = visible.first?.id }
+    }
+
+    // Recognition only adds matches. Keep the current query, selection and any
+    // in-flight search alive, even if OCR finishes faster than a full scan.
+    private func includeRecognizedImage(_ id: UUID) {
+        guard textMatches != nil, let clip = replica.clips[id], !clip.deleted,
+              let content = clip.content?.value, textIndex.enabled, let entry = textIndex.entries[id],
+              entry.fingerprint == content.fingerprint else { return }
+        let search = currentTextSearch
+        let hitQuery = !search.query.isEmpty && entry.text.localizedStandardContains(search.query)
+        let hitRule = !search.ruleQuery.isEmpty && entry.text.localizedStandardContains(search.ruleQuery)
+        guard hitQuery || hitRule else { return }
+        let other = hitQuery ? search.ruleQuery : search.query
+        if other.isEmpty || (hitQuery && hitRule) || content.source.localizedStandardContains(other) ||
+            clip.title?.value.localizedStandardContains(other) == true {
+            insertSearchMatch(clip)
+            return
+        }
+        // Only a mixed OCR/text match needs to inspect large representations.
+        let generation = searchGeneration
+        Task { [weak self] in
+            let matches = await Task.detached(priority: .userInitiated) { content.containsText(other) }.value
+            guard matches, let self, self.searchGeneration == generation,
+                  let current = self.replica.clips[id], !current.deleted,
+                  current.content?.stamp == clip.content?.stamp else { return }
+            self.insertSearchMatch(current)
+            if self.selected == nil { self.selected = self.clips.first?.id }
+            self.objectWillChange.send()
+        }
+    }
+
+    private func insertSearchMatch(_ clip: Clip) {
+        guard let matches = textMatches else { return }
+        let id = clip.id
+        let position = LibrarySnapshot.position(clip, in: matches)
+        guard position == matches.count || matches[position].id != id else { return }
+        textMatches?.insert(clip, at: position)
+        cachedSearch = nil
+    }
+
+    private(set) var indexResetRevision = 0
+    private func indexChanged(_ change: LocalTextIndex.Change) {
+        switch change {
+        case .reset:
+            indexResetRevision += 1
+            refreshTextSearch()
+            if hasTextSearch && !searching { reconcileSearchSelection() }
+        case .indexed(let id):
+            if searching {
+                imagesIndexedDuringSearch.insert(id)
+            } else if textMatches != nil {
+                includeRecognizedImage(id)
+                if selected == nil { selected = clips.first?.id }
+            } else if hasTextSearch {
+                cachedSearch = nil
+                reconcileSearchSelection()
+            }
+        }
+        objectWillChange.send()
+    }
+
+    var library: LibrarySnapshot {
+        if let cachedLibrary { return cachedLibrary }
+        let value = LibrarySnapshot(replica: replica); cachedLibrary = value; return value
+    }
+    @Published var filter = ClipFilter() { didSet { if !openingSection, filter != oldValue { resetResultSelection() } } }
+    func resetResultSelection() {
+        if !marked.isEmpty { marked = [] }
+        selected = clips.first?.id
+    }
+    @discardableResult func cancelMarkedSelection() -> Bool {
+        guard !marked.isEmpty else { return false }
+        let focus = focusedClip?.id
+        marked = []
+        selected = focus ?? clips.first?.id
+        return true
+    }
+    @Published var marked: Set<UUID> = []
+    @Published private var pasteSequence = HistoryPasteSequence()
+    var sequenceStarted: Bool { pasteSequence.started }
+    var sequenceRemaining: Int { pasteSequence.remaining }
+    var sequenceTotal: Int { pasteSequence.total }
+    var nextSequenceClip: Clip? { pasteSequence.next.flatMap { replica.clips[$0.clipID] } }
+    func prepareNextSequenceEntry() -> PasteQueue.Entry? {
+        let records = replica.clips
+        let history = pasteSequence.started ? [] : Array((library.devices[deviceID] ?? []).prefix(PasteQueue.maximumCount)).map(\.id)
+        pasteSequence.prepareForDelivery(historyNewestFirst:history) { records[$0].map { !$0.deleted && $0.content != nil } ?? false }
+        return pasteSequence.next
+    }
+    func finishSequenceEntry(_ id: UUID) { pasteSequence.finish(entryID:id) }
+    func restartPasteSequence() { pasteSequence.restart() }
+    private func observedExternalCopy(_ id: UUID) { pasteSequence.observedCopy(id) }
+    private func prunePasteSequence() {
+        guard pasteSequence.started else { return }
+        let records = replica.clips
+        pasteSequence.prepare(historyNewestFirst:[]) { records[$0].map { !$0.deleted && $0.content != nil } ?? false }
+    }
+    var focusedClip: Clip? {
+        let candidates = marked.isEmpty ? clips : markedClips
+        return candidates.first { $0.id == selected } ?? candidates.first
+    }
+    var clipsForSelectedPaste: [Clip] {
+        if !marked.isEmpty { return markedClips }
+        let visible = clips
+        if let clip = visible.first(where: { $0.id == selected }) { return [clip] }
+        return searching ? [] : Array(visible.prefix(1))
+    }
+    var displayedShortcutIDs: [UUID] = []
+    func clipForShortcut(at index: Int) -> Clip? {
+        guard displayedShortcutIDs.indices.contains(index) else { return nil }
+        let visible = clips
+        guard visible.indices.contains(index), visible[index].id == displayedShortcutIDs[index] else { return nil }
+        return visible[index]
+    }
+    func focusCard(_ id: UUID) {
+        if !marked.isEmpty && !marked.contains(id) { marked = [] }
+        selected = id
+    }
+    func clipsForDrag(_ anchor: Clip) -> [Clip] { marked.contains(anchor.id) ? markedClips : [anchor] }
+    var markedClips: [Clip] { marked.isEmpty ? [] : clips.filter { marked.contains($0.id) } }
+    var filterSources: [(id: String, name: String)] { library.sources.map { (id: $0.key, name: $0.value) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+    func selectCard(_ id: UUID, modifiers: NSEvent.ModifierFlags = []) {
+        if modifiers.contains(.shift), let anchor = focusedClip?.id {
+            let ids = clips.map(\.id)
+            if let start = ids.firstIndex(of: anchor), let end = ids.firstIndex(of: id) { marked.formUnion(ids[min(start, end)...max(start, end)]) }
+        } else if modifiers.contains(.command) {
+            if marked.isEmpty, let selected { marked.insert(selected) }
+            if marked.remove(id) != nil {
+                // Keep a surviving focus, otherwise use the first remaining card in display order.
+                selected = marked.isEmpty ? id : focusedClip?.id
+                return
+            }
+            marked.insert(id)
+        } else { marked = [] }
+        selected = id
+    }
+    func markAll() {
+        marked = Set(clips.map(\.id))
+        selected = focusedClip?.id
+    }
+    func changeMarked(_ change: Change, confirmedIDs: [UUID]? = nil) {
+        let ids = confirmedIDs ?? markedClips.map(\.id)
+        guard !ids.isEmpty, fatalError == nil, let session else { return }
+        do {
+            let canonical = try canonicalChange(change)
+            for id in ids where session.replica.clips[id]?.deleted == false {
+                try session.change(canonical, clipID: id)
+            }
+            marked.subtract(ids)
+        } catch { self.error = L10n.tr("Массовое действие остановлено. Уже сохранённые изменения остаются, выделение сохранено: ") + error.localizedDescription }
+    }
+    @Published var excludedApps = ""
+    @Published private(set) var driveLocation = DriveLocation.hidden
+    @Published private(set) var sharedFolderNeedsConsent = false
+    @Published private(set) var deviceTrustNotice: String?
+    @Published private(set) var journalWarning: String?
+    private var syncDelay: TimeInterval = 20
+    private var wakeObservation: AnyCancellable?
+    @Published var pendingDriveLocation: DriveLocation?
+    @Published private(set) var changingDriveLocation = false
+    var onboardingDriveFolder = false
+    @Published var migrationStatus = ""
+    @Published private(set) var committingDriveLocation = false
+    private var migrationCancelled = false
+    @Published var focusSearchRequest = 0
+    @Published var automaticSettingsBackups = UserDefaults.standard.bool(forKey: "settings.backup.enabled") {
+        didSet { UserDefaults.standard.set(automaticSettingsBackups, forKey: "settings.backup.enabled") }
+    }
+    @Published var lastSettingsBackup = UserDefaults.standard.object(forKey: "settings.backup.last") as? Date
+    @Published var backupStatus = ""
+    @Published private(set) var settingsCloudBusy = false
+    @Published private(set) var archiveBusy = false
+    @Published var archiveStatus = ""
+    @Published var automaticArchiveBackups = UserDefaults.standard.bool(forKey:"archive.backup.enabled") { didSet { UserDefaults.standard.set(automaticArchiveBackups,forKey:"archive.backup.enabled") } }
+    @Published var lastArchiveBackup = UserDefaults.standard.object(forKey:"archive.backup.last") as? Date
+    private var lastArchiveAttempt = Date.distantPast
+    private var lastBackupAttempt = Date.distantPast
+    let textIndex: LocalTextIndex
+    let shortcuts = KeyboardShortcuts()
+    var previewRequested: ((Clip) -> Void)?
+    let mouse = MouseScrollController()
+    let pastePermission = PastePermission()
+    let updates: AppUpdateService
+    let auth: GoogleOAuth
+    @Published private(set) var reconnectingGoogleDrive = false {
+        didSet { updateSyncTimer() }
+    }
+    private var authObservation: AnyCancellable?
+    var googleRecoveryRequired: GoogleOAuth.RecoveryScope? {
+        guard auth.connected else { return nil }
+        if auth.accountRecoveryRequired { return .account }
+        if driveLocation.folderID != nil && auth.folderRecoveryRequired { return .folder }
+        return nil
+    }
+    var canUseGoogleDrive: Bool {
+        auth.connected && googleRecoveryRequired == nil && !auth.signingIn && !reconnectingGoogleDrive
+    }
+    let pasteboard: NSPasteboard
+    private var emptyReplica: Replica
+    private var session: HistorySession? { didSet { prunePasteSequence() } }
+    var replica: Replica { session?.replica ?? emptyReplica }
+    private var vault: Vault?
+    private var rawKey: Data?
+    private let file: URL
+    private var secrets: any SecretStore
+    @Published private(set) var temporaryStorage = false
+    @Published private(set) var storageWarning: String?
+    private var localDirectory: URL { file.deletingLastPathComponent().appendingPathComponent("Local", isDirectory: true) }
+    private var lastChange: Int
+    private var captureSource = ClipboardSourceGate()
+    private var activationObservation: AnyCancellable?
+    private var monitor: Timer?
+    private var syncTimer: Timer?
+    var hasScheduledSync: Bool { syncTimer?.isValid == true }
+    private var maintenanceTimer: Timer?
+    var provider: (any SyncProvider)?
+
+    init(testDirectory: URL? = nil, pasteboard: NSPasteboard = .general, deviceID: String? = nil,
+         testVersion: String? = nil, testTextIndex: LocalTextIndex? = nil, deferHistory: Bool = false,
+         settingsDefaults suppliedDefaults: UserDefaults? = nil, updateChannelEnabled: Bool = true) {
+        // Isolated histories represent different Macs, even inside one XCTest process.
+        // Reopening the same history must reuse only its own sharing and retention flags.
+        let settingsDefaults = suppliedDefaults ?? testDirectory.flatMap {
+            UserDefaults(suiteName: "org.lenta.fixture." + CloudVault.identity(Data($0.standardizedFileURL.path.utf8)))
+        } ?? .standard
+        self.settingsDefaults = settingsDefaults
+        let share = settingsDefaults.object(forKey: "settings.shared") as? Bool ?? true
+        sharesSettings = share
+        if !share {
+            independentTheme = settingsDefaults.string(forKey: "settings.localTheme").flatMap(LentaTheme.init(rawValue:)) ?? .system
+        }
+        keepDuplicates = settingsDefaults.bool(forKey: "history.keepDuplicates")
+        self.pasteboard = pasteboard; lastChange = pasteboard.changeCount
+        file = (testDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lenta", isDirectory: true)).appendingPathComponent("vault.bin")
+        let defaults = UserDefaults.standard
+        let device = deviceID ?? defaults.string(forKey: "deviceID") ?? UUID().uuidString
+        if deviceID == nil { defaults.set(device, forKey: "deviceID") }
+        emptyReplica = Replica(device: device)
+        let store: any SecretStore
+        do { store = try LocalSecretStore(directory: file.deletingLastPathComponent().appendingPathComponent("Local")) }
+        catch { store = MemorySecretStore() }
+        secrets = store
+        updates = AppUpdateService(installedVersion: testDirectory == nil ? nil : testVersion,
+                                   channelEnabled: updateChannelEnabled)
+        auth = GoogleOAuth(loadSavedCredentials: testDirectory == nil, secrets: store)
+        // Attach the persistent OCR index only after the history journal opens successfully.
+        textIndex = testTextIndex ?? LocalTextIndex(store: MemorySecretStore())
+        textIndex.changed = { [weak self] change in self?.indexChanged(change) }
+        updates.syncInProgress = { [weak self] in self?.syncing == true }
+        updates.restartBlockReason = { [weak self] in
+            guard let self, !self.temporaryStorage, self.fatalError == nil else {
+                return L10n.tr("Дождитесь завершения обмена и проверьте локальное хранилище.")
+            }
+            if self.archiveBusy || self.changingDriveLocation || self.settingsCloudBusy {
+                return L10n.tr("Дождитесь завершения другой операции с хранилищем.")
+            }
+            return nil
+        }
+        let savedExclusions = settingsDefaults.string(forKey: "excludedApps") ?? ""
+        excludedApps = ClipboardExclusions.migrate(savedExclusions, explicit: settingsDefaults.bool(forKey: "excludedApps.explicit"))
+        if excludedApps != savedExclusions { saveExcludedApps() }
+        UserDefaults.standard.set(panelPercent, forKey: "panelPercent")
+        if !deferHistory {
+            loadStorage(interactive: false)
+            loadLocalPreferences()
+        }
+        authObservation = auth.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            // Read the new connection and recovery state after @Published's willSet.
+            Task { @MainActor [weak self] in self?.updateSyncTimer() }
+        }
+    }
+
+    private func loadLocalPreferences() {
+        if let data = try? secrets.get("dismissed-deliveries"), let ids = try? JSONDecoder().decode(Set<UUID>.self, from: data) {
+            dismissedDeliveries = ids
+        }
+        if let data = try? secrets.get("devices"), let saved = try? JSONDecoder().decode([SyncDevice].self, from: data) {
+            knownDevices = saved.filter(\.valid)
+        }
+        if let data = try? secrets.get("collections"), let saved = try? CollectionCatalog.decodeLegacyOrdering(from: data) { collectionCatalog = saved }
+        if let data = try? secrets.get("hidden-devices"), let saved = try? JSONDecoder().decode(Set<String>.self,from:data), saved.count <= 1000 { hiddenDeviceIDs = saved }
+        if let data = try? secrets.get("history-order"), let ids = try? JSONDecoder().decode([UUID].self, from: data) { historyOrder = ids }
+        if let data = try? secrets.get("section-orders"), let saved = try? JSONDecoder().decode([String: [UUID]].self, from: data) { sectionOrders = saved }
+        if let data = try? secrets.get("chronological-sections"), let saved = try? JSONDecoder().decode(Set<String>.self, from: data) { chronologicalSections = saved }
+        if let data = try? secrets.get("drive-location"), let saved = try? JSONDecoder().decode(DriveLocation.self, from: data), saved.valid { driveLocation = saved }
+        provider = GoogleDriveProvider(auth: auth, location: driveLocation)
+    }
+
+    private func observe(_ session: HistorySession) {
+        cachedLibrary = nil
+        textIndex.reconcile(with: session.replica)
+        session.committed = { [weak self] _, current in
+            guard current.deleted, let self else { return }
+            self.textIndex.removeDeleted(current.id)
+            if self.isPinned(current.id) && !self.temporaryStorage {
+                do { try self.updateOrganization(.pin(current.id, false)) }
+                catch { self.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription]) }
+            }
+        }
+        session.snapshotCommitted = { [weak self] record in
+            self?.cachedSearch = nil
+            self?.cachedLibrary?.apply(record)
+            if record.unavailableForPaste { self?.prunePasteSequence() }
+        }
+        session.editCleanupFailed = { [weak self] error in
+            self?.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription])
+        }
+        session.changed = { [weak self] in
+            guard let self else { return }
+            self.revision += 1
+            if !self.syncing && self.syncDelay > 20 { self.scheduleSync(after: 20) }
+        }
+    }
+    private var pendingEdit: Task<Void, Never>?
+    private var pendingEditGeneration = 0
+    private var captureInProgress = false
+    private var acceptingEdits = true
+    private func enqueueEdit(_ action: @escaping @MainActor () async throws -> Void) {
+        guard acceptingEdits else { return }
+        let previous = pendingEdit
+        pendingEditGeneration += 1; let generation = pendingEditGeneration
+        pendingEdit = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer { if self.pendingEditGeneration == generation { self.pendingEdit = nil } }
+            while self.archiveBusy { try? await Task.sleep(nanoseconds: 10_000_000) }
+            guard self.fatalError == nil else { return }
+            do { try await action() }
+            catch { self.error = L10n.tr("Не удалось сохранить: {0}", arguments: [error.localizedDescription]) }
+        }
+    }
+    func waitForPendingEdits() async {
+        repeat {
+            while let pending = pendingEdit { await pending.value }
+            while captureInProgress { try? await Task.sleep(nanoseconds: 5_000_000) }
+        } while pendingEdit != nil
+        await session?.waitForWrites()
+    }
+    var hasPendingWrites: Bool { pendingEdit != nil || captureInProgress || session?.hasPendingWrites == true }
+    func beginTermination() {
+        acceptingEdits = false
+        monitor?.invalidate(); monitor = nil
+        activationObservation = nil
+        settingsObservation = nil
+        settingsGeneration = UUID()
+        captureSource.applicationActivated()
+        wakeObservation = nil
+        syncTimer?.invalidate(); syncTimer = nil
+        maintenanceTimer?.invalidate(); maintenanceTimer = nil
+    }
+    func prepareForTermination() async {
+        beginTermination()
+        await waitForPendingEdits()
+    }
+    @discardableResult func changeAsync(_ change: Change, clip: UUID) async -> Bool {
+        guard fatalError == nil, let session else { return false }
+        do {
+            let canonical = try canonicalChange(change)
+            try await session.changeAsync(canonical, clipID: clip)
+            return true
+        } catch {
+            self.error = L10n.tr("Не удалось сохранить запись: {0}", arguments: [error.localizedDescription]); paused = true; return false
+        }
+    }
+    func requestChange(_ change: Change, clip: UUID) {
+        enqueueEdit { [weak self] in
+            guard let self, let session = self.session else { return }
+            if case .delete = change { try await self.moveToTrash(clip, session: session, preservingSaved: false) }
+            else { _ = await self.changeAsync(change, clip: clip) }
+        }
+    }
+    func requestToggleFavorite(_ id: UUID) {
+        enqueueEdit { [weak self] in
+            guard let self, let clip = self.replica.clips[id], !clip.deleted else { return }
+            _ = await self.changeAsync(.favorite(!clip.isFavorite), clip: id)
+        }
+    }
+    func requestChangeMarked(_ change: Change, confirmedIDs: [UUID]? = nil) {
+        let ids = confirmedIDs ?? markedClips.map(\.id)
+        enqueueEdit { [weak self] in
+            guard let self, let session = self.session else { return }
+            let canonical = try self.canonicalChange(change)
+            for id in ids where session.replica.clips[id]?.deleted == false {
+                if case .delete = canonical { try await self.moveToTrash(id, session: session, preservingSaved: false) }
+                else { try await session.changeAsync(canonical, clipID: id) }
+            }
+            self.marked.subtract(ids)
+        }
+    }
+    func pruneHistoryAsync(all: Bool = false, now: Date = Date(), confirmedIDs: Set<UUID>? = nil) async {
+        do {
+            if try await localTrash.scan(now: now).expired { trashRevision += 1 }
+        }
+        catch { self.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription]) }
+        // Connected replicas must receive remote favorites before automatic cleanup.
+        guard all || !auth.connected, let session, !temporaryStorage else { return }
+        await pruneHistoryAsync(session: session, all: all, now: now, confirmedIDs: confirmedIDs)
+    }
+    private func pruneHistoryAsync(session: HistorySession, all: Bool = false, now: Date = Date(), confirmedIDs: Set<UUID>? = nil) async {
+        let cutoff = now.addingTimeInterval(-Double(max(0, retentionDays)) * 86400)
+        let days = retentionDays, limit = historyLimitGB
+        let candidates = historyPruneCandidates(session, before: all ? nil : cutoff)
+        let ids = confirmedIDs.map { candidates.intersection($0) } ?? candidates
+        let lastUse = Dictionary(uniqueKeysWithValues: ids.compactMap { id in
+            session.replica.clips[id].map { (id, $0.lastUsed) }
+        })
+        do {
+            try await session.compactAsync()
+            var removed = 0
+            for id in ids {
+                guard self.session === session else { break }
+                if let clip = session.replica.clips[id], !clip.deleted {
+                    guard canClean(clip) else { continue }
+                    if all && confirmedIDs != nil {
+                        if try await moveToTrash(id, session: session, preservingSaved: true) { removed += 1 }
+                        continue
+                    }
+                }
+                let purged = try await session.purgeAsync(id, preservingSaved: true, lastUsedBefore: all ? nil : now) {
+                    guard self.session === session else { return false }
+                    guard let current = session.replica.clips[id], !current.deleted else { return true }
+                    return self.canClean(current) && self.historyLimitGB == limit && self.retentionDays == days
+                        && current.lastUsed == lastUse[id]
+                }
+                if purged { removed += 1 }
+            }
+            if !ids.isEmpty { cleanupStatus = L10n.tr("Удалено записей: {0}. Избранное и коллекции сохранены.", arguments: [String(removed)]) }
+        } catch { self.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription]) }
+    }
+    func requestPruneHistory(all: Bool = false) {
+        guard all else {
+            enqueueEdit { [weak self] in await self?.pruneHistoryAsync() }
+            return
+        }
+        guard let session, !temporaryStorage else { return }
+        let confirmed = historyPruneCandidates(session, before: nil)
+        enqueueEdit { [weak self] in
+            guard let self, self.session === session else { return }
+            await self.pruneHistoryAsync(all: true, confirmedIDs: confirmed)
+        }
+    }
+    func requestClearSection(_ name: String, delete: Bool) {
+        if name == "История" { requestPruneHistory(all: true); return }
+        // Capture the affected IDs at confirmation, before an asynchronous write.
+        let ids = records(in: name).map(\.id), identity = collectionIdentity(name) ?? name
+        if !delete && name != "Избранное" && !name.hasPrefix("device:") {
+            guard let session else { return }
+            enqueueEdit { [weak self] in
+                guard let self else { return }
+                for id in ids {
+                    guard self.session === session else { return }
+                    try await session.clearCollectionAsync(identity, clipID: id) { self.session === session }
+                }
+            }
+            return
+        }
+        enqueueEdit { [weak self] in
+            guard let self, let session = self.session else { return }
+            guard !name.hasPrefix("device:") else { return }
+            for id in ids { try await session.changeAsync(name == "Избранное" ? .favorite(false) : .collection(""), clipID: id) }
+            if delete {
+                var candidate = self.collectionCatalog
+                try candidate.remove(identity, device: self.deviceID); try self.saveCatalog(candidate)
+                if self.section == name { self.section = "История"; self.selected = self.clips.first?.id }
+            }
+        }
+    }
+    @discardableResult func requestDrop(_ ids: [UUID], into name: String) -> Bool {
+        let valid = Array(Set(ids)).filter { replica.clips[$0]?.content != nil && replica.clips[$0]?.deleted == false }
+        guard !valid.isEmpty, fatalError == nil, session != nil, acceptingEdits else { return false }
+        enqueueEdit { [weak self] in
+            guard let self, let session = self.session else { return }
+            if name != "История" && name != "Избранное", self.collectionIdentity(name) == nil { try self.createCollection(name, select: false) }
+            let change: Change = name == "Избранное" ? .favorite(true) : .collection(name == "История" ? "" : self.collectionIdentity(name) ?? name)
+            for id in valid { try await session.changeAsync(change, clipID: id) }
+            self.status = name == "Избранное" ? L10n.tr("Добавлено в избранное") : L10n.tr("Коллекция обновлена")
+        }
+        return true
+    }
+    private var shouldStartPaused: Bool {
+        pauseUntil != nil || !UserDefaults.standard.bool(forKey: "recordingEnabled")
+    }
+
+    private func prepareStorage() throws -> (LocalSecretStore, URL, Data, Vault) {
+        let store = try LocalSecretStore(directory: localDirectory)
+        try ArchiveRestoreTransaction.recover(local:localDirectory,store:store)
+        let journalDirectory = localDirectory.appendingPathComponent("Journal", isDirectory: true)
+        let key: Data
+        if let stored = try store.get("vault-key") { key = stored }
+        else {
+            guard !FileManager.default.fileExists(atPath: journalDirectory.path) else {
+                throw LentaError.message(L10n.tr("Ключ истории отсутствует. Архив сохранён и не заменён."))
+            }
+            key = try Vault.randomKey()
+            try store.set(key, account: "vault-key")
+        }
+        return (store, journalDirectory, key, try Vault(rawKey: key))
+    }
+
+    /// The delegate waits here before registering hotkeys, timers or accepting edits.
+    func openInitialHistory() async {
+        guard session == nil, !openingHistory else { return }
+        openingHistory = true
+        defer {
+            lastChange = pasteboard.changeCount
+            loadLocalPreferences()
+            openingHistory = false
+        }
+        do {
+            let (store, directory, key, cipher) = try prepareStorage()
+            let ocr = textIndex.prepareStore(store)
+            defer { ocr.cancel() }
+            let result = try await HistorySession.open(device: emptyReplica.device, directory: directory, cipher: cipher)
+            let snapshot = await ocr.value
+            installHistory(result.session, store: store, key: key, nextVault: cipher, library: result.library, ocr: snapshot)
+        } catch {
+            useTemporaryHistory(after: error)
+        }
+    }
+
+    private var openingHistory = false
+
+    @discardableResult func loadStorage(interactive: Bool) -> Bool {
+        guard !openingHistory else { return false }
+        guard session == nil || temporaryStorage else { return true }
+        do {
+            let (store, journalDirectory, key, nextVault) = try prepareStorage()
+            let journal = try EncryptedFileJournal(directory: journalDirectory, cipher: nextVault)
+            let loaded = try HistorySession(device: emptyReplica.device, journal: journal, cipher: nextVault)
+            if temporaryStorage, let session {
+                let saved = try store.get("collections").map { data in
+                    try CollectionCatalog.decodeLegacyOrdering(from: data)
+                } ?? CollectionCatalog()
+                var merged = CollectionCatalog()
+                try merged.merge(saved)
+                // Retrying a journal import is safe by operation ID. Keep captured clips
+                // on disk even if the independent collection metadata still needs attention.
+                try loaded.importOperations(Array(session.replica.operations.values))
+                do {
+                    try merged.merge(collectionCatalog)
+                    if merged != saved { try store.set(JSONEncoder().encode(merged), account: "collections") }
+                } catch {
+                    storageWarning = L10n.tr("История сохранена на диск. Коллекции не объединены. Новые записи пока останутся в памяти.") + " " + error.localizedDescription
+                    self.error = storageWarning
+                    status = L10n.tr("Временная история · до выхода из приложения")
+                    return false
+                }
+                collectionCatalog = merged
+                cachedSearch = nil
+            }
+            installHistory(loaded, store: store, key: key, nextVault: nextVault, library: nil)
+            return true
+        } catch {
+            useTemporaryHistory(after: error)
+            return false
+        }
+    }
+
+    private func installHistory(_ loaded: HistorySession, store: LocalSecretStore, key: Data, nextVault: Vault,
+                                library: LibrarySnapshot?, ocr: LocalTextIndex.Snapshot? = nil) {
+        let shouldPause = shouldStartPaused
+        secrets = store; auth.useSecretStore(store)
+        textIndex.useStore(store, prepared: ocr)
+        rawKey = key; vault = nextVault; session = loaded; temporaryStorage = false; storageWarning = nil
+        observe(loaded)
+        cachedLibrary = library
+        fatalError = nil; error = nil
+        paused = shouldPause
+        status = L10n.tr("Локально · синхронизация отключена")
+        revision += 1
+        updateSyncTimer()
+    }
+
+    private func useTemporaryHistory(after error: Error) {
+        let shouldPause = shouldStartPaused
+        storageWarning = L10n.tr("История временно хранится в памяти до выхода из Lenta. Локальный архив не изменён. ") + error.localizedDescription
+        if session == nil {
+            do {
+                let key = try Vault.randomKey(), cipher = try Vault(rawKey: key)
+                session = try HistorySession(device: emptyReplica.device, journal: MemoryJournal(), cipher: cipher)
+                if let session { observe(session) }
+                vault = cipher; rawKey = nil; temporaryStorage = true
+                paused = shouldPause
+            } catch { fatalError = error.localizedDescription; paused = true }
+        }
+        self.error = storageWarning
+        status = L10n.tr("Временная история · до выхода из приложения")
+    }
+
+    func records(in section: String) -> [Clip] {
+        if section == Self.inbox { return inboxClips }
+        if section.hasPrefix("device:@smart/") { return library.visible }
+        if section == "История" { return library.devices[deviceID] ?? [] }
+        if section == "Избранное" { return library.favorites }
+        if section.hasPrefix("device:") { return library.devices[String(section.dropFirst(7))] ?? [] }
+        let id = collectionIdentity(section) ?? section
+        guard !collectionCatalog.isRemoved(id) else { return [] }
+        return library.collections[id] ?? []
+    }
+    var isGlobalSearch: Bool { !section.hasPrefix("device:@smart/") && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hasTimeFilter: Bool { filter.period != .all || (selectedRule?.filter.period ?? .all) != .all }
+    var incompleteImageSearchNotice: String? {
+        guard hasTextSearch, !textIndex.unindexedImageIDs.isEmpty else { return nil }
+        let savedFilter = selectedRule?.filter
+        if filter.active || savedFilter?.active == true {
+            let now = Date()
+            let records = replica.clips
+            guard textIndex.unindexedImageIDs.contains(where: { id in
+                guard let clip = records[id], !clip.deleted else { return false }
+                return filter.matches(clip, now: now) && savedFilter?.matches(clip, now: now) != false
+            }) else { return nil }
+        }
+        return L10n.tr("Поиск по изображениям пока неполон")
+    }
+    var canReorderCards: Bool { !isGlobalSearch && !section.hasPrefix("device:") }
+    func savedOrder(in section: String) -> [UUID] { section == "История" ? historyOrder : sectionOrders[collectionIdentity(section) ?? section] ?? [] }
+    func hasManualOrder(in section: String) -> Bool { !savedOrder(in: section).isEmpty }
+    func orderedRecords(in section: String) -> [Clip] {
+        let source = records(in: section)
+        let order = savedOrder(in: section)
+        guard !order.isEmpty, !chronologicalSections.contains(collectionIdentity(section) ?? section) else { return source }
+        return LibrarySnapshot.manualOrder(source, saved: order)
+    }
+    var clips: [Clip] {
+        let order = savedOrder(in: section), chronological = chronologicalSections.contains(collectionIdentity(section) ?? section)
+        let timeBucket = hasTimeFilter ? Int(Date().timeIntervalSince1970 / 60) : 0
+        if let cache = cachedSearch, cache.section == section, cache.query == query, cache.filter == filter, cache.order == order, cache.chronological == chronological, cache.timeBucket == timeBucket { return cache.result }
+        let now = Date(), textSearch = hasTextSearch
+        let matches: [Clip]
+        if !textSearch {
+            matches = orderedRecords(in: section)
+        } else if searching {
+            // Preserve the published order, but use live metadata for filters
+            // and omit records whose searchable fields have changed.
+            let records = replica.clips
+            matches = (textMatches ?? []).compactMap { previous in
+                guard let current = records[previous.id], !current.deleted,
+                      current.content?.stamp == previous.content?.stamp,
+                      current.title?.stamp == previous.title?.stamp else { return nil }
+                return current
+            }
+        } else if let textMatches {
+            matches = textMatches
+        } else {
+            let search = currentTextSearch
+            matches = library.visible.filter(search.matches)
+            textMatches = matches
+        }
+        let savedFilter = selectedRule?.filter
+        var result = matches
+        if filter.active || savedFilter?.active == true {
+            result = matches.filter { filter.matches($0, now: now) && savedFilter?.matches($0, now: now) != false }
+        }
+        if section == "История", !textSearch, let ids = collectionCatalog.organization?.pinnedIDs, !ids.isEmpty {
+            let pins = ids.compactMap { replica.clips[$0] }.filter {
+                !$0.deleted && $0.content != nil && filter.matches($0, now: now)
+            }
+            result = pins + result.filter { !isPinned($0.id) }
+        }
+        cachedSearch = (section, self.query, filter, order, chronological, timeBucket, result)
+        return result
+    }
+    var orderedHistory: [Clip] { orderedRecords(in: "История") }
+    @discardableResult func moveCards(_ ids: [UUID], onto target: UUID) -> Bool {
+        moveCards(ids, relativeTo: target, after: nil)
+    }
+    @discardableResult func moveCards(_ ids: [UUID], adjacentTo target: UUID, after: Bool) -> Bool {
+        moveCards(ids, relativeTo: target, after: after)
+    }
+    private func moveCards(_ ids: [UUID], relativeTo target: UUID, after: Bool?) -> Bool {
+        guard canReorderCards else { return false }
+        if section == "История", isPinned(target) || ids.contains(where: isPinned) { return false }
+        var pending = Set(ids)
+        guard !pending.isEmpty, !pending.contains(target) else { return false }
+        var moving: [UUID] = [], next: [UUID] = []
+        var insertionIndex: Int?
+        for clip in orderedRecords(in: section) {
+            let id = clip.id
+            if id == target {
+                let insertAfter = after ?? !moving.isEmpty
+                insertionIndex = next.count + (insertAfter ? 1 : 0)
+            }
+            if pending.remove(id) != nil { moving.append(id) }
+            else { next.append(id) }
+        }
+        guard pending.isEmpty, let insertionIndex else { return false }
+        next.insert(contentsOf: moving, at: insertionIndex)
+        do {
+            if section == "История" { try secrets.set(JSONEncoder().encode(next), account: "history-order"); historyOrder = next }
+            else {
+                var orders = sectionOrders; orders[collectionIdentity(section) ?? section] = next
+                try secrets.set(JSONEncoder().encode(orders), account: "section-orders"); sectionOrders = orders
+            }
+            try setChronological(false, in: section)
+            selected = moving.first; return true
+        } catch { self.error = L10n.tr("Не удалось сохранить порядок: {0}", arguments: [String(describing: error.localizedDescription)]); return false }
+    }
+    func setChronological(_ enabled: Bool, in section: String) throws {
+        var modes = chronologicalSections
+        let key = collectionIdentity(section) ?? section
+        if enabled { modes.insert(key) } else { modes.remove(key) }
+        try secrets.set(JSONEncoder().encode(modes), account: "chronological-sections"); chronologicalSections = modes
+    }
+    func sortCardsByDate(in section: String) { do { try setChronological(true, in: section) } catch { self.error = error.localizedDescription } }
+    func restoreManualOrder(in section: String) { do { try setChronological(false, in: section) } catch { self.error = error.localizedDescription } }
+    func resetHistoryOrder() { sortCardsByDate(in: "История") }
+    func clearSection(_ section: String) throws {
+        guard let session else { return }
+        if section == "История" { pruneHistory(all: true); return }
+        guard !section.hasPrefix("device:") else { return }
+        for clip in records(in: section) { try session.change(section == "Избранное" ? .favorite(false) : .collection(""), clipID: clip.id) }
+    }
+    func deleteCollection(_ name: String) throws {
+        guard collections.contains(name) else { return }
+        try clearSection(name)
+        var candidate = collectionCatalog; try candidate.remove(collectionIdentity(name) ?? name, device: deviceID); try saveCatalog(candidate)
+        if section == name { section = "История"; selected = clips.first?.id }
+    }
+    func setDeviceHidden(_ id: String, hidden: Bool) throws {
+        guard id != deviceID, !id.isEmpty, id.utf8.count <= 128 else { throw LentaError.message(L10n.tr("Этот Mac нельзя скрыть.")) }
+        var next = hiddenDeviceIDs
+        if hidden { next.insert(id) } else { next.remove(id) }
+        guard next.count <= 1000 else { throw LentaError.message(L10n.tr("Слишком много скрытых устройств.")) }
+        try secrets.set(JSONEncoder().encode(next),account:"hidden-devices"); hiddenDeviceIDs = next
+        if hidden && section == Self.deviceSection(id) { section = "История"; selected = clips.first?.id }
+    }
+    func saveDeviceName(_ input: String? = nil) throws {
+        let name = (input ?? deviceName).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80, name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { throw LentaError.message(L10n.tr("Укажите имя Mac: от 1 до 80 символов.")) }
+        applyValidatedDeviceName(name)
+    }
+    private func applyValidatedDeviceName(_ name: String) {
+        deviceName = name; UserDefaults.standard.set(name, forKey: "deviceName")
+    }
+    private var legacyCollections: [String] { library.collections.keys.sorted() }
+    func collectionIdentity(_ name: String) -> String? {
+        guard name != "История", name != "Избранное", !name.hasPrefix("device:") else { return nil }
+        let names = collectionCatalog.resolvedNames(including: legacyCollections)
+        return names.first(where: { $0.value == name })?.key ?? (names[name] != nil ? name : nil)
+    }
+    func collectionName(_ id: String) -> String { collectionCatalog.resolvedNames(including: legacyCollections)[id] ?? id }
+    var collections: [String] {
+        let legacy = legacyCollections
+        let labels = collectionCatalog.resolvedNames(including: legacy)
+        let names = collectionCatalog.names(including: legacy).map { labels[$0] ?? $0 }
+        return orderCollectionsByName ? names.sorted { $0.localizedStandardCompare($1) == .orderedAscending } : names
+    }
+    func collectionColor(_ name: String) -> Color { CollectionColor.color(collectionCatalog.resolvedColors(including: legacyCollections)[collectionIdentity(name) ?? name] ?? 0) }
+    func renameCollection(_ old: String, to input: String) throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = collectionIdentity(old), !name.isEmpty, name.utf8.count <= 512,
+              !["История", "Избранное"].contains(name), !name.hasPrefix("device:") else { throw LentaError.message(L10n.tr("Укажите другое название коллекции.")) }
+        guard (!collections.contains(name) || name == old) && !smartCollections.contains(where: { $0.name == name }) else { throw LentaError.message(L10n.tr("Коллекция с таким названием уже существует.")) }
+        var candidate = collectionCatalog
+        for oldID in legacyCollections where !candidate.isRemoved(oldID) { try candidate.create(oldID, device: deviceID) }
+        try candidate.rename(id, to: name, device: deviceID); try saveCatalog(candidate)
+        if section == old { section = collectionName(id) }
+    }
+    private func saveCatalog(_ value: CollectionCatalog, requirePersistence: Bool = false) throws {
+        let changed = value != collectionCatalog
+        guard changed || requirePersistence else { return }
+        try secrets.set(JSONEncoder().encode(value), account:"collections")
+        if changed {
+            collectionCatalog = value; cachedSearch = nil
+        }
+    }
+    func createCollection(_ input: String, select: Bool = true) throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !["История", "Избранное"].contains(name), !name.hasPrefix("device:") else { throw LentaError.message(L10n.tr("Выберите другое название коллекции.")) }
+        guard !smartCollections.contains(where: { $0.name == name }) else {
+            throw LentaError.message(L10n.tr("Коллекция с таким названием уже существует."))
+        }
+        if let id = collectionIdentity(name) {
+            guard collectionName(id) == name else { throw LentaError.message(L10n.tr("Это прежнее имя коллекции «{0}». Выберите другое название.", arguments: [String(describing: collectionName(id))])) }
+            if select { openSection(collectionName(id)) }; return
+        }
+        var candidate = collectionCatalog
+        for old in legacyCollections where !candidate.isRemoved(old) { try candidate.create(old, device: deviceID) }
+        try candidate.create(name, device: deviceID); try saveCatalog(candidate)
+        if select { openSection(collectionName(name)) }
+    }
+    func moveCollection(_ name: String, onto target: String) -> Bool {
+        let names = collections
+        return moveCollection(name, adjacentTo: target, after: (names.firstIndex(of: name) ?? 0) < (names.firstIndex(of: target) ?? 0))
+    }
+    func moveCollection(_ name: String, adjacentTo target: String, after: Bool) -> Bool {
+        do {
+            var candidate = collectionCatalog
+            for old in legacyCollections where !candidate.isRemoved(old) { try candidate.create(old, device: deviceID) }
+            guard candidate.place(
+                collectionIdentity(name) ?? name,
+                adjacentTo: collectionIdentity(target) ?? target,
+                after: after,
+                device: deviceID,
+                including: legacyCollections,
+                displayed: collections.map { collectionIdentity($0) ?? $0 }
+            ) else { return false }
+            // Switching out of alphabetical mode requires a persisted manual order.
+            try saveCatalog(candidate, requirePersistence: orderCollectionsByName)
+            orderCollectionsByName = false
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+    var favoriteCount: Int { library.favorites.count }
+
+    func start() {
+        guard monitor == nil else { return }
+        // Also catch switches away and back between two identical foreground samples.
+        activationObservation = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .sink { [weak self] _ in self?.captureSource.applicationActivated() }
+        _ = resumeIfNeeded()
+        requestPruneHistory()
+        maintenanceTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                if let self, self.hasTimeFilter {
+                    self.cachedSearch = nil
+                    self.marked.formIntersection(self.clips.map(\.id))
+                    self.reconcileSearchSelection()
+                }
+                await self?.pruneHistoryAsync()
+                if let self, self.textIndex.needsRetry { self.textIndex.schedule(self.library.visible) }
+            }
+        }
+        maintenanceTimer?.tolerance = 10
+        mouse.start()
+        updates.start()
+        monitor = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.captureAsync() }
+        }
+        monitor?.tolerance = 0.05
+        wakeObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.canUseGoogleDrive else { return }
+                    await self.synchronize()
+                }
+            }
+        watchPreferences()
+        scheduleSync(after: 20)
+    }
+
+    private func watchPreferences() {
+        func changes<T>(_ values: Published<T>.Publisher) -> AnyPublisher<Void, Never> {
+            values.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        }
+        let streams = [
+            changes($interfaceLanguage), changes($panelPercent), changes($sidebarWidth), changes($sidebarCollapsed),
+            changes($hotCorner), changes($cornerDelay), changes($cornerOption), changes($excludedApps),
+            changes($keepDuplicates), changes($orderCollectionsByName), changes(shortcuts.$custom), changes(updates.$automaticallyChecks),
+            changes(mouse.$smooth), changes(mouse.$reverse), changes(mouse.$response), changes(mouse.$speed),
+            changes(mouse.$minimumStep), changes(mouse.$excludedApps),
+            $collectionCatalog.map(\.theme).removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ]
+        settingsObservation = Publishers.MergeMany(streams)
+            .debounce(for: .seconds(2), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.sharesSettings, self.canUseGoogleDrive else { return }
+                self.preferencesChanged = true
+                if !self.syncing { self.scheduleSync(after: 0.5) }
+            }
+    }
+
+    private func updateSyncTimer() {
+        guard monitor != nil else { return }
+        if !canUseGoogleDrive || temporaryStorage {
+            syncTimer?.invalidate(); syncTimer = nil
+        } else if !hasScheduledSync {
+            scheduleSync(after: 20)
+        }
+    }
+
+    private func scheduleSync(after delay: TimeInterval) {
+        syncTimer?.invalidate(); syncTimer = nil
+        guard monitor != nil, canUseGoogleDrive, !temporaryStorage else { return }
+        syncDelay = delay
+        syncTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.monitor != nil else { return }
+                self.scheduleSync(after: 20)
+                if self.canUseGoogleDrive { await self.synchronize(automaticPoll: true, previousDelay: delay) }
+            }
+        }
+        syncTimer?.tolerance = min(10, delay * 0.1)
+    }
+
+    func pauseFor(minutes: Int, now: Date = Date()) {
+        guard minutes > 0, minutes <= 1440, fatalError == nil else { return }
+        pauseRecording(until: now.addingTimeInterval(Double(minutes) * 60))
+    }
+    func pauseRecording(until deadline: Date?) {
+        guard fatalError == nil else { return }
+        pauseUntil = deadline; paused = true
+        UserDefaults.standard.set(deadline, forKey: "pauseUntil")
+        UserDefaults.standard.set(false, forKey: "recordingEnabled")
+        lastChange = pasteboard.changeCount
+    }
+    @discardableResult func resumeIfNeeded(now: Date = Date()) -> Bool {
+        guard let deadline = pauseUntil, now >= deadline, fatalError == nil else { return false }
+        pauseUntil = nil; paused = false
+        UserDefaults.standard.removeObject(forKey: "pauseUntil")
+        UserDefaults.standard.set(true, forKey: "recordingEnabled")
+        // Content copied during the pause must never be imported at its end.
+        lastChange = pasteboard.changeCount; return true
+    }
+    func toggleRecording() {
+        pauseUntil = nil; UserDefaults.standard.removeObject(forKey: "pauseUntil")
+        if session == nil {
+            guard loadStorage(interactive: true) else { error = fatalError; return }
+            // The user explicitly asked to begin recording after recovery.
+            paused = true
+        }
+        paused.toggle()
+        lastChange = pasteboard.changeCount
+        UserDefaults.standard.set(!paused, forKey: "recordingEnabled")
+    }
+
+    private func canonicalChange(_ change: Change) throws -> Change {
+        guard case .collection(let name) = change, !name.isEmpty else { return change }
+        var id = collectionIdentity(name)
+        if id == nil || collectionCatalog.isRemoved(id ?? name) { try createCollection(name,select:false); id = collectionIdentity(name) }
+        return .collection(id ?? name)
+    }
+    @discardableResult func change(_ change: Change, clip: UUID) -> Bool {
+        guard fatalError == nil, let session else { return false }
+        do {
+            let change = try canonicalChange(change)
+            try session.change(change, clipID: clip)
+            return true
+        }
+        catch { self.error = L10n.tr("Не удалось сохранить запись: {0}", arguments: [String(describing: error.localizedDescription)]); paused = true; return false }
+    }
+
+    private func readCapture(sourceApplication: NSRunningApplication?) -> (() -> Bool)? {
+        if resumeIfNeeded() { return nil }
+        let pb = pasteboard
+        let count = pb.changeCount
+        let sourceID = sourceApplication?.bundleIdentifier
+        guard captureSource.shouldCapture(changeCount: count, lastChange: &lastChange,
+                                          foreground: sourceID, excludedApps: excludedApps),
+              !paused, fatalError == nil, sourceID != Bundle.main.bundleIdentifier else { return nil }
+        let types = Set((pb.types ?? []).map(\.rawValue) + (pb.pasteboardItems ?? []).flatMap { $0.types.map(\.rawValue) })
+        guard types.isDisjoint(with: ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+            "org.nspasteboard.AutoGeneratedType", "org.lenta.internal"]) else { return nil }
+        let exclusions = excludedApps
+        let checkSource = !exclusions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // A lazy provider may replace even an unrestricted pasteboard while we
+        // check its privacy markers or request data. Reject that whole read.
+        return { [self, session] in
+            pb.changeCount == count && !Task.isCancelled && !paused && fatalError == nil &&
+                self.session === session && excludedApps == exclusions &&
+                (!checkSource || captureSource.isStable(foreground: sourceID))
+        }
+    }
+
+    private func reportCapture(_ capture: RichClipboard.Capture, notices: [String]) {
+        guard capture.skippedCount > 0 else { return }
+        let total = L10n.tr("Всего пропущено элементов буфера: {0}.", arguments: [String(capture.skippedCount)])
+        error = ([total] + notices).joined(separator: "\n")
+    }
+
+    func capture(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) {
+        let sourceApp = sourceApplication
+        guard let valid = readCapture(sourceApplication: sourceApp), valid() else { return }
+        var notices: [String] = []
+        let capture = RichClipboard.read(pasteboard) { notices.append($0) }
+        guard valid() else { return }
+        reportCapture(capture, notices: notices)
+        let mixed = capture.items.contains { !($0.text ?? "").isEmpty } && capture.items.contains(where: \.hasImage)
+        if mixed {
+            saveCapture(capture.items, source: sourceApp, unresolvedImages: capture.unresolvedImages)
+        } else {
+            for item in capture.items { saveCapture([item], source: sourceApp, unresolvedImages: capture.unresolvedImages) }
+        }
+    }
+    // Browsers may supply the address as plain text, a URL, or a title with a
+    // separate URL. Preserve both original representations for paste.
+    nonisolated static func captureKind(_ first: ClipItem, text: String) -> ClipKind {
+        if first.representations["com.adobe.pdf"] != nil { return .files }
+        if first.hasImage && (first.text ?? "").isEmpty { return .image }
+        func webLink(_ input: String) -> Bool {
+            let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard value.prefix(8).lowercased().hasPrefix("http"),
+                  let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http", url.host?.isEmpty == false,
+                  value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
+            return true
+        }
+        if webLink(text) { return .link }
+        if let data = first.representations["public.url"], data.count <= OperationCodec.maximumTextBytes,
+           let address = String(data: data, encoding: .utf8), webLink(address) { return .link }
+        if text.contains("\n") && ["func ", "import ", "const ", "def ", "SELECT ", "#!/"].contains(where: text.contains) { return .code }
+        return .text
+    }
+
+    private func saveCapture(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int) {
+        guard let first = items.first else { return }
+        let plain = items.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
+        let text = plain.isEmpty ? (first.fileName ?? (first.hasImage ? L10n.tr("Изображение") : "PDF")) : plain
+        guard items.reduce(0, { $0 + $1.byteCount }) <= OperationCodec.maximumRepresentationBytes,
+              text.utf8.count <= OperationCodec.maximumTextBytes else {
+            self.error = L10n.tr("Запись слишком большая: изображения и PDF — до 100 МБ, текст — до 2 МБ."); return
+        }
+        var digest = SHA256()
+        for (index, item) in items.enumerated() {
+            if items.count > 1 { digest.update(data: Data("item:\(index)".utf8)) }
+            for key in item.representations.keys.sorted() { digest.update(data: Data(key.utf8)); digest.update(data: item.representations[key]!) }
+            if let rich = item.rtfd { digest.update(data: Data("rtfd".utf8)); digest.update(data: rich) }
+        }
+        let fingerprint = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
+            if change(.touch(Date()), clip: existing.id) { observedExternalCopy(existing.id) }
+            return
+        }
+        let kind = Self.captureKind(first, text: text)
+        let clip = ClipContent(kind: kind, text: text, source: source?.localizedName ?? L10n.tr("Приложение"),
+            deviceName: deviceName, fingerprint: fingerprint, representations: first.representations, sourceBundleID: source?.bundleIdentifier,
+            additionalItems: items.count > 1 ? Array(items.dropFirst()) : nil, rtfd: first.rtfd, fileName: first.fileName,
+            unresolvedImages: unresolvedImages > 0 ? unresolvedImages : nil)
+        let id = UUID()
+        if change(.insert(clip), clip: id) { observedExternalCopy(id) }
+    }
+
+    func captureAsync(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) async {
+        guard acceptingEdits, !captureInProgress, !archiveBusy else { return }
+        captureInProgress = true; defer { captureInProgress = false }
+        let sourceApp = sourceApplication
+        var notices: [String] = []
+        guard let valid = readCapture(sourceApplication: sourceApp),
+              let capture = await RichClipboard.readAsync(pasteboard, isCurrent: valid, skipped: { notices.append($0) }),
+              valid() else { return }
+        reportCapture(capture, notices: notices)
+        // A later copy may arrive while these already-read items are being
+        // saved. Recheck recording permission, not the live pasteboard.
+        let canSave = { [self, session, excludedApps] in
+            self.session === session && !Task.isCancelled && !paused &&
+                fatalError == nil && self.excludedApps == excludedApps
+        }
+        let mixed = capture.items.contains { !($0.text ?? "").isEmpty } && capture.items.contains(where: \.hasImage)
+        if mixed {
+            await saveCaptureAsync(capture.items, source: sourceApp, unresolvedImages: capture.unresolvedImages, canSave: canSave)
+        } else {
+            for item in capture.items {
+                guard canSave() else { break }
+                await saveCaptureAsync([item], source: sourceApp, unresolvedImages: capture.unresolvedImages, canSave: canSave)
+            }
+        }
+    }
+    private func saveCaptureAsync(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int, canSave: () -> Bool) async {
+        guard let first = items.first else { return }
+        let plain = items.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
+        let text = plain.isEmpty ? (first.fileName ?? (first.hasImage ? L10n.tr("Изображение") : "PDF")) : plain
+        guard items.reduce(0, { $0 + $1.byteCount }) <= OperationCodec.maximumRepresentationBytes,
+              text.utf8.count <= OperationCodec.maximumTextBytes else {
+            self.error = L10n.tr("Запись слишком большая: изображения и PDF — до 100 МБ, текст — до 2 МБ."); return
+        }
+        let fingerprint = await Task.detached(priority: .userInitiated) {
+        var digest = SHA256()
+        for (index, item) in items.enumerated() {
+            if items.count > 1 { digest.update(data: Data("item:\(index)".utf8)) }
+            for key in item.representations.keys.sorted() { digest.update(data: Data(key.utf8)); digest.update(data: item.representations[key]!) }
+            if let rich = item.rtfd { digest.update(data: Data("rtfd".utf8)); digest.update(data: rich) }
+        }
+        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
+        guard canSave() else { return }
+        if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
+            if await changeAsync(.touch(Date()), clip: existing.id) { observedExternalCopy(existing.id) }
+            return
+        }
+        let kind = Self.captureKind(first, text: text)
+        let clip = ClipContent(kind: kind, text: text, source: source?.localizedName ?? L10n.tr("Приложение"),
+            deviceName: deviceName, fingerprint: fingerprint, representations: first.representations, sourceBundleID: source?.bundleIdentifier,
+            additionalItems: items.count > 1 ? Array(items.dropFirst()) : nil, rtfd: first.rtfd, fileName: first.fileName,
+            unresolvedImages: unresolvedImages > 0 ? unresolvedImages : nil)
+        let id = UUID()
+        if await changeAsync(.insert(clip), clip: id) { observedExternalCopy(id) }
+    }
+
+    @discardableResult func copy(_ clip: Clip, plain: Bool = false, background: Bool = false) -> Bool { copyRecords([clip], plain: plain, background: background) }
+    @discardableResult func copyMarked(plain: Bool = false, background: Bool = false) -> Bool { copyRecords(markedClips, plain: plain, background: background) }
+    @discardableResult func copyRecords(_ clips: [Clip], plain: Bool = false, background: Bool = false, separator: String = "\n\n") -> Bool {
+        let items: [NSPasteboardItem]
+        do { items = try ClipboardTransfer.pasteboardItems(clips, plain: plain, separator: separator) }
+        catch { self.error = error.localizedDescription; return false }
+        let pb = pasteboard
+        items.first?.setString("1", forType: NSPasteboard.PasteboardType("org.lenta.internal"))
+        if clips.count == 1, clips.first?.content?.value.fingerprint == CardTextTools.transientFingerprint {
+            items.first?.setString("1", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+        }
+        pb.clearContents()
+        guard pb.writeObjects(items) else { error = L10n.tr("Не удалось записать содержимое в буфер обмена."); return false }
+        lastChange = pb.changeCount
+        let now = Date()
+        for (index, clip) in clips.enumerated() {
+            let touch = Change.touch(now.addingTimeInterval(-Double(index) * 0.001))
+            if background { requestChange(touch, clip: clip.id) } else { change(touch, clip: clip.id) }
+        }
+        return true
+    }
+
+    /// Renew authorization in place: never disconnect, migrate storage or clear the
+    /// local journal. Folder recovery grants access to the existing folder only.
+    func reconnectGoogleDrive() async throws {
+        guard auth.connected, !temporaryStorage, !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation,
+              !onboardingDriveFolder, !auth.signingIn, !reconnectingGoogleDrive else {
+            throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем."))
+        }
+        let scope = googleRecoveryRequired
+        reconnectingGoogleDrive = true
+        defer { reconnectingGoogleDrive = false }
+        if scope != .folder { try await auth.signIn() }
+        if let folderID = driveLocation.folderID, auth.folderRecoveryRequired || !auth.hasFolderAccess {
+            _ = try await auth.chooseFolder(expectedID: folderID)
+            // Validate access without changing or copying the selected storage.
+            _ = try await GoogleDriveProvider(auth: auth, location: driveLocation).describeSelectedFolder()
+        }
+        reconnectingGoogleDrive = false
+        await synchronize()
+    }
+
+    func disconnectGoogleDrive() throws {
+        guard !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation,
+              !reconnectingGoogleDrive, !auth.signingIn else {
+            throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем."))
+        }
+        // OAuth disconnects locally before it attempts to remove the saved grants.
+        defer {
+            if !auth.connected {
+                updateSyncTimer()
+                if showingSyncError { error = nil }
+                status = L10n.tr("Локально · синхронизация отключена")
+                syncSummary = L10n.tr("Ожидаем обмена")
+                syncFailed = false
+                lastSyncedAt = nil
+                deviceTrustNotice = nil
+                settingsSyncError = nil
+                sharedFolderNeedsConsent = false
+                journalWarning = nil
+            }
+        }
+        do { try auth.disconnect() }
+        catch {
+            guard !auth.connected else { throw error }
+            throw LentaError.message(L10n.tr("Синхронизация остановлена. Не удалось полностью удалить данные входа в Google Drive. Проверьте подключение после перезапуска приложения."))
+        }
+    }
+
+    private func recordGoogleRecoveryState() {
+        guard let scope = googleRecoveryRequired else { return }
+        let summary = scope == .account ? L10n.tr("Требуется повторный вход") : L10n.tr("Требуется доступ к папке")
+        status = "Google Drive · " + summary
+        syncSummary = summary
+        syncFailed = true
+    }
+
+    func saveSettingsBackupIfNeeded(to destination: any SettingsBackupTransport, force: Bool, cipher: (any EnvelopeCipher)? = nil, clock: () -> Date = Date.init) async {
+        let now = clock()
+        guard force || (automaticSettingsBackups && now.timeIntervalSince(lastSettingsBackup ?? .distantPast) >= 86400
+                        && now.timeIntervalSince(lastBackupAttempt) >= 3600) else { return }
+        lastBackupAttempt = now
+        do {
+            let prefix = "lenta-settings-v2-" + CloudVault.identity(Data(deviceID.utf8)) + "-"
+            let name = prefix + String(Int(now.timeIntervalSince1970 * 1000)) + ".json"
+            guard let cipher = cipher ?? vault else { throw HistoryError.invalidOperation }
+            let bytes = try CloudSettingsBackup.seal(SettingsSnapshot(model: self), name: name, cipher: cipher)
+            let outcome = try await destination.saveSettingsBackup(name: name, bytes: bytes,
+                                                                   devicePrefix: prefix, deviceName: deviceName)
+            lastSettingsBackup = clock()
+            UserDefaults.standard.set(lastSettingsBackup, forKey: "settings.backup.last")
+            backupStatus = L10n.tr("Резервная копия настроек сохранена на Google Drive.")
+            if outcome == .savedWithCleanupWarning {
+                backupStatus += " " + L10n.tr("Не удалось завершить очистку старых копий.")
+                recordGoogleRecoveryState()
+            }
+        } catch {
+            backupStatus = L10n.tr("Не удалось сохранить копию настроек: ") + error.localizedDescription
+            recordGoogleRecoveryState()
+        }
+    }
+
+    private func verifyFolderTrust() async throws {
+        if let drive = provider as? GoogleDriveProvider, let folder = drive.location.folderID {
+            _ = try await drive.describeSelectedFolder()
+            let approved = try secrets.get("trusted-drive-folder")
+            sharedFolderNeedsConsent = drive.sharedFolder && approved != Data(folder.utf8)
+            if sharedFolderNeedsConsent {
+                let warning = L10n.tr("Общая папка. Другие участники могут получить доступ к истории.")
+                deviceTrustNotice = warning
+                throw LentaError.message(warning)
+            }
+            if !drive.sharedFolder, approved != nil { try secrets.remove("trusted-drive-folder") }
+        }
+    }
+
+    private func prepareCloud(for automatic: any AutomaticSyncProvider, key: Data) async throws -> CloudVault {
+        try await verifyFolderTrust()
+        let pairing: P256.KeyAgreement.PrivateKey
+        if let data = try secrets.get("device-pairing-key") {
+            pairing = try P256.KeyAgreement.PrivateKey(rawRepresentation: data)
+        } else {
+            pairing = P256.KeyAgreement.PrivateKey()
+            try secrets.set(pairing.rawRepresentation, account: "device-pairing-key")
+        }
+        let vault = try await CloudVault.prepare(localKey: key, pairingKey: pairing, provider: automatic)
+        if let drive = automatic as? GoogleDriveProvider {
+            let peers = drive.pairedDeviceIDs
+            let previous = try secrets.get("known-pairings").map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+            if previous != peers {
+                try secrets.set(JSONEncoder().encode(peers), account: "known-pairings")
+                let added = peers.subtracting(previous)
+                if !added.isEmpty {
+                    deviceTrustNotice = L10n.tr("Новые устройства с доступом к истории: {0}", arguments: [String(added.count)])
+                }
+            }
+        }
+        return vault
+    }
+
+    func approveSharedFolder() async {
+        guard sharedFolderNeedsConsent, let folder = driveLocation.folderID, !syncing, !changingDriveLocation else { return }
+        do {
+            try secrets.set(Data(folder.utf8), account: "trusted-drive-folder")
+            sharedFolderNeedsConsent = false
+            deviceTrustNotice = nil
+            await synchronize()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func synchronizePreferences(with transport: any SettingsSyncTransport, cipher: any EnvelopeCipher) async throws {
+        guard sharesSettings else { return }
+        let generation = settingsGeneration
+        let account = auth.generation
+        let location = driveLocation
+        let scope = (auth.revisionScope ?? deviceID) + "/" + (location.folderID ?? "")
+        try await PreferenceSync.exchange(model: self, store: secrets, scope: scope, transport: transport, cipher: cipher) {
+            [weak self] in
+            guard let self else { return false }
+            return self.sharesSettings && self.settingsGeneration == generation && self.auth.generation == account
+                && self.canUseGoogleDrive && self.driveLocation == location && !self.temporaryStorage
+        }
+    }
+
+    func synchronize(forceBackup: Bool = false, automaticPoll: Bool = false, previousDelay: TimeInterval = 20) async {
+        guard auth.connected else { error = L10n.tr("Подключите Google Drive в настройках → Синхронизация."); return }
+        guard canUseGoogleDrive else { recordGoogleRecoveryState(); return }
+        guard !temporaryStorage else { error = storageWarning; return }
+        guard !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil, let provider, let session else { return }
+        syncing = true; status = L10n.tr("Google Drive · обмен изменениями…"); syncSummary = L10n.tr("Синхронизация…"); syncFailed = false
+        var nextDelay: TimeInterval = 20
+        preferencesChanged = false
+        defer {
+            syncing = false
+            scheduleSync(after: preferencesChanged ? 2 : nextDelay)
+        }
+        do {
+            if provider is GoogleDriveProvider {
+                try await auth.ensureAccountBinding()
+                let route = try await GoogleDriveProvider(auth: auth).routing()
+                if route.folderID != driveLocation.folderID || (driveLocation.folderID != nil && !auth.hasFolderAccess) {
+                    pendingDriveLocation = route
+                    throw LentaError.message(L10n.tr("Для синхронизации выбрано хранилище «{0}». Подключите эту папку в настройках синхронизации на этом Mac.", arguments: [String(describing: route.name)]))
+                }
+            }
+            let transport: (any EnvelopeCipher)?
+            if let automatic = provider as? any AutomaticSyncProvider, let rawKey {
+                let cloud = try await prepareCloud(for: automatic, key: rawKey)
+                transport = cloud
+                if let preferences = provider as? any SettingsSyncTransport, sharesSettings {
+                    do {
+                        try await synchronizePreferences(with: preferences, cipher: cloud)
+                        settingsSyncError = nil
+                    } catch {
+                        try Task.checkCancellation()
+                        if sharesSettings { settingsSyncError = L10n.tr("Не удалось синхронизировать настройки.") + " " + error.localizedDescription }
+                    }
+                }
+                let devices = try await automatic.synchronizeDevices(SyncDevice(id:deviceID,name:deviceName,lastSeen:Date())).sorted { $0.id < $1.id }
+                if devices != knownDevices {
+                    try secrets.set(JSONEncoder().encode(devices),account:"devices"); knownDevices = devices
+                }
+                var before = collectionCatalog
+                if !sharesSettings {
+                    before = CollectionCatalog()
+                    try before.mergeArchivedCollections(collectionCatalog)
+                }
+                let remote = try await automatic.synchronizeCollections(before, device: deviceID, cipher: cloud)
+                let selectedCollection = collectionIdentity(section)
+                var merged = collectionCatalog
+                try merged.merge(remote)
+                // A pin can arrive after the matching deletion. Never discard pins
+                // for unknown cards whose history has yet to download.
+                try merged.removeDeletedPins(in: session.replica, device: deviceID)
+                try saveCatalog(merged)
+                if let id = selectedCollection, !merged.isRemoved(id) { section = collectionName(id) }
+                for clip in replica.clips.values where !clip.deleted && clip.content != nil && merged.isRemoved(clip.collection?.value ?? "") {
+                    try await session.changeAsync(.collection(""), clipID: clip.id)
+                }
+                if let id = selectedCollection, merged.isRemoved(id) { section = "История"; selected = clips.first?.id }
+            } else { transport = nil }
+            let report = try await session.synchronize(with: provider, transportCipher: transport) {
+                guard self.session === session, self.canUseGoogleDrive else { throw CancellationError() }
+                await self.pruneHistoryAsync(session: session)
+            }
+            try Task.checkCancellation()
+            if automaticPoll, settingsSyncError == nil, report.downloaded == 0, report.uploaded == 0, report.pending == 0 {
+                nextDelay = min(300, previousDelay * 2)
+            }
+            journalWarning = report.largeJournal
+                ? L10n.tr("Большой журнал Drive: {0} операций", arguments: [String(report.journalCount)]) : nil
+            if showingSyncError { error = nil }
+            status = report.pending == 0
+                ? L10n.tr("Google Drive · получено {0}, отправлено {1} · {2}", arguments: [String(describing: report.downloaded), String(describing: report.uploaded), String(describing: Date().formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)))])
+                : L10n.tr("Google Drive · ожидают отправки: {0}", arguments: [String(describing: report.pending)])
+            lastSyncedAt = Date()
+            syncSummary = report.pending == 0
+                ? "↓ \(report.downloaded)  ↑ \(report.uploaded) · \(Date().formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)))"
+                : L10n.tr("Ожидают отправки: {0}", arguments: [String(describing: report.pending)])
+            if let settingsSyncError {
+                syncFailed = true
+                syncSummary = L10n.tr("Не удалось синхронизировать настройки.")
+                status = settingsSyncError
+            }
+            if let destination = provider as? any SettingsBackupTransport {
+                await saveSettingsBackupIfNeeded(to: destination, force: forceBackup, cipher: transport)
+            }
+            // Committed deltas already update metadata on actual journal writes.
+            // An empty poll must not rebuild/sort the entire clipboard history.
+            if canUseGoogleDrive, automaticArchiveBackups, Date().timeIntervalSince(lastArchiveBackup ?? .distantPast) >= 86400,
+               Date().timeIntervalSince(lastArchiveAttempt) >= 3600 {
+                syncing = false
+                do { try await saveArchiveToDrive() } catch { archiveStatus = L10n.tr("Полная копия не сохранена: ") + error.localizedDescription; lastArchiveAttempt = Date(); recordGoogleRecoveryState() }
+            }
+        } catch {
+            if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
+            status = L10n.tr("Google Drive · требуется внимание"); syncSummary = L10n.tr("Ошибка обмена"); syncFailed = true
+            if googleRecoveryRequired != nil { recordGoogleRecoveryState() }
+            else {
+                self.error = error.localizedDescription
+                showingSyncError = true
+            }
+        }
+    }
+
+    /// Drops only carry record identities. No clipboard content leaves the app.
+    @discardableResult func acceptDrop(_ ids: [UUID], into section: String) -> Bool {
+        let valid = Array(Set(ids)).filter { replica.clips[$0]?.content != nil && replica.clips[$0]?.deleted == false }
+        guard !valid.isEmpty, fatalError == nil, session != nil else { return false }
+        do {
+            for id in valid {
+                if section == "Избранное" {
+                    if replica.clips[id]?.isFavorite != true { try session!.change(.favorite(true), clipID: id) }
+                } else if section == "История" {
+                    try session!.change(.collection(""), clipID: id)
+                } else {
+                    if collectionIdentity(section) == nil { try createCollection(section, select: false) }
+                    try session!.change(.collection(collectionIdentity(section) ?? section), clipID: id)
+                }
+            }
+            status = section == "Избранное" ? L10n.tr("Добавлено в избранное") : L10n.tr("Коллекция обновлена")
+            return true
+        } catch { self.error = L10n.tr("Не удалось сохранить: {0}", arguments: [String(describing: error.localizedDescription)]); return false }
+    }
+
+    @discardableResult func chooseDriveFolder(join: Bool = false) async -> Bool {
+        guard canUseGoogleDrive, !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation else { return false }
+        changingDriveLocation = true; migrationCancelled = false; migrationStatus = L10n.tr("Выберите папку в браузере…")
+        defer { changingDriveLocation = false; committingDriveLocation = false }
+        do {
+            let hidden = GoogleDriveProvider(auth: auth), route = try await hidden.routing()
+            let id = try await auth.chooseFolder(expectedID: join ? route.folderID : nil)
+            let candidate = GoogleDriveProvider(auth: auth, location: DriveLocation(folderID: id, name: "Google Drive"))
+            let next = try await candidate.describeSelectedFolder()
+            if candidate.sharedFolder {
+                let alert = NSAlert()
+                alert.messageText = L10n.tr("Общая папка. Другие участники могут получить доступ к истории.")
+                alert.addButton(withTitle: L10n.tr("Отмена"))
+                alert.addButton(withTitle: L10n.tr("Доверять этой папке"))
+                guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
+            }
+            if migrationCancelled { throw CancellationError() }
+            let destination = GoogleDriveProvider(auth: auth, location: next)
+            if route.folderID != id {
+                guard route.folderID == driveLocation.folderID, let source = provider as? GoogleDriveProvider else { throw LentaError.message(L10n.tr("Сначала подключитесь к текущей папке «{0}».", arguments: [String(describing: route.name)])) }
+                migrationStatus = L10n.tr("Копируем и проверяем данные…")
+                try await VerifiedStorageMigration.copy(from: source, to: destination) { copied, total in
+                    if self.migrationCancelled { throw CancellationError() }
+                    self.migrationStatus = copied == total ? L10n.tr("Проверяем перенесённые файлы ({0}). Исходная папка сохранена.", arguments: [String(describing: total)]) : L10n.tr("Перенос: {0} из {1}. Исходная папка сохранена.", arguments: [String(describing: copied), String(describing: total)])
+                }
+                if migrationCancelled { throw CancellationError() }
+                committingDriveLocation = true; migrationStatus = L10n.tr("Завершаем перенос…")
+                try secrets.set(JSONEncoder().encode(next), account: "drive-location")
+                do { try await hidden.saveRouting(next) }
+                catch { try? secrets.set(JSONEncoder().encode(driveLocation), account: "drive-location"); throw error }
+            } else { try secrets.set(JSONEncoder().encode(next), account: "drive-location") }
+            driveLocation = next; provider = destination; pendingDriveLocation = nil
+            if candidate.sharedFolder { try secrets.set(Data(id.utf8), account: "trusted-drive-folder") }
+            sharedFolderNeedsConsent = false
+            deviceTrustNotice = nil
+            migrationStatus = L10n.tr("Подключена папка «{0}». На остальных Mac выберите её же. Исходные данные сохранены.", arguments: [String(describing: next.name)])
+            changingDriveLocation = false
+            await synchronize(); return true
+        } catch is CancellationError { migrationStatus = L10n.tr("Перенос отменён. Исходное хранилище остаётся активным; проверенные копии могут остаться в выбранной папке.") }
+        catch { migrationStatus = error.localizedDescription; recordGoogleRecoveryState(); self.error = error.localizedDescription }
+        return false
+    }
+    func cancelDriveMigration() {
+        guard !committingDriveLocation else { return }
+        migrationCancelled = true
+        if auth.signingIn { auth.cancelSignIn() }
+        migrationStatus = L10n.tr("Отмена после текущего файла…")
+    }
+
+    func configureArchivePassword(_ password: String) throws {
+        guard password.count >= 12 && password.utf8.count <= 1024 else { throw LentaError.message(L10n.tr("Укажите пароль копии длиной от 12 символов.")) }
+        try secrets.set(Data(password.utf8),account:"archive-recovery-password")
+    }
+    func forgetArchivePassword() throws {
+        guard !archiveBusy else { throw LentaError.message(L10n.tr("Дождитесь завершения резервного копирования.")) }
+        automaticArchiveBackups = false
+        try secrets.remove("archive-recovery-password")
+        archiveStatus = L10n.tr("Сохранённый пароль удалён с этого Mac. Полные копии на Google Drive остаются; для восстановления введите их пароль вручную.")
+    }
+    func loadCloudSettingsBackups() async throws -> [SettingsBackupRecord] {
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy,
+              let transport = provider as? any SettingsBackupTransport else {
+            throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена."))
+        }
+        settingsCloudBusy = true
+        defer { settingsCloudBusy = false; recordGoogleRecoveryState() }
+        if provider is GoogleDriveProvider {
+            try await auth.ensureAccountBinding()
+            try await verifyFolderTrust()
+        }
+        return try await transport.settingsBackups()
+    }
+    func downloadCloudSettingsBackup(_ record: SettingsBackupRecord) async throws -> Data {
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy,
+              let transport = provider as? any SettingsBackupTransport else {
+            throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена."))
+        }
+        settingsCloudBusy = true
+        defer { settingsCloudBusy = false; recordGoogleRecoveryState() }
+        if provider is GoogleDriveProvider {
+            try await auth.ensureAccountBinding()
+            try await verifyFolderTrust()
+        }
+        let data = try await transport.downloadSettingsBackup(record)
+        try CloudSettingsBackup.validateTransport(data, name: record.name)
+        guard data.starts(with: CloudSettingsBackup.marker) else {
+            _ = try SettingsSnapshot.decode(data)
+            return data
+        }
+        guard let automatic = provider as? any AutomaticSyncProvider, let rawKey else {
+            throw HistoryError.invalidOperation
+        }
+        let cloud = try await prepareCloud(for: automatic, key: rawKey)
+        return try CloudSettingsBackup.open(data, name: record.name, cipher: cloud)
+    }
+    func listCloudArchives() async throws -> [CloudArchiveCopy] {
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
+        archiveBusy = true
+        defer { archiveBusy = false; recordGoogleRecoveryState() }
+        if provider is GoogleDriveProvider {
+            try await auth.ensureAccountBinding()
+            try await verifyFolderTrust()
+        }
+        var skipped = 0
+        let copies = try await ArchiveCloud.copies(on: transport) { _ in skipped += 1 }
+        archiveStatus = skipped == 0 ? "" : L10n.tr("Не удалось прочитать описания копий: {0}. Остальные копии доступны.", arguments: [String(skipped)])
+        return copies
+    }
+    func saveArchiveToDrive(password: String? = nil) async throws {
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
+        let recovery = try password ?? secrets.get("archive-recovery-password").flatMap { String(data:$0,encoding:.utf8) }
+        guard let recovery else { throw LentaError.message(L10n.tr("Сначала задайте пароль восстановления полной копии.")) }
+        archiveBusy = true
+        defer { archiveBusy = false; recordGoogleRecoveryState() }
+        if provider is GoogleDriveProvider {
+            try await auth.ensureAccountBinding()
+            try await verifyFolderTrust()
+        }
+        guard canUseGoogleDrive, !settingsCloudBusy, !syncing, !changingDriveLocation else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
+        lastArchiveAttempt = Date()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LentaBackup-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer { try? FileManager.default.removeItem(at:directory) }
+        let file = directory.appendingPathComponent("history.lentabackup")
+        try await writeArchive(to: file, password: recovery)
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !settingsCloudBusy else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
+        try await ArchiveCloud.upload(file:file,deviceID:deviceID,deviceName:deviceName,to:transport) { self.archiveStatus = $0 }
+        lastArchiveBackup = Date(); UserDefaults.standard.set(lastArchiveBackup,forKey:"archive.backup.last")
+    }
+    func restoreCloudArchive(_ copy: CloudArchiveCopy, password: String) async throws {
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена с Google Drive.")) }
+        if provider is GoogleDriveProvider {
+            try await auth.ensureAccountBinding()
+            try await verifyFolderTrust()
+        }
+        guard canUseGoogleDrive, !archiveBusy, !settingsCloudBusy, !syncing, !changingDriveLocation else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LentaBackup-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        defer { try? FileManager.default.removeItem(at:directory); archiveBusy = false; recordGoogleRecoveryState() }
+        archiveBusy = true; archiveStatus = L10n.tr("Скачиваем и проверяем полную копию…")
+        let file = directory.appendingPathComponent("history.lentabackup")
+        try await ArchiveCloud.download(copy,to:file,from:transport)
+        archiveBusy = false
+        try await restoreArchive(from:file,password:password)
+    }
+
+    func exportArchive(to url: URL, password: String) async throws {
+        guard !archiveBusy, !temporaryStorage, fatalError == nil else { throw LentaError.message(L10n.tr("Локальное хранилище недоступно или уже обрабатывает архив.")) }
+        archiveBusy = true
+        defer { archiveBusy = false }
+        try await writeArchive(to: url, password: password)
+    }
+
+    private func writeArchive(to url: URL, password: String) async throws {
+        await waitForPendingEdits()
+        guard !temporaryStorage, fatalError == nil else { throw LentaError.message(L10n.tr("Локальное хранилище недоступно или уже обрабатывает архив.")) }
+        archiveStatus = L10n.tr("Шифруем резервную копию…")
+        let operations = Array(replica.operations.values)
+        let manifest = ArchiveManifest(operationCount:operations.count,catalog:try JSONEncoder().encode(collectionCatalog),settings:try SettingsSnapshot(model:self).data(),devices:try JSONEncoder().encode(knownDevices))
+        do {
+            try await PortableBackupFile.export(to:url,password:password,manifest:manifest,operations:operations)
+            archiveStatus = L10n.tr("Полная резервная копия сохранена. Для восстановления потребуется её пароль.")
+        } catch { archiveStatus = L10n.tr("Копия не создана: ") + error.localizedDescription; throw error }
+    }
+    func restoreArchive(from url: URL, password: String) async throws {
+        guard !archiveBusy, !syncing, !changingDriveLocation, !temporaryStorage, fatalError == nil, rawKey != nil else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена и проверьте локальное хранилище.")) }
+        await waitForPendingEdits()
+        guard !archiveBusy, !syncing, !changingDriveLocation, !temporaryStorage, fatalError == nil, let rawKey else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена и проверьте локальное хранилище.")) }
+        archiveBusy = true; archiveStatus = L10n.tr("Проверяем архив и готовим объединённую историю…")
+        defer { archiveBusy = false }
+        let before = revision, live = localDirectory.appendingPathComponent("Journal"), cipher = try Vault(rawKey:rawKey)
+        do {
+            let prepared = try await PortableBackupFile.stage(from:url,password:password,existingDirectory:live,localKey:rawKey,purgedIDs:replica.purgedOperationIDs)
+            var keepStaging = false
+            defer {
+                // A failed transaction may require this exact directory at startup.
+                if !keepStaging && !ArchiveRestoreTransaction.recoveryRequired(store:secrets) { try? FileManager.default.removeItem(at:prepared.directory) }
+            }
+            try Task.checkCancellation()
+            guard before == revision else { throw LentaError.message(L10n.tr("История изменилась во время подготовки. Рабочие записи сохранены; повторите восстановление после паузы записи.")) }
+            let remote = try CollectionCatalog.decodeLegacyOrdering(from: prepared.manifest.catalog)
+            var catalog = collectionCatalog; try catalog.mergeArchivedCollections(remote)
+            _ = try SettingsSnapshot.decode(prepared.manifest.settings)
+            let devices = try JSONDecoder().decode([SyncDevice].self,from:prepared.manifest.devices)
+            guard devices.count <= 1000, devices.allSatisfy(\.valid), Set(devices.map(\.id)).count == devices.count else { throw LentaError.message(L10n.tr("Повреждён список устройств в архиве.")) }
+            let mergedDevices = Array(Dictionary((devices+knownDevices).map { ($0.id,$0) },uniquingKeysWith:{ _,local in local }).values)
+            guard mergedDevices.count <= 1000 else { throw LentaError.message(L10n.tr("После объединения получится слишком много устройств (максимум 1000). Рабочая история сохранена.")) }
+            // Authenticate every local envelope and apply purges in staging before exchange.
+            do { _ = try HistorySession(device:deviceID,journal:EncryptedFileJournal(directory:prepared.directory,cipher:cipher),cipher:cipher) }
+            do {
+                try ArchiveRestoreTransaction.commit(staged:prepared.directory,local:localDirectory,catalog:JSONEncoder().encode(catalog),devices:JSONEncoder().encode(mergedDevices),store:secrets)
+            } catch {
+                keepStaging = error is ArchiveRestoreTransaction.UnconfirmedSwap || ArchiveRestoreTransaction.recoveryRequired(store:secrets)
+                if keepStaging {
+                    let message = L10n.tr("Восстановление требует перезапуска. Журналы сохранены.")
+                    fatalError = message; paused = true
+                    throw LentaError.message(message)
+                }
+                throw error
+            }
+            // The session must point to live storage after the directory exchange.
+            do {
+                let next = try HistorySession(device:deviceID,journal:EncryptedFileJournal(directory:live,cipher:cipher),cipher:cipher)
+                observe(next); session = next
+            } catch { fatalError = L10n.tr("Архив установлен, но его открытие требует перезапуска: ") + error.localizedDescription; paused = true; throw error }
+            collectionCatalog = catalog; knownDevices = mergedDevices; marked = []; pasteSequence = HistoryPasteSequence(); revision += 1
+            archiveStatus = L10n.tr("История и коллекции объединены. Настройки из копии проверены, текущие настройки и подключение Google сохранены.")
+        } catch { archiveStatus = L10n.tr("Восстановление не завершено: ") + error.localizedDescription; throw error }
+    }
+
+    static func persistRestoredLayout(_ cardOrders: [String: [UUID]], chronological: Set<String>,
+                                      bindings: [String: KeyBinding], shortcuts: KeyboardShortcuts,
+                                      store: any SecretStore, catalog: CollectionCatalog? = nil) throws -> (history: [UUID], sections: [String: [UUID]]) {
+        var sections = cardOrders
+        let history = sections.removeValue(forKey: "История") ?? []
+        let encoder = JSONEncoder()
+        var writes = try [("history-order", encoder.encode(history)),
+                          ("section-orders", encoder.encode(sections)),
+                          ("chronological-sections", encoder.encode(chronological))]
+        if let catalog { writes.append(("collections", try encoder.encode(catalog))) }
+        var undo: [(String, Data?)] = []
+        do {
+            try shortcuts.replace(bindings) {
+                let previous = try writes.map { try store.get($0.0) }
+                for ((name, data), original) in zip(writes, previous) where data != original {
+                    // A store may throw after replacing the file (for example during chmod).
+                    undo.append((name, original))
+                    try store.set(data, account: name)
+                }
+            }
+        } catch {
+            var rollbackError: Error?
+            for (name, original) in undo.reversed() {
+                do {
+                    if (try? store.get(name) == original) == true { continue }
+                    if let original { try store.set(original, account: name) }
+                    else { try store.remove(name) }
+                } catch { if rollbackError == nil { rollbackError = error } }
+            }
+            if let rollbackError {
+                throw LentaError.message(L10n.tr("Восстановление не завершено: ") + rollbackError.localizedDescription)
+            }
+            throw error
+        }
+        return (history, sections)
+    }
+
+    func restoreSettings(_ value: SettingsSnapshot) throws {
+        try value.validate()
+        var catalog = collectionCatalog
+        if sharesSettings, let restored = value.theme.flatMap(LentaTheme.init(rawValue:)) {
+            try catalog.setTheme(restored, device: deviceID)
+        }
+        let (history, orders) = try Self.persistRestoredLayout(value.cardOrders, chronological: value.chronologicalSections,
+                                                               bindings: value.shortcuts, shortcuts: shortcuts, store: secrets,
+                                                               catalog: catalog == collectionCatalog ? nil : catalog)
+        if catalog != collectionCatalog { collectionCatalog = catalog }
+        if !sharesSettings, let restored = value.theme.flatMap(LentaTheme.init(rawValue:)) {
+            try applySharedTheme(restored)
+        }
+        historyOrder = history; sectionOrders = orders; chronologicalSections = value.chronologicalSections
+        panelPercent = value.panelPercent; sidebarCollapsed = value.sidebarCollapsed
+        // SettingsSnapshot.validate() has checked the trimmed name before any writes.
+        applyValidatedDeviceName(value.deviceName.trimmingCharacters(in: .whitespacesAndNewlines))
+        excludedApps = ClipboardExclusions.migrate(value.excludedApps, explicit: value.explicitExclusions)
+        saveExcludedApps()
+        // Import does not enable an event tap or start recording unexpectedly.
+        mouse.enabled = false; mouse.reverse = value.mouseReverse; mouse.smooth = value.mouseSmooth
+        mouse.response = value.mouseResponse; mouse.excludedApps = value.mouseExcluded
+        mouse.speed = value.mouseSpeed ?? 1; mouse.minimumStep = value.mouseMinimumStep ?? 32
+        updates.automaticallyChecks = value.automaticUpdates; automaticSettingsBackups = value.automaticBackups
+        orderCollectionsByName = value.collectionsByName
+        // Retention can delete old data. Restore it without invoking immediate cleanup.
+        UserDefaults.standard.set(value.retentionDays, forKey: "retentionDays")
+        backupStatus = L10n.tr("Настройки восстановлены. Срок хранения применится после перезапуска. Мышь включается отдельно.")
+    }
+
+    func saveExcludedApps() {
+        settingsDefaults.set(excludedApps, forKey: "excludedApps")
+        settingsDefaults.set(true, forKey: "excludedApps.explicit")
+    }
+}
+
+enum ClipboardExclusions {
+    // Older versions used this exact prefix, or sorted the list during sync.
+    // Only the entire sorted preset is recognizable without guessing at edits.
+    static func migrate(_ value: String, explicit: Bool?) -> String {
+        guard explicit != true else { return value }
+        let preset = "com.agilebits.onepassword7\ncom.1password.1password\ncom.apple.Passwords\ncom.bitwarden.desktop"
+        if value == preset || value == preset.components(separatedBy: "\n").sorted().joined(separator: "\n") { return "" }
+        guard value.hasPrefix(preset + "\n") else { return value }
+        return String(value.dropFirst(preset.count + 1))
+    }
+}
+
+/// Foreground observations are hints, not proof of pasteboard ownership.
+/// Keep only the last sample, including polls with no clipboard change.
+struct ClipboardSourceGate {
+    private var previousForeground: String?
+
+    mutating func applicationActivated() {
+        previousForeground = nil
+    }
+
+    func isStable(foreground: String?) -> Bool {
+        guard let foreground, !foreground.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return foreground == previousForeground
+    }
+
+    mutating func shouldCapture(changeCount: Int, lastChange: inout Int,
+                                foreground: String?, excludedApps: String) -> Bool {
+        defer { previousForeground = foreground }
+        guard changeCount != lastChange else { return false }
+        // Consume even rejected changes so a later focus switch cannot revive them.
+        lastChange = changeCount
+        let excluded = excludedApps.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !excluded.isEmpty else { return true }
+        guard let foreground, isStable(foreground: foreground) else { return false }
+        return !excluded.contains(foreground)
+    }
+}
+
+
+extension AppModel {
+    func updateOrganization(_ edit: CollectionCatalog.OrganizationEdit) throws {
+        var next = collectionCatalog
+        try next.organize(edit, device: deviceID)
+        guard try JSONEncoder().encode(next).count < 990_000 else { throw HistoryError.oversizedRecord }
+        try saveCatalog(next)
+        if canUseGoogleDrive {
+            if syncing { preferencesChanged = true }
+            else { scheduleSync(after: 0.5) }
+        }
+    }
+
+    var deleteExplanation: String {
+        temporaryStorage ? L10n.tr("Удалить навсегда") : L10n.tr("Удаление синхронизируется. На этом Mac записи останутся в корзине на 7 дней.")
+    }
+
+    func clearInbox() throws {
+        let current = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
+        let shown = Set(inboxClips.map(\.id))
+        let hidden = Set(current.filter { shown.contains($0.clip) || dismissedDeliveries.contains($0.id) }.map(\.id))
+        try secrets.set(JSONEncoder().encode(hidden), account: "dismissed-deliveries")
+        dismissedDeliveries = hidden
+        cachedSearch = nil
+        if section == Self.inbox { openSection("История") }
+    }
+}

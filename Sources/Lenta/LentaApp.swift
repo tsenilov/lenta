@@ -1,0 +1,1337 @@
+import AppKit
+import Combine
+import SwiftUI
+import LentaCore
+import UniformTypeIdentifiers
+import Darwin
+import PDFKit
+import ImageIO
+import ServiceManagement
+
+@main @MainActor enum LentaApp {
+    static func main() {
+        // AppKit owns every window. An empty SwiftUI Settings scene still creates
+        // a second, blank system window and a competing Settings command.
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+final class ClipboardPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    // A bare SwiftPM executable has no update channel.
+    private let updateChannelEnabled = Bundle.main.object(forInfoDictionaryKey: "LentaUpdatesEnabled") as? Bool == true
+    lazy var model: AppModel = {
+        if let output = Self.smokeOutput {
+            return AppModel(testDirectory: output.deletingLastPathComponent().appendingPathComponent("smoke-storage"),
+                            pasteboard: .withUniqueName(), deviceID: "launch-smoke-test", deferHistory: true,
+                            updateChannelEnabled: updateChannelEnabled)
+        }
+        let synchronousProbe = CommandLine.arguments.contains {
+            ["--verify-preserved-clip", "--exercise-update-to", "--verify-update-feed", "--verify-installation"].contains($0)
+        }
+        return AppModel(deferHistory: !synchronousProbe, updateChannelEnabled: updateChannelEnabled)
+    }()
+    private var statusItem: NSStatusItem!
+    private var panel: ClipboardPanel!
+    private var settingsWindow: NSWindow?
+    private var previousApp: NSRunningApplication? {
+        didSet {
+            pasteTargetGeneration = UUID()
+            previousWindow = previousApp.flatMap { PasteWindow.focused(in: $0.processIdentifier) }
+        }
+    }
+    private var pasteTargetGeneration = UUID()
+    private var previousWindow: PasteWindow?
+    private let cornerMonitor = HotCornerMonitor()
+    private let hotKey = HotKey()
+    private let favoritesHotKey = HotKey(id: 2)
+    private let pauseHotKey = HotKey(id: 3)
+    private let quickSearchHotKey = HotKey(id: 5)
+    private lazy var quickSearch = QuickSearchPanel()
+    private var recordingObservation: AnyCancellable?
+    private let sequenceHotKey = HotKey(id: 4)
+    private var sequenceDeliveryInFlight = false
+    private let previewController = QuickPreviewController()
+    private var localKeys: Any?
+    private var globalMouse: Any?
+    private var pasteTask: Task<Void, Never>?
+    private let pasteNotice = ManualPasteNotice()
+    private var lastExternalApp: NSRunningApplication?
+    private var updateExercise: UpdateExercise?
+    private var waitedForPreviousInstance = false
+
+    private static var smokeOutput: URL? {
+        let args = CommandLine.arguments
+        guard let index = args.firstIndex(of: "--smoke-test-output"), args.indices.contains(index + 1) else { return nil }
+        return URL(fileURLWithPath: args[index + 1])
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DragExportFile.removeExpired()
+        if !waitedForPreviousInstance,
+           let index = CommandLine.arguments.firstIndex(of: "--wait-for-process"), CommandLine.arguments.indices.contains(index + 1),
+           let pid = Int32(CommandLine.arguments[index + 1]), pid != ProcessInfo.processInfo.processIdentifier,
+           let previous = NSRunningApplication(processIdentifier: pid), !previous.isTerminated {
+            waitedForPreviousInstance = true
+            Task { @MainActor in
+                for _ in 0..<100 {
+                    if previous.isTerminated { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if !previous.isTerminated { model.error = L10n.tr("Старая Lenta ещё работает. Завершите её через строку меню, чтобы освободить горячую клавишу.") }
+                applicationDidFinishLaunching(notification)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--permission-probe") {
+            if let bytes = try? JSONEncoder().encode(PastePermission.Snapshot.read()), let text = String(data: bytes, encoding: .utf8) { print(text); Darwin.exit(0) }
+            Darwin.exit(1)
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-paste-to"),
+           CommandLine.arguments.indices.contains(index + 1),
+           let pid = Int32(CommandLine.arguments[index + 1]),
+           let outIndex = CommandLine.arguments.firstIndex(of: "--verify-paste-output"),
+           CommandLine.arguments.indices.contains(outIndex + 1) {
+            let output = URL(fileURLWithPath: CommandLine.arguments[outIndex + 1])
+            Task { @MainActor in
+                let permission = PastePermission()
+                let result: PasteResult
+                if permission.allowed {
+                    let pb = NSPasteboard.general; pb.clearContents()
+                    pb.setString("Lenta external paste smoke", forType: .string)
+                    let target = NSRunningApplication(processIdentifier: pid)
+                    result = await PasteEventPoster.delivery(to: target, permission: permission).deliver(to: pid)
+                } else { result = .permissionRequired }
+                if result == .sent {
+                    // The normal app remains running while the target handles its menu event.
+                    let acknowledgement = output.deletingLastPathComponent().appendingPathComponent("receiver-ack")
+                    for _ in 0..<60 {
+                        if FileManager.default.fileExists(atPath: acknowledgement.path) { break }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
+                let report: [String: Any] = ["result": String(describing: result),
+                    "accessibility": permission.snapshot.accessibility, "eventPosting": permission.snapshot.eventPosting]
+                do { try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic); Darwin.exit(0) }
+                catch { Darwin.exit(1) }
+            }
+            return
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-preserved-clip"),
+           CommandLine.arguments.indices.contains(index + 1), let id = UUID(uuidString: CommandLine.arguments[index + 1]) {
+            guard let clip = model.replica.clips[id], clip.isFavorite,
+                  clip.content?.value.text == "Lenta update preservation smoke" else { Darwin.exit(1) }
+            print("LENTA_UPDATE_HISTORY_PRESERVED"); Darwin.exit(0)
+        }
+        if !updateChannelEnabled && (CommandLine.arguments.contains("--exercise-update-to") ||
+                                    CommandLine.arguments.contains("--verify-update-feed")) {
+            fputs("Lenta update checks are disabled in this build.\n", stderr)
+            Darwin.exit(1)
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--exercise-update-to"),
+           CommandLine.arguments.indices.contains(index + 2) {
+            let expected = CommandLine.arguments[index + 1]
+            let output = URL(fileURLWithPath: CommandLine.arguments[index + 2])
+            if model.updates.currentVersion != expected {
+                if let seed = CommandLine.arguments.firstIndex(of: "--exercise-update-seed"),
+                   CommandLine.arguments.indices.contains(seed + 1), let id = UUID(uuidString: CommandLine.arguments[seed + 1]) {
+                    model.change(.insert(ClipContent(kind: .text, text: "Lenta update preservation smoke", source: "CI", deviceName: "CI", fingerprint: id.uuidString)), clip: id)
+                    model.change(.favorite(true), clip: id)
+                }
+                updateExercise = UpdateExercise(service: model.updates, expected: expected, output: output,
+                                                    downloadOnly: CommandLine.arguments.contains("--verify-download-only"))
+                updateExercise?.start(); return
+            }
+            // If Sparkle preserves the launch arguments, the updated app still
+            // follows normal startup so the external observer can see its UI.
+        }
+        if CommandLine.arguments.contains("--verify-update-feed") {
+            Task { @MainActor in
+                do {
+                    try await model.updates.verifyLiveFeed()
+                    print("LENTA_UPDATE_FEED_OK: public GitHub appcast parsed by Sparkle")
+                    Darwin.exit(0)
+                } catch {
+                    fputs("LENTA_UPDATE_FEED_FAILED: \(error.localizedDescription)\n", stderr)
+                    Darwin.exit(1)
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--verify-installation") {
+            do {
+                guard model.fatalError == nil, !model.temporaryStorage else { throw LentaError.message(model.fatalError ?? model.storageWarning ?? "Local storage unavailable") }
+                guard updateChannelEnabled,
+                      let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+                      Data(base64Encoded: publicKey)?.count == 32,
+                      Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == false,
+                      Bundle.main.url(forResource: "GitHubUpdates", withExtension: "json") == nil,
+                      Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") == nil else {
+                    throw LentaError.message("Unexpected account or update configuration in the public build")
+                }
+                try model.updates.verifyPackagedConfiguration()
+                print("LENTA_INSTALLATION_OK: local storage, public GitHub updates and Sparkle signing configuration")
+                Darwin.exit(0)
+            } catch {
+                fputs("LENTA_INSTALLATION_FAILED: \(error.localizedDescription)\n", stderr)
+                Darwin.exit(1)
+            }
+        }
+        NSApp.setActivationPolicy(.accessory)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.image = LentaBrand.menuImage
+        statusItem.button?.toolTip = L10n.tr("Открываем историю…")
+        // The launch Apple event is only available before the asynchronous history load.
+        let launchedAtLogin = LoginItemLaunch.isLoginItem(NSAppleEventManager.shared().currentAppleEvent)
+        Task { @MainActor in
+            await model.openInitialHistory()
+            guard !finishingTermination else { return }
+            finishLaunching(launchedAtLogin: launchedAtLogin)
+        }
+    }
+
+    private func finishLaunching(launchedAtLogin: Bool) {
+        NSApp.mainMenu = ApplicationMenu.make(delegate: self)
+        rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationActivated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        let menu = NSMenu()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
+        statusItem.button?.toolTip = "Lenta " + version
+        let versionItem = NSMenuItem(title: "Lenta " + version, action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false; menu.addItem(versionItem); menu.addItem(.separator())
+        menu.addItem(withTitle: L10n.tr("Открыть Lenta"), action: #selector(toggle), keyEquivalent: "").target = self
+        let searchItem = menu.addItem(withTitle: L10n.tr("Быстрый поиск"), action: #selector(toggleQuickSearch), keyEquivalent: "")
+        searchItem.target = self
+        let resume = menu.addItem(withTitle: L10n.tr("Продолжить сейчас"), action: #selector(pause), keyEquivalent: "")
+        resume.target = self
+        let options = NSMenu()
+        for minutes in [5, 15, 60] {
+            let item = options.addItem(withTitle: L10n.tr("Пауза на {0} мин", arguments: [String(minutes)]),
+                                       action: #selector(schedulePause(_:)), keyEquivalent: "")
+            item.tag = minutes
+            item.target = self
+        }
+        options.addItem(withTitle: L10n.tr("Пауза до завтра"), action: #selector(pauseTomorrow), keyEquivalent: "").target = self
+        let durations = NSMenuItem(title: L10n.tr("Приостановить запись"), action: nil, keyEquivalent: "")
+        durations.submenu = options
+        menu.addItem(durations)
+        menu.addItem(.separator())
+        for (title, selector, key) in [
+            (L10n.tr("Настройки…"), #selector(settings), ","), (L10n.tr("Настройки Google Drive…"), #selector(googleDriveSettings), ""), (L10n.tr("Проверить обновления…"), #selector(checkUpdates), ""), (L10n.tr("Завершить Lenta"), #selector(quit), "q")] {
+            if selector == #selector(checkUpdates), !updateChannelEnabled { continue }
+            let item = NSMenuItem(title: title, action: selector, keyEquivalent: key); item.target = self; menu.addItem(item)
+        }
+        options.addItem(withTitle: L10n.tr("Пауза до ручного включения"), action: #selector(pauseManually), keyEquivalent: "").target = self
+        recordingObservation = model.$paused.combineLatest(model.$pauseUntil, model.shortcuts.$custom).sink { [weak self] paused, until, shortcuts in
+            guard let self else { return }
+            resume.isHidden = !paused
+            let key = shortcuts[ShortcutAction.quickSearch.rawValue] ?? ShortcutAction.quickSearch.initial
+            searchItem.title = L10n.tr("Быстрый поиск") + "   " + key.title
+            let status = until.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)) }
+                ?? L10n.tr("Запись приостановлена")
+            versionItem.title = paused ? status : "Lenta " + version
+            self.statusItem.button?.toolTip = paused ? status : versionItem.title
+            self.statusItem.button?.imagePosition = .imageLeading
+            self.statusItem.button?.title = paused ? " ⏸︎" : ""
+        }
+        statusItem.menu = menu
+        panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 240),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: launchedAtLogin)
+        panel.isFloatingPanel = true; panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
+        panel.contentView = NSHostingView(rootView: ClipboardView(model: model,
+            paste: { [weak self] in self?.paste($0, plain: $1) }, settings: { [weak self] in self?.settings() },
+            connectMac: { [weak self] in self?.showSettings(.sync) },
+            synchronize: { [weak self] in
+                guard let self else { return }
+                if self.model.canUseGoogleDrive { Task { await self.model.synchronize() } }
+                else { self.showSettings(.sync) }
+            }, showUpdates: { [weak self] in self?.showSettings(.updates) }, sequencePaste: { [weak self] in self?.pasteNextInHistory() },
+            pasteSeparated: { [weak self] ids, separator in
+                guard let self else { return }
+                let cards = self.model.markedClips
+                guard cards.map(\.id) == ids, cards.count > 1 else { return }
+                self.pasteRecords(cards, plain: true, separator: separator)
+            }))
+        model.panelSizeChanged = { [weak self] in
+            guard let self, self.panel.isVisible, let screen = self.panel.screen else { return }
+            var frame = self.panel.frame; frame.size.height = screen.visibleFrame.height * CGFloat(self.model.panelHeightFraction)
+            self.panel.setFrame(frame, display: true)
+        }
+        if Self.smokeOutput == nil {
+            cornerMonitor.show = { [weak self] in
+                guard let self, !self.panel.isVisible, self.settingsWindow?.isVisible != true,
+                      NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.isVisible && $0.isKeyWindow }),
+                      !NSApp.currentSystemPresentationOptions.contains(.fullScreen) else { return }
+                self.showPanel()
+            }
+            model.hotCornerChanged = { [weak self] in
+                guard let self else { return }
+                self.cornerMonitor.configure(self.model)
+            }
+            cornerMonitor.configure(model)
+        }
+        hotKey.action = { [weak self] in self?.toggle() }
+        favoritesHotKey.action = { [weak self] in
+            guard let self else { return }; self.model.openSection("Избранное")
+            if self.panel.isVisible { self.model.resetResultSelection() } else { self.toggle() }
+        }
+        quickSearchHotKey.action = { [weak self] in self?.toggleQuickSearch() }
+        pauseHotKey.action = { [weak self] in self?.model.toggleRecording() }
+        sequenceHotKey.action = { [weak self] in self?.pasteNextInHistory() }
+        model.previewRequested = { [weak self] clip in
+            guard let self else { return }
+            let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
+            self.previewController.show(clip, model: self.model, copy: { [weak self] in _ = self?.model.copy(clip, background: true) }, onClose: { [weak self] in
+                if returnToPanel { self?.panel.makeKeyAndOrderFront(nil) }
+            })
+        }
+        model.shortcuts.validateGlobals = { [weak self] proposed in
+            guard let self else { return }
+            let keys: [(ShortcutAction, HotKey)] = [(.open, self.hotKey), (.favorites, self.favoritesHotKey), (.pause, self.pauseHotKey), (.queueNext, self.sequenceHotKey), (.quickSearch, self.quickSearchHotKey)]
+            let old = Dictionary(uniqueKeysWithValues: keys.map { ($0.0, self.model.shortcuts.binding($0.0)) })
+            keys.forEach { $0.1.unregister() }
+            do { for (action, key) in keys { try key.register(proposed[action] ?? action.initial) } }
+            catch {
+                keys.forEach { $0.1.unregister() }
+                for (action, key) in keys { try? key.register(old[action] ?? action.initial) }
+                throw error
+            }
+        }
+        do { try model.shortcuts.validateGlobals?(Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.filter(\.global).map { ($0, model.shortcuts.binding($0)) })) }
+        catch { model.error = error.localizedDescription }
+        localKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.panel.isVisible, event.window === self.panel else { return event }
+            if self.model.editingCollectionName { return event }
+            if event.keyCode == 0 && event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command,
+               !(self.panel.firstResponder is NSTextView) { self.model.markAll(); return nil }
+            let editingText = self.panel.firstResponder is NSTextView
+            if !editingText, event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command {
+                if event.keyCode == 9 { if !event.isARepeat { self.pasteSelected() }; return nil }
+                if event.keyCode == 8 { if !event.isARepeat { _ = self.model.copyRecords(self.model.clipsForSelectedPaste, background: true) }; return nil }
+            }
+            if event.keyCode == 53 {
+                if (self.panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
+                if !event.isARepeat, !self.model.cancelPanelSelectionOrSearch() { self.panel.orderOut(nil) }
+                return nil
+            }
+            let shortcuts = self.model.shortcuts
+            if shortcuts.binding(.sidebar).matches(event) { self.model.sidebarCollapsed.toggle(); return nil }
+            if shortcuts.binding(.search).matches(event) { self.model.focusSearchRequest += 1; return nil }
+            for plain in [false, true] {
+                if let index = shortcuts.slot(event, plain: plain) {
+                    if let clip = self.model.clipForShortcut(at: index) { self.paste(clip, plain: plain) }; return nil
+                }
+            }
+            if shortcuts.binding(.preview).matches(event), !(self.panel.firstResponder is NSTextView) {
+                if let selected = self.model.focusedClip { self.model.previewRequested?(selected) }; return nil
+            }
+            for action in [ShortcutAction.paste, .plainPaste] where shortcuts.binding(action).matches(event) {
+                if !event.isARepeat { self.pasteSelected(plain: action == .plainPaste) }; return nil
+            }
+            return event
+        }
+        globalMouse = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.panel.orderOut(nil)
+                if self.quickSearch.isVisible { self.quickSearch.dismiss() }
+            }
+        }
+        model.updates.willShowUpdate = { [weak self] in self?.panel.orderOut(nil) }
+        model.start()
+        if !launchedAtLogin || Self.smokeOutput != nil { toggle() }
+        if let output = Self.smokeOutput {
+            verifyNormalLaunch(output: output)
+        } else if LoginItemLaunch.isInstalledLaunch() {
+            var loginItem = LoginItemSetting(service: SMAppService.mainApp, defaults: .standard)
+            loginItem.applyDefaultIfNeeded()
+        }
+    }
+
+    private func verifyNormalLaunch(output: URL) {
+        // Reach the same status menu, panel, hotkey registration and timers as a
+        // normal Finder launch, then let the main run loop remain responsive.
+        Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let button = statusItem.button, !button.isHidden,
+                      panel.isVisible, let content = panel.contentView,
+                      model.fatalError == nil, !model.temporaryStorage else {
+                    throw LentaError.message("Normal startup did not reach a visible, usable panel")
+                }
+                content.layoutSubtreeIfNeeded()
+                guard content.bounds.width > 0, content.bounds.height > 0,
+                      let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                    throw LentaError.message("The main panel could not be rendered")
+                }
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
+                    throw LentaError.message("The rendered panel is empty")
+                }
+                try png.write(to: output.deletingPathExtension().appendingPathExtension("png"))
+                try await verifySettingsLifecycle(output: output)
+                try await verifyEditingCommands()
+                toggle()
+                let report: [String: Any] = ["result": "LENTA_NORMAL_LAUNCH_OK", "pid": ProcessInfo.processInfo.processIdentifier,
+                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                    "panelVisible": panel.isVisible, "menuReady": true, "runLoopResponsive": true,
+                    "settingsCycles": 9, "settingsWindowReused": true, "editingCommandsVerified": true,
+                    "hotKeyRegistered": hotKey.isRegistered]
+                try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output, options: .atomic)
+                if !CommandLine.arguments.contains("--smoke-hold") { DispatchQueue.main.async { NSApp.terminate(nil) } }
+            } catch {
+                let report = ["result": "LENTA_NORMAL_LAUNCH_FAILED", "error": error.localizedDescription]
+                try? JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
+                Darwin.exit(1)
+            }
+        }
+    }
+
+    private func verifySettingsLifecycle(output: URL) async throws {
+        guard let mainMenu = NSApp.mainMenu, let appMenu = mainMenu.items.first?.submenu,
+              let menuItem = appMenu.items.first(where: { $0.action == #selector(settings) }) else {
+            throw LentaError.message("The application Settings command is missing")
+        }
+        var originalWindow: NSWindow?
+        for cycle in 0..<9 {
+            switch cycle % 3 {
+            case 0: settings()
+            case 1: appMenu.performActionForItem(at: appMenu.index(of: menuItem))
+            default:
+                guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                    characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43),
+                      mainMenu.performKeyEquivalent(with: event) else {
+                    throw LentaError.message("Command-comma did not open Settings")
+                }
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            // NSApplication.windows also includes the status item's own window.
+            // It remains visible for the lifetime of this menu-bar application.
+            let visibleWindows = NSApp.windows.filter { $0.isVisible && ($0.canBecomeKey || $0.canBecomeMain) }
+            guard let window = settingsWindow, window.isVisible,
+                  window.contentView is NSHostingView<PreferencesView>,
+                  visibleWindows.allSatisfy({ $0 === window }),
+                  originalWindow == nil || originalWindow === window else {
+                let windows = visibleWindows.map { "\(type(of: $0)): \($0.title), content=\($0.contentView.map { String(reflecting: type(of: $0)) } ?? "nil")" }
+                throw LentaError.message("Settings cycle \(cycle) opened an empty or duplicate window: \(windows)")
+            }
+            originalWindow = window
+            if cycle == 0, let view = window.contentView {
+                view.layoutSubtreeIfNeeded()
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                    throw LentaError.message("Settings could not be rendered")
+                }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
+                    throw LentaError.message("Settings rendered an empty window")
+                }
+                try png.write(to: output.deletingLastPathComponent().appendingPathComponent("settings-lifecycle.png"))
+            }
+            window.performClose(nil)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            guard !NSApp.windows.contains(where: { $0.isVisible && ($0.canBecomeKey || $0.canBecomeMain) }) else {
+                throw LentaError.message("An orphan window remained after closing Settings")
+            }
+        }
+    }
+
+    private func verifyEditingCommands() async throws {
+        // Exercise responder dispatch inside the real application event loop.
+        // The command-line XCTest host does not reliably own a key window.
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let editor = NSTextView(frame: window.contentView!.bounds)
+        editor.allowsUndo = true
+        editor.string = "Lenta settings"
+        window.contentView = editor
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        guard window.makeFirstResponder(editor), NSApp.keyWindow === window,
+              window.firstResponder === editor else {
+            throw LentaError.message("The packaged editing fixture could not obtain keyboard focus")
+        }
+        func command(_ key: String, code: UInt16) async throws {
+            guard NSApp.isActive, NSApp.keyWindow === window, window.firstResponder === editor else {
+                throw LentaError.message("The packaged editing fixture lost keyboard focus")
+            }
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code),
+                  NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
+                throw LentaError.message("The packaged editing shortcut was not dispatched")
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try await command("a", code: 0)
+        guard editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count) else {
+            throw LentaError.message("Command-A did not select the focused editor's text")
+        }
+        editor.insertText("Replacement", replacementRange: editor.selectedRange())
+        editor.breakUndoCoalescing()
+        // Wait for AppKit to register this edit before dispatching the menu command.
+        let deadline = ProcessInfo.processInfo.systemUptime + 2
+        while editor.undoManager?.canUndo != true && ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard editor.string == "Replacement", editor.undoManager?.canUndo == true else {
+            throw LentaError.message("The packaged edit did not register for undo")
+        }
+        try await command("z", code: 6)
+        guard editor.string == "Lenta settings" else {
+            throw LentaError.message("Command-Z did not undo the focused editor's change")
+        }
+        try await command("w", code: 13)
+        guard !window.isVisible else { throw LentaError.message("Command-W did not close the focused window") }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard panel != nil else { return false }
+        if panel.isVisible { panel.makeKeyAndOrderFront(nil) } else { toggle() }
+        return true
+    }
+
+    @objc func toggle() {
+        if panel.isVisible { panel.orderOut(nil); return }
+        showPanel()
+    }
+
+    private func showPanel() {
+        guard !panel.isVisible else { return }
+        if quickSearch.isVisible { quickSearch.dismiss() }
+        pasteNotice.dismiss()
+        pasteTask?.cancel()
+        rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
+        previousApp = lastExternalApp
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else {
+            model.error = L10n.tr("Не удалось определить экран. Откройте Lenta снова после подключения дисплея."); return
+        }
+        let area = screen.visibleFrame
+        let width = min(area.width - 32, 1540)
+        let height = area.height * CGFloat(model.panelHeightFraction)
+        panel.setFrame(NSRect(x: area.midX - width / 2, y: area.minY + 16, width: width, height: height), display: true)
+        model.resetResultSelection()
+        panel.makeKeyAndOrderFront(nil)
+    }
+    @objc private func toggleQuickSearch() {
+        if quickSearch.isVisible { quickSearch.dismiss(); return }
+        guard NSApp.modalWindow == nil, panel.attachedSheet == nil, !model.editingCollectionName,
+              let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        pasteNotice.dismiss()
+        pasteTask?.cancel()
+        panel.orderOut(nil)
+        rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
+        previousApp = lastExternalApp
+        let generation = pasteTargetGeneration
+        quickSearch.show(on: screen, model: model) { [weak self] clip in
+            guard let self, self.pasteTargetGeneration == generation, self.quickSearch.isKeyWindow else { return }
+            self.quickSearch.dismiss()
+            self.paste(clip, plain: false)
+        }
+    }
+
+    @objc private func schedulePause(_ sender: NSMenuItem) { model.pauseFor(minutes: sender.tag) }
+    @objc private func pauseTomorrow() { model.pauseRecording(until: RecordingPause.tomorrow()) }
+    @objc private func pauseManually() { model.pauseRecording(until: nil) }
+    @objc func pause() { model.toggleRecording() }
+    func applicationWillTerminate(_ notification: Notification) {
+        cornerMonitor.stop()
+        model.mouse.stopForTermination()
+    }
+    private var finishingTermination = false
+    private var settlingUpdate = false
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if settlingUpdate { return .terminateCancel }
+        if finishingTermination { return .terminateLater }
+        model.updates.revokeRelaunchForQuit()
+        if model.updates.needsUpdateCleanupOnQuit {
+            // Sparkle enqueues cancellation on the main queue. A modal termination
+            // loop can block that queue, so resume quitting once the reply has run.
+            settlingUpdate = true
+            Task { @MainActor in
+                guard await model.updates.settleUpdateForQuit() else {
+                    settlingUpdate = false
+                    model.error = L10n.tr("Сначала завершите текущее обновление.")
+                    return
+                }
+                await model.prepareForTermination()
+                settlingUpdate = false
+                sender.terminate(nil)
+            }
+            return .terminateCancel
+        }
+        model.beginTermination()
+        if !model.hasPendingWrites { return .terminateNow }
+        finishingTermination = true
+        Task { @MainActor in
+            await model.prepareForTermination()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+    @objc func quit() { NSApp.terminate(nil) }
+
+    @objc func checkUpdates() { showSettings(.updates); Task { await model.updates.check() } }
+
+    @objc func settings() { showSettings(.general) }
+    @objc func googleDriveSettings() { showSettings(.sync) }
+
+    private func showSettings(_ page: PreferencesView.Page, showPasteOptions: Bool = false) {
+        pasteNotice.dismiss()
+        pasteTask?.cancel(); panel.orderOut(nil)
+        if settingsWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 710),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.title = L10n.tr("Настройки Lenta"); window.isReleasedWhenClosed = false
+            window.minSize = NSSize(width: 600, height: 540)
+            window.center(); settingsWindow = window
+        }
+        let hosting = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page, showPasteOptions: showPasteOptions))
+        hosting.sizingOptions = []
+        settingsWindow?.contentView = hosting
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func rememberExternalApplication(_ app: NSRunningApplication?) {
+        guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              app.activationPolicy == .regular else { return }
+        lastExternalApp = app
+    }
+    @objc private func applicationActivated(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if quickSearch.isVisible, app?.processIdentifier != previousApp?.processIdentifier { quickSearch.dismiss() }
+        rememberExternalApplication(app)
+    }
+
+    private func pasteNextInHistory() {
+        guard !sequenceDeliveryInFlight else { return }
+        if quickSearch.isVisible { quickSearch.dismiss() }
+        else if !panel.isVisible { previousApp = NSWorkspace.shared.frontmostApplication }
+        let targetGeneration = pasteTargetGeneration
+        sequenceDeliveryInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.model.captureAsync()
+            self.sequenceDeliveryInFlight = false
+            guard targetGeneration == self.pasteTargetGeneration else { return }
+            guard let entry = self.model.prepareNextSequenceEntry(), let clip = self.model.replica.clips[entry.clipID] else {
+                self.model.status = L10n.tr("Последовательность закончена. Можно начать с последних заново."); return
+            }
+            self.pasteRecords([clip], plain: false, sequenceEntryID: entry.id)
+        }
+    }
+    private func pasteSelected(plain: Bool = false) { pasteRecords(model.clipsForSelectedPaste,plain:plain) }
+    func paste(_ clip: Clip, plain: Bool) { pasteRecords([clip],plain:plain) }
+    private func pasteRecords(_ clips: [Clip], plain: Bool, separator: String = "\n\n", sequenceEntryID: UUID? = nil) {
+        pasteTask?.cancel()
+        pasteNotice.dismiss()
+        guard model.copyRecords(clips, plain: plain, background: true, separator: separator) else { return }
+        let fromSequence = sequenceEntryID != nil
+        let target = previousApp.flatMap { app in
+            app.isTerminated || app.activationPolicy != .regular ? nil : app
+        }
+        if fromSequence { sequenceDeliveryInFlight = true }
+        panel.resignKey(); panel.orderOut(nil)
+        let expectedChangeCount = NSPasteboard.general.changeCount
+        let delivery = PasteEventPoster.delivery(to:target,permission:model.pastePermission,window:previousWindow,
+                                                clipboardUnchanged:{ NSPasteboard.general.changeCount == expectedChangeCount })
+
+        pasteTask = Task { @MainActor [weak self] in
+            let result = await delivery.deliver(to: target?.processIdentifier)
+            guard let self else { return }
+            defer { if fromSequence { self.sequenceDeliveryInFlight = false } }
+            guard result != .cancelled else { return }
+            switch result {
+            case .sent:
+                if let sequenceEntryID { self.model.finishSequenceEntry(sequenceEntryID) }
+                self.model.status = L10n.tr("Вставлено в {0}", arguments: [String(describing: target?.localizedName ?? L10n.tr("приложение"))])
+            case .permissionRequired:
+                await self.model.pastePermission.checkAgain(force: true)
+                guard !Task.isCancelled else { return }
+                guard NSPasteboard.general.changeCount == expectedChangeCount else { return }
+                self.pasteNotice.show(restart: self.model.pastePermission.restartNeeded) { [weak self] in
+                    self?.showSettings(.general, showPasteOptions: true)
+                }
+            default:
+                self.model.status = NSPasteboard.general.changeCount != expectedChangeCount
+                    ? L10n.tr("Буфер изменился до вставки. Повторите команду.")
+                    : L10n.tr("Скопировано · нажмите ⌘V в нужном приложении.")
+            }
+        }
+    }
+}
+
+struct MaterialView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar; view.blendingMode = .behindWindow; view.state = .active
+        return view
+    }
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+private struct SearchBackground: ViewModifier {
+    let style: ThemeAppearance
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if style.usesMaterial {
+            content.modifier(GoldenGateNavigation())
+        } else {
+            let shape = RoundedRectangle(cornerRadius: style.theme.controlRadius)
+            content.background(style.surface, in: shape)
+                .overlay(shape.strokeBorder(style.border, lineWidth: 1))
+        }
+    }
+}
+
+private struct GoldenGateNavigation: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
+        } else {
+            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        }
+        #else
+        content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        #endif
+    }
+}
+
+private struct IndexedCards: RandomAccessCollection {
+    let cards: [Clip]
+    var startIndex: Int { cards.startIndex }
+    var endIndex: Int { cards.endIndex }
+    subscript(index: Int) -> (index: Int, card: Clip) { (index, cards[index]) }
+}
+
+enum ShelfMotion: CaseIterable {
+    case selection, insertion, sidebar
+
+    func animation(reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        switch self {
+        case .selection: return .easeOut(duration: 0.18)
+        case .insertion: return .easeOut(duration: 0.12)
+        case .sidebar: return .easeInOut(duration: 0.16)
+        }
+    }
+}
+
+struct ClipboardView: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var style: ThemeAppearance { ThemeAppearance(theme: model.theme, scheme: scheme, contrast: contrast) }
+    private var panelRadius: CGFloat { model.theme == .eleven ? 8 : 24 }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var model: AppModel
+    let paste: (Clip, Bool) -> Void
+    let settings: () -> Void
+    let connectMac: () -> Void
+    let synchronize: () -> Void
+    var showUpdates: (() -> Void)? = nil
+    var sequencePaste: (() -> Void)? = nil
+    var pasteSeparated: (([UUID], String) -> Void)? = nil
+    @State private var showingTrash = false
+    @State private var newCollectionName = ""
+    @State private var creatingCollection = false
+    @State private var collectionError = ""
+    @FocusState private var collectionFocused: Bool
+    @FocusState private var searchFocused: Bool
+    private var driveActionTitle: String {
+        if model.reconnectingGoogleDrive || model.auth.signingIn { return L10n.tr("Настройки Google Drive…") }
+        if model.googleRecoveryRequired != nil { return L10n.tr("Восстановить доступ к Google Drive…") }
+        return model.auth.connected ? L10n.tr("Синхронизировать") : L10n.tr("Подключить Google Drive")
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 4) {
+                        BrandMark(size: 28)
+                        Text("Lenta").font(model.theme.typeface(17, weight: .semibold))
+                        sidebarToggle
+                    }.frame(width: model.sidebarCollapsed ? 110 : CGFloat(model.sidebarWidth)-12, alignment: .leading)
+                        .accessibilityIdentifier("lenta.brand")
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(searchGlyph)
+                        TextField(model.activeRule == nil ? L10n.tr("Поиск везде") : L10n.tr("Поиск в коллекции"), text: $model.query)
+                            .textFieldStyle(.plain).font(model.theme.typeface(14)).focused($searchFocused)
+                            .accessibilityLabel(searchLabel)
+                        if !model.query.isEmpty {
+                            Button { model.query = ""; searchFocused = true } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(searchGlyph)
+                                    .frame(width: 24, height: 24).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityLabel(L10n.tr("Сбросить поиск"))
+                        } else if model.activeRule == nil && model.previousSearch != nil {
+                            Button { model.restoreSearch(); searchFocused = true } label: {
+                                Image(systemName: "arrow.uturn.backward.circle").foregroundStyle(searchGlyph)
+                            }.buttonStyle(.plain).help(L10n.tr("Перейти к поиску"))
+                                .accessibilityLabel(L10n.tr("Перейти к поиску"))
+                        }
+                    }.padding(.horizontal, 12).frame(minWidth: 150, maxWidth: .infinity).frame(height: 38)
+                        .modifier(SearchBackground(style: style))
+                    LibraryFilterButton(model: model)
+                    Menu {
+                        Button(L10n.tr("Вставлять историю с последних") + " · " + model.shortcuts.binding(.queueNext).title) { sequencePaste?() }
+                        if let next = model.nextSequenceClip { Text(L10n.tr("Следующее: {0}", arguments:[String(next.displayTitle.prefix(80))])) }
+                        if model.sequenceStarted {
+                            Text(L10n.tr("Осталось {0} из {1}", arguments:[String(model.sequenceRemaining),String(model.sequenceTotal)]))
+                            Button(L10n.tr("Начать с последних заново")) { model.restartPasteSequence() }
+                        }
+                    } label: {
+                        Label(model.sequenceStarted ? "\(model.sequenceRemaining)" : "", systemImage:"clock.arrow.circlepath")
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityIdentifier("lenta.toolbar.sequence")
+                        .help(L10n.tr("Вставлять историю с последних") + " · " + model.shortcuts.binding(.queueNext).title)
+                        .accessibilityLabel(L10n.tr("Вставлять историю с последних"))
+                    ViewThatFits(in: .horizontal) {
+                        Text(L10n.tr("← → выбрать   {0} / {1}   {2} просмотр", arguments: [String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.slots).title), String(describing: model.shortcuts.binding(.preview).title)])).fixedSize(horizontal: true, vertical: false)
+                        Text("← →   \(model.shortcuts.binding(.slots).title)   \(model.shortcuts.binding(.plainSlots).title)").fixedSize(horizontal: true, vertical: false)
+                        Text(model.shortcuts.binding(.slots).title).fixedSize(horizontal: true, vertical: false)
+                    }.font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help(L10n.tr("{0} открыть · ← → выбрать · {1} вставить · {2} обычный текст", arguments: [String(describing: model.shortcuts.binding(.open).title), String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.plainSlots).title)]))
+                    if let until = model.pauseUntil, model.paused {
+                        Text(until, format: .dateTime.hour().minute().locale(L10n.locale))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.orange).fixedSize()
+                    }
+                    Button { model.toggleRecording() } label: {
+                        Image(systemName: model.paused ? "play.fill" : "pause.fill").frame(width: 24, height: 26)
+                    }.buttonStyle(.borderless)
+                        .help(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
+                        .accessibilityLabel(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
+                        .contextMenu {
+                            if model.paused { Button(L10n.tr("Продолжить сейчас")) { model.toggleRecording() }; Divider() }
+                            Button(L10n.tr("Пауза до ручного включения")) { model.pauseRecording(until: nil) }
+                            Button(L10n.tr("Пауза до завтра")) { model.pauseRecording(until: RecordingPause.tomorrow()) }
+                            ForEach([5, 15, 60], id: \.self) { minutes in
+                                Button(model.paused ? L10n.tr("Начать через {0} мин", arguments: [String(describing: minutes)]) : L10n.tr("Пауза на {0} мин", arguments: [String(describing: minutes)])) { model.pauseFor(minutes: minutes) }
+                            }
+                        }
+                    Button(action: synchronize) {
+                        Image(systemName: model.googleRecoveryRequired == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.circle.fill")
+                            .foregroundStyle(model.googleRecoveryRequired == nil ? Color.primary : Color.orange).frame(width: 24, height: 26)
+                    }.buttonStyle(.borderless).disabled(model.syncing)
+                        .help(driveActionTitle)
+                        .accessibilityLabel(driveActionTitle)
+                }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
+            HStack(spacing: 0) {
+                if model.sidebarCollapsed {
+                    compactNavigationSidebar
+                } else {
+                    navigationSidebar.overlay(alignment:.trailing) {
+                        SidebarResizeHandle(model:model).frame(width:6).contentShape(Rectangle())
+                            .help(L10n.tr("Потяните границу, чтобы изменить ширину меню. Двойной щелчок — исходная ширина."))
+                    }
+                }
+                VStack(spacing: 0) {
+                if let error = model.error {
+                    HStack {
+                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                        Text(error).font(.system(size: 11)).lineLimit(2)
+                        Spacer()
+                        Button(L10n.tr("Закрыть")) { model.error = nil }.buttonStyle(.plain)
+                    }.padding(.horizontal, 20).padding(.bottom, 8)
+                }
+                if !model.marked.isEmpty { SelectionToolsView(model: model, pasteSeparated: pasteSeparated) }
+                if let rule = model.activeRule {
+                    HStack(spacing: 6) {
+                        Text(rule.name).lineLimit(1).truncationMode(.tail)
+                        Text("·")
+                        Text(model.searching && model.clips.isEmpty ? "…" : String(model.clips.count))
+                        Button { model.editingRule = rule } label: { Image(systemName: "slider.horizontal.3") }
+                            .buttonStyle(.plain).help(L10n.tr("Изменить условия…"))
+                            .accessibilityLabel(L10n.tr("Изменить условия…"))
+                        Spacer()
+                        if model.filter.active {
+                            Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
+                        }
+                    }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 4)
+                } else if model.isGlobalSearch {
+                    HStack {
+                        Text(L10n.tr("Все устройства") + " · " + (model.searching && model.clips.isEmpty ? "…" : String(model.clips.count)))
+                        Spacer()
+                        if model.filter.active {
+                            Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
+                        }
+                    }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 4)
+                } else if model.filter.active && (!model.searching || !model.clips.isEmpty) {
+                    HStack { Text(L10n.tr("По фильтрам: {0}", arguments: [String(describing: model.clips.count)])).font(.caption).foregroundStyle(.secondary); Button(L10n.tr("Сбросить")) { model.filter = ClipFilter() }.buttonStyle(.plain); Spacer() }.font(.caption).padding(.horizontal, 20).padding(.bottom, 4)
+                }
+                if model.searching && model.clips.isEmpty {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel(searchLabel)
+                } else if model.clips.isEmpty {
+                    emptyState(imageSearchNotice: model.incompleteImageSearchNotice)
+                } else {
+                    if let notice = model.incompleteImageSearchNotice {
+                        Text(notice).font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20).padding(.bottom, 4)
+                            .accessibilityIdentifier("lenta.search.ocr-incomplete")
+                    }
+                    GeometryReader { geometry in
+                    // Keep a separate lane for both legacy and overlay scrollers.
+                    let cardHeight = max(1, geometry.size.height - 39)
+                    let singleFocus = model.marked.isEmpty ? model.focusedClip?.id : nil
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 12) {
+                                ForEach(IndexedCards(cards: model.clips), id: \.card.id) { index, clip in
+                                    cardView(clip, index: index, width: 218, height: cardHeight,
+                                             highlighted: model.marked.contains(clip.id) || singleFocus == clip.id)
+                                }
+                            }.padding(.horizontal, 20).padding(.top, 5).padding(.bottom, 18).background(ThinScrollbars(horizontalWheel:true))
+                        }.onChange(of: model.selected) { _, value in
+                            guard let value, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+                            withAnimation(ShelfMotion.selection.animation(reduceMotion: reduceMotion)) {
+                                proxy.scrollTo(value, anchor: .center)
+                            }
+                        }
+                    }
+                    }
+                }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .overlay(alignment: .top) { ZStack { PanelResizeHandle(model: model); Capsule().fill(Color.secondary.opacity(0.25)).frame(width: 30, height: 3).allowsHitTesting(false) }.frame(height: 9).help(L10n.tr("Потяните, чтобы изменить высоту ленты")) }
+        .animation(ShelfMotion.sidebar.animation(reduceMotion: reduceMotion), value: model.sidebarCollapsed)
+        .background {
+            if style.usesMaterial {
+                MaterialView()
+                if model.theme == .goldenGate { style.canvas.opacity(0.55) }
+            } else {
+                style.canvas
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: panelRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: panelRadius).strokeBorder(style.usesMaterial ? Color.white.opacity(0.25) : style.border, lineWidth: 0.7))
+        .tint(model.theme == .system ? nil : style.accent)
+        .environment(\.locale, L10n.locale)
+        .sheet(item: $model.editingRule) { rule in SmartCollectionEditor(model: model, draft: rule) }
+        .sheet(isPresented: $showingTrash) { StorageManagementView(model: model, showTrash: true) }
+        .onAppear { searchFocused = true }
+        .onChange(of: model.clips.prefix(9).map(\.id), initial: true) { _, ids in
+            model.displayedShortcutIDs = ids
+        }
+        .onReceive(model.shortcuts.objectWillChange) { model.objectWillChange.send() }
+        .onChange(of: model.focusSearchRequest) { _, _ in searchFocused = true }
+        .onReceive(model.auth.objectWillChange) { _ in model.objectWillChange.send() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            if note.object is ClipboardPanel { searchFocused = true }
+        }
+        .onKeyPress(.rightArrow) { if model.editingCollectionName { return .ignored }; move(1); return .handled }
+        .onKeyPress(.leftArrow) { if model.editingCollectionName { return .ignored }; move(-1); return .handled }
+    }
+    private var sidebarToggle: some View {
+        Button { model.sidebarCollapsed.toggle() } label: { Image(systemName: "sidebar.left").frame(width: 22, height: 22) }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .help((model.sidebarCollapsed ? L10n.tr("Развернуть левое меню") : L10n.tr("Свернуть левое меню")) + " · " + model.shortcuts.binding(.sidebar).title)
+            .accessibilityLabel(model.sidebarCollapsed ? L10n.tr("Развернуть левое меню") : L10n.tr("Свернуть левое меню"))
+    }
+    private var compactNavigationSidebar: some View {
+        VStack(spacing: 0) {
+            ScrollView(.vertical) {
+                VStack(spacing: 4) {
+                    sidebar("История", icon: "clock", color: .blue, count: nil, systemSection: true, iconsOnly: true)
+                    sidebar("Избранное", icon: "star.fill", color: .orange, count: nil, systemSection: true, iconsOnly: true)
+                    ForEach(model.otherDevices) { device in
+                        SidebarDestination(model: model, title: device.name, icon: "laptopcomputer", color: .blue,
+                            count: nil, sectionID: AppModel.deviceSection(device.id), acceptsDrop: false, iconsOnly: true)
+                    }
+                    InboxDestination(model: model, compact: true)
+                    if !model.collections.isEmpty || !model.smartCollections.isEmpty { Divider().padding(.vertical, 6) }
+                    SmartDestinations(model: model, compact: true)
+                    ForEach(model.collections, id: \.self) { title in
+                        sidebar(title, icon: "folder.fill", color: model.collectionColor(title), count: nil, iconsOnly: true)
+                    }
+                    Button { beginCollectionCreation() } label: {
+                        Image(systemName: "folder.badge.plus").frame(maxWidth: .infinity).frame(height: 30)
+                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help(L10n.tr("Создать коллекцию")).accessibilityLabel(L10n.tr("Создать коллекцию"))
+                        .popover(isPresented: $creatingCollection, arrowEdge: .trailing) { collectionEditor }
+                }.padding(.vertical, 4).padding(.horizontal, 8)
+                    .background(ThinScrollbars(identifier: "lenta.sidebar.navigation"))
+            }.frame(maxHeight: .infinity).clipped()
+            Divider().padding(.horizontal, 10)
+            Button(action: settings) {
+                Image(systemName: "gearshape").frame(maxWidth: .infinity).frame(height: 32)
+            }.buttonStyle(.plain).foregroundStyle(.secondary)
+                .help(L10n.tr("Настройки")).accessibilityLabel(L10n.tr("Настройки"))
+                .accessibilityIdentifier("lenta.sidebar.settings")
+                .padding(.horizontal, 8).padding(.vertical, 4)
+        }.frame(width: 56)
+            .overlay(alignment: .trailing) { Rectangle().fill(Color.primary.opacity(0.06)).frame(width: 1).allowsHitTesting(false) }
+    }
+    private var navigationSidebar: some View {
+        GeometryReader { geometry in
+            let compact = geometry.size.height < 180
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebar("История", icon: "clock", color: .blue, count: model.historySidebarCount, systemSection: true)
+                        sidebar("Избранное", icon: "star.fill", color: .orange, count: model.favoriteCount, systemSection: true)
+                        ForEach(model.otherDevices) { device in
+                            SidebarDestination(model: model, title: device.name, icon: "laptopcomputer", color: .blue,
+                                count: model.historyCount(on: device.id), sectionID: AppModel.deviceSection(device.id), acceptsDrop: false)
+                                .contextMenu {
+                                    Button(L10n.tr("Скрыть устройство из меню")) { do { try model.setDeviceHidden(device.id,hidden:true) } catch { model.error = error.localizedDescription } }
+                                }
+                        }
+                        InboxDestination(model: model)
+                        HStack {
+                            Text(L10n.tr("КОЛЛЕКЦИИ")).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            Button { beginCollectionCreation() } label: {
+                                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 24, height: 24).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .help(L10n.tr("Создать коллекцию")).accessibilityLabel(L10n.tr("Создать коллекцию"))
+                            .popover(isPresented: $creatingCollection, arrowEdge: .top) { collectionEditor }
+                        }.padding(.leading, 12).padding(.trailing, 6).padding(.top, 8).padding(.bottom, 2)
+                            .contextMenu {
+                                Button(L10n.tr("Создать коллекцию…")) { beginCollectionCreation() }
+                                Divider()
+                                Button(L10n.tr("По названию")) { model.orderCollectionsByName = true }
+                                Button(L10n.tr("Вернуть мою сортировку")) { model.orderCollectionsByName = false }
+                            }
+                        SmartDestinations(model: model)
+                        ForEach(model.collections, id: \.self) { title in sidebar(title, icon: "folder.fill", color: model.collectionColor(title), count: model.records(in: title).count) }
+                    }.padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(ThinScrollbars(identifier: "lenta.sidebar.navigation"))
+                }.frame(maxHeight: .infinity).clipped()
+                Divider().padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 6)
+                SidebarStatusView(model: model, updates: model.updates, compact: compact,
+                    settings: settings, connect: connectMac, showUpdates: showUpdates ?? settings)
+                    .padding(.horizontal, 8)
+            }.frame(width: CGFloat(model.sidebarWidth), height: geometry.size.height)
+        }.frame(width: CGFloat(model.sidebarWidth))
+    }
+    private func cardView(_ clip: Clip, index: Int, width: CGFloat, height: CGFloat?, highlighted: Bool) -> some View {
+        let preview = {
+            model.focusCard(clip.id); searchFocused = false
+            model.previewRequested?(clip)
+        }
+        return CardReorderTarget(enabled: model.canReorderCards, target: clip.id, receive: { model.moveCards($0, onto: clip.id) }, receivePositioned: { model.moveCards($0, adjacentTo: clip.id, after: $1) }, cardWidth: width, cardHeight: height, preview: preview, externalDrag: {
+            model.focusCard(clip.id); searchFocused = false
+            do { return try ClipboardTransfer.dragItems(model.clipsForDrag(clip)) }
+            catch { model.error = error.localizedDescription; return nil }
+        }, groupedDrag: { model.marked.contains(clip.id) && model.marked.count > 1 }, click: {
+            model.selectCard(clip.id,modifiers:NSEvent.modifierFlags); searchFocused = false
+        }) {
+        ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
+                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil)
+                                        .clipped()
+                                        .help(L10n.tr("Control + перетаскивание вверх скрывает Lenta и открывает поле под ней"))
+                                        .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
+                                        .onTapGesture(count: 2) { paste(clip, false) }
+                                        .onTapGesture { model.selectCard(clip.id, modifiers: NSEvent.modifierFlags); searchFocused = false }
+                                        .contextMenu {
+                                            Button(L10n.tr("Выделить карточку")) { model.selectCard(clip.id, modifiers: .command) }
+                                            Button(L10n.tr("Быстрый просмотр"), action: preview)
+                                            Divider()
+                                            Button(L10n.tr("Вставить")) { paste(clip, false) }
+                                            if clip.content?.value.supportsPlainText == true { Button(L10n.tr("Вставить обычным текстом")) { paste(clip, true) } }
+                                            if clip.content?.value.supportsPlainText == true {
+                                                Menu(L10n.tr("Текст")) { CardTextTools(model: model, clip: clip, paste: paste) }
+                                            }
+                                            Divider()
+                                            Button(L10n.tr("Переименовать…")) {
+                                                prompt(L10n.tr("Название карточки"), initial: clip.title?.value ?? "") { value in
+                                                    do { try model.renameCard(clip.id, to: value) }
+                                                    catch { model.error = error.localizedDescription }
+                                                }
+                                            }
+                                            Button(model.isPinned(clip.id) ? L10n.tr("Открепить") : L10n.tr("Закрепить")) {
+                                                do { try model.setPinned(clip.id, !model.isPinned(clip.id)) }
+                                                catch { model.error = error.localizedDescription }
+                                            }
+                                            Button(clip.isFavorite ? L10n.tr("Убрать из избранного") : L10n.tr("В избранное")) { model.requestToggleFavorite(clip.id) }
+                                            Button(L10n.tr("В коллекцию…")) {
+                                                prompt(L10n.tr("Коллекция"), initial: model.collectionName(clip.collection?.value ?? "")) {
+                                                    applyCollectionPrompt($0, clip: clip.id)
+                                                }
+                                            }
+                                            if model.canUseGoogleDrive && !model.otherDevices.isEmpty {
+                                                Menu(L10n.tr("Отправить на Mac")) {
+                                                    ForEach(model.otherDevices) { device in
+                                                        Button(device.name) {
+                                                            do { try model.sendCard(clip.id, to: device.id) }
+                                                            catch { model.error = error.localizedDescription }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Divider()
+                                            CardExclusionAction(model: model, id: clip.id)
+                                            Button(L10n.tr("Удалить со всех устройств"), role: .destructive) {
+                                                let alert = NSAlert(); alert.messageText = L10n.tr("Удалить запись со всех устройств?")
+                                                alert.informativeText = model.deleteExplanation
+                                                alert.addButton(withTitle: L10n.tr("Отмена")); alert.addButton(withTitle: L10n.tr("Удалить"))
+                                                if alert.runModal() == .alertSecondButtonReturn { model.requestChange(.delete, clip: clip.id) }
+                                            }
+                                        }.id(clip.id)
+        }.frame(maxHeight: .infinity).id(clip.id)
+    }
+    private var collectionEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n.tr("Новая коллекция")).font(.headline)
+            TextField(L10n.tr("Название"), text: $newCollectionName).textFieldStyle(.roundedBorder)
+                .focused($collectionFocused).onSubmit { addCollection() }
+            if !collectionError.isEmpty { Text(collectionError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button(L10n.tr("Отмена")) { creatingCollection = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L10n.tr("Создать")) { addCollection() }.buttonStyle(.borderedProminent)
+                    .disabled(newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Divider()
+            Button {
+                let name = newCollectionName
+                creatingCollection = false
+                DispatchQueue.main.async { model.beginSmartCollection(name: name) }
+            } label: {
+                Label(L10n.tr("Умная коллекция…"), systemImage: "folder.badge.gearshape")
+            }.buttonStyle(.link)
+        }.padding(16).frame(width: 260)
+            .onAppear { model.editingCollectionName = true; collectionFocused = true }
+            .onDisappear { model.editingCollectionName = false; newCollectionName = ""; collectionError = "" }
+    }
+    private var searchGlyph: Color {
+        let color = scheme == .dark ? Color.white : Color.black
+        return color.opacity(contrast == .increased ? 1 : 0.68)
+    }
+    private var searchLabel: String {
+        if let rule = model.activeRule { return L10n.tr("Поиск в коллекции") + " · " + rule.name }
+        return L10n.tr("Поиск по всем устройствам и коллекциям")
+    }
+    private var emptyTitle: String {
+        if model.activeRule != nil || model.isGlobalSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
+        if model.section == "История" { return L10n.tr("Всё нужное — под рукой") }
+        if model.section == "Избранное" { return L10n.tr("Избранное пока пусто") }
+        if model.section.hasPrefix("device:") { return L10n.tr("История этого Mac пока пуста") }
+        return L10n.tr("Коллекция пока пуста")
+    }
+    private var emptyDescription: String {
+        if model.filter.active { return L10n.tr("Измените тип, приложение или период копирования.") }
+        if model.isGlobalSearch || (model.activeRule != nil && !model.query.isEmpty) { return L10n.tr("Попробуйте другое слово или источник.") }
+        if model.activeRule != nil { return L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически.") }
+        if model.section == "История" { return model.paused ? L10n.tr("Нажмите «Начать запись» — аккаунт и интернет не нужны.") : L10n.tr("Копируйте текст, ссылки, изображения или PDF — они появятся здесь.") }
+        if model.section == "Избранное" { return L10n.tr("Нажмите звезду на карточке или перетащите её на «Избранное».") }
+        if model.section.hasPrefix("device:") { return L10n.tr("Проверьте запись на том Mac и дождитесь обмена через Google Drive.") }
+        return L10n.tr("Добавляйте карточки из истории перетаскиванием или через меню карточки.")
+    }
+    private func emptyState(imageSearchNotice: String?) -> some View {
+        GeometryReader { geometry in
+            let compact = geometry.size.height < 150
+            VStack(spacing: compact ? 8 : 12) {
+                if !compact {
+                    Image(systemName: model.activeRule != nil || model.isGlobalSearch || model.filter.active ? "magnifyingglass" : model.section == "Избранное" ? "star" : model.section == "История" || model.section.hasPrefix("device:") ? "rectangle.stack" : "folder")
+                        .font(.system(size: 32)).foregroundStyle(.tertiary)
+                }
+                if let imageSearchNotice {
+                    Text(imageSearchNotice).font(.system(size: compact ? 15 : 18, weight: .medium))
+                        .multilineTextAlignment(.center).lineLimit(2)
+                        .accessibilityIdentifier("lenta.search.ocr-incomplete")
+                } else {
+                    Text(emptyTitle).font(.system(size: compact ? 15 : 18, weight: .medium)).lineLimit(1)
+                }
+                if imageSearchNotice == nil && geometry.size.height >= 100 {
+                    Text(emptyDescription).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2)
+                }
+                emptyActions
+            }.padding(.horizontal, 24).frame(width: geometry.size.width, height: geometry.size.height)
+        }
+    }
+    private var emptyActions: some View {
+        HStack {
+            if model.activeRule != nil || model.isGlobalSearch || model.filter.active {
+                if model.filter.active { Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() } }
+                if !model.query.isEmpty { Button(L10n.tr("Сбросить поиск")) { model.query = "" } }
+                else if !model.filter.active, let rule = model.activeRule {
+                    Button(L10n.tr("Изменить условия…")) { model.editingRule = rule }
+                }
+            } else if model.section == "История" {
+                if model.paused { Button(L10n.tr("Начать запись")) { model.toggleRecording() }.buttonStyle(.borderedProminent) }
+                if !model.auth.connected || model.googleRecoveryRequired != nil { Button(driveActionTitle, action: connectMac) }
+            } else if model.section.hasPrefix("device:") {
+                Button(driveActionTitle, action: synchronize).disabled(model.syncing)
+            } else { Button(L10n.tr("Открыть историю")) { model.section = "История"; model.selected = model.clips.first?.id } }
+        }
+    }
+    private func addCollection() {
+        do { try model.createCollection(newCollectionName); newCollectionName = ""; creatingCollection = false }
+        catch { collectionError = error.localizedDescription }
+    }
+    private func move(_ delta: Int) {
+        let clips = model.clips; guard !clips.isEmpty else { return }
+        let focus = model.focusedClip?.id
+        let current = clips.firstIndex(where: { $0.id == focus }) ?? 0
+        model.selectCard(clips[min(clips.count - 1, max(0, current + delta))].id)
+    }
+    private func beginCollectionCreation() { NSApp.activate(ignoringOtherApps: true); collectionError = ""; creatingCollection = true }
+    private func sidebar(_ title: String, icon: String, color: Color, count: Int?, systemSection: Bool = false, iconsOnly: Bool = false) -> some View {
+        SidebarDestination(model: model, title: title, icon: icon, color: color, count: count, displayTitle: systemSection ? L10n.tr(title) : nil, iconsOnly: iconsOnly)
+            .contextMenu {
+                Button(L10n.tr("По новизне")) { model.sortCardsByDate(in: title) }
+                Button(L10n.tr("Вернуть мою сортировку")) { model.restoreManualOrder(in: title) }.disabled(!model.hasManualOrder(in: title))
+                Divider()
+                if model.collections.contains(title) {
+                    Button(L10n.tr("Создать коллекцию…")) { beginCollectionCreation() }
+                    Button(L10n.tr("Переименовать коллекцию…")) {
+                        prompt(L10n.tr("Новое название коллекции"), initial: title) { name in
+                            do { try model.renameCollection(title, to: name) } catch { model.error = error.localizedDescription }
+                        }
+                    }
+                    Button(L10n.tr("Удалить коллекцию…"), role: .destructive) { confirmSectionAction(title, delete: true) }
+                }
+                if title == "История" {
+                    Button(L10n.tr("Корзина")) { showingTrash = true }
+                }
+                Button(L10n.tr("Очистить всё…"), role: .destructive) { confirmSectionAction(title, delete: false) }
+            }
+    }
+    private func confirmSectionAction(_ section: String, delete: Bool) {
+        let alert = NSAlert()
+        alert.messageText = delete ? L10n.tr("Удалить коллекцию «{0}»?", arguments: [String(describing: section)]) : L10n.tr("Очистить «{0}»?", arguments: [String(describing: section)])
+        alert.informativeText = section == "История" ? model.deleteExplanation
+            : section == "Избранное" ? L10n.tr("Снять звёзды со всех карточек на всех устройствах? Сами карточки останутся в истории.")
+            : L10n.tr("Карточки будут убраны из коллекции на всех устройствах и останутся в истории.") + (delete ? L10n.tr(" Коллекция будет удалена.") : "")
+        alert.addButton(withTitle: L10n.tr("Отмена")); alert.addButton(withTitle: delete ? L10n.tr("Удалить коллекцию") : L10n.tr("Очистить"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        model.requestClearSection(section, delete: delete)
+    }
+    func applyCollectionPrompt(_ name: String, clip: UUID) {
+        model.requestChange(.collection(name.trimmingCharacters(in: .whitespacesAndNewlines)), clip: clip)
+    }
+    private func prompt(_ title: String, initial: String, apply: (String) -> Void) {
+        let alert = NSAlert(); alert.messageText = title
+        let field = NSTextField(string: initial); field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
+        alert.accessoryView = field; alert.window.initialFirstResponder = field; alert.addButton(withTitle: L10n.tr("Сохранить")); alert.addButton(withTitle: L10n.tr("Отмена"))
+        if alert.runModal() == .alertFirstButtonReturn { apply(field.stringValue) }
+    }
+}
+
+struct ClipCard: View {
+    // The native drag target hosts every card in its own SwiftUI tree.
+    var theme: LentaTheme = .system
+    @Environment(\.colorScheme) private var scheme
+    private var style: ThemeAppearance { ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast) }
+    @Environment(\.colorSchemeContrast) private var contrast
+    let clip: Clip
+    let index: Int
+    let selected: Bool
+    var collectionColor: Color = .purple
+    var collectionLabel: String? = nil
+    var pinned = false
+    let favorite: () -> Void
+    var preview: () -> Void = {}
+    var slotHint: String? = nil
+    var cardWidth: CGFloat = 218
+    var originLabel: String? = nil
+    @State private var hovered = false
+    @State private var previewImage: NSImage?
+    private var kind: ClipKind { clip.content?.value.kind ?? .text }
+    private var cardAccessibilityLabel: String {
+        let title = clip.displayTitle
+        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
+        let text = clip.content?.value.text ?? ""
+        let line = text.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isNewline })
+        if !line.isEmpty { return String(line).trimmingCharacters(in: .whitespaces) }
+        switch kind {
+        case .image: return L10n.tr("Изображение")
+        case .files: return "PDF"
+        case .link: return L10n.tr("Ссылки")
+        default: return L10n.tr("Текст")
+        }
+    }
+    private var color: Color { switch kind { case .link: return .blue; case .code: return .purple; case .image: return .pink; default: return .orange } }
+    private var icon: String { switch kind { case .link: return "link"; case .code: return "chevron.left.forwardslash.chevron.right"; case .image: return "photo"; default: return "text.alignleft" } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: cardWidth < 160 ? 8 : 12) {
+            HStack(spacing: cardWidth < 160 ? 5 : 7) {
+                SourceAppIcon(content: clip.content?.value, fallback: icon, tint: color)
+                Text(clip.content?.value.source ?? L10n.tr("Приложение")).foregroundStyle(.secondary).lineLimit(1).help(clip.content?.value.source ?? L10n.tr("Приложение"))
+                Spacer()
+                if pinned { Image(systemName: "pin.fill").foregroundStyle(style.accent).accessibilityLabel(L10n.tr("Закреплено")) }
+                if let name = collectionLabel ?? clip.collection?.value, !name.isEmpty {
+                    Circle().fill(collectionColor).frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .help(L10n.tr("Коллекция: {0}", arguments: [String(describing: name)])).accessibilityLabel(L10n.tr("Коллекция: {0}", arguments: [String(describing: name)]))
+                }
+                if hovered || cardWidth >= 180 {
+                    Button(action: preview) { Image(systemName: "magnifyingglass") }
+                        .buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
+                        .accessibilityLabel(L10n.tr("Быстрый просмотр"))
+                }
+                Button(action: favorite) {
+                    Image(systemName: clip.isFavorite ? "star.fill" : "star")
+                        .foregroundStyle(clip.isFavorite ? Color.orange : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(clip.isFavorite ? L10n.tr("Убрать из избранного") : L10n.tr("В избранное"))
+                .accessibilityLabel(clip.isFavorite ? L10n.tr("Убрать из избранного") : L10n.tr("В избранное"))
+            }.font(.system(size: 11))
+            if let title = clip.title?.value, !title.isEmpty {
+                Text(title).font(theme.typeface(cardWidth < 160 ? 13 : 15, weight: .semibold))
+                    .lineLimit(cardWidth < 160 ? 1 : 2)
+                    .truncationMode(.middle)
+                    .help(title)
+                    .layoutPriority(1)
+            }
+            if clip.content?.value.isComposite == true {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let image = previewImage { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 76).clipShape(RoundedRectangle(cornerRadius: 6)) }
+                    if let text = clip.content?.value.plainText, !text.isEmpty { Text(text).font(theme.typeface(13)).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading) }
+                    Spacer(minLength: 0)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if (kind == .image || kind == .files), let image = previewImage {
+                Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
+                Text(clip.content?.value.text ?? "")
+                    .font(kind == .code ? .system(size: 12, design: .monospaced) : theme.typeface(14))
+                    .lineSpacing(4).lineLimit(kind == .code ? 10 : 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            if (clip.content?.value.unresolvedImages ?? 0) > 0 {
+                Text(L10n.tr("Фото переданы ссылками")).font(.system(size: 9)).foregroundStyle(.orange).lineLimit(1)
+            }
+            HStack {
+                VStack(alignment:.leading,spacing:2) {
+                    if let originLabel { Text(originLabel).lineLimit(1).help(originLabel) }
+                    Text(clip.lastUsed, style: .relative).lineLimit(1)
+                }
+                Spacer()
+                if index < 9 { Text(slotHint ?? "⌘\(index + 1)") }
+            }.font(.system(size: 10))
+                .foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.78))
+        }.padding(cardWidth < 160 ? 12 : 16).frame(width: cardWidth).frame(maxHeight: .infinity)
+            .background(style.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: theme.cardRadius).strokeBorder(
+                selected ? style.accent.opacity(theme == .system && !style.increased ? 0.8 : 1) : style.border,
+                lineWidth: selected ? (style.increased ? 3 : 2) : (style.increased ? 1 : 0.7)))
+            .onHover { hovered = $0 }
+            .task(id:clip.id.uuidString + ":" + (clip.content?.value.fingerprint ?? "")) {
+                previewImage = nil
+                guard let content = clip.content?.value, content.hasImages || content.kind == .files else { return }
+                let image = await ClipThumbnail.image(id:clip.id,content:content)
+                guard !Task.isCancelled else { return }; previewImage = image
+            }
+            .accessibilityElement(children: .contain).accessibilityLabel(cardAccessibilityLabel)
+    }
+}

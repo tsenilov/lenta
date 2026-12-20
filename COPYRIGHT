@@ -1,0 +1,19 @@
+Lenta
+Copyright (c) 2026 Lenta contributors
+SPDX-License-Identifier: GPL-3.0-only
+
+Lenta is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3 only, as published by the
+Free Software Foundation.
+
+Lenta is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See LICENSE for the full terms.
+
+Third-party components retain their own licenses and notices; see THIRD-PARTY.md
+and Sources/Lenta/Resources/Sparkle-LICENSE.txt.
+
+This license choice applies to this revision and subsequent GPL-designated
+revisions. It does not revoke permissions already granted for earlier MIT
+copies. docs/licenses/MIT-before-GPL-2026-11-16.txt preserves that historical
+notice; it is not an alternative license grant for new GPL-covered changes.

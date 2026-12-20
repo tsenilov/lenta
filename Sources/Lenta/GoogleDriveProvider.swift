@@ -1,0 +1,806 @@
+import Foundation
+import LentaCore
+
+struct SettingsSyncKey: Comparable {
+    static let prefix = "lenta-prefs-v1-"
+    static let limit = 1_000_000
+    static let marker = Data("LENTA-PREFS-1\n".utf8)
+    let device: String
+    let revision: UInt64
+
+    init(device: String, revision: UInt64) {
+        self.device = device
+        self.revision = revision
+    }
+
+    var name: String { "\(Self.prefix)\(device)-\(revision).bin" }
+
+    init?(name: String) {
+        guard name.utf8.count <= Self.prefix.count + 64 + 1 + 20 + 4,
+              name.hasPrefix(Self.prefix), name.hasSuffix(".bin") else { return nil }
+        let parts = name.dropFirst(Self.prefix.count).dropLast(4).split(separator: "-")
+        guard parts.count == 2, parts[0].utf8.count == 64,
+              parts[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let revision = UInt64(parts[1]) else { return nil }
+        self.init(device: String(parts[0]), revision: revision)
+        guard self.name == name else { return nil }
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.revision, lhs.device) < (rhs.revision, rhs.device)
+    }
+
+    static func validateTransport(_ bytes: Data) throws {
+        guard bytes.count <= limit else { throw HistoryError.oversizedRecord }
+        guard bytes.count > marker.count + 28, bytes.starts(with: marker) else { throw HistoryError.corruptRecord }
+    }
+}
+
+@MainActor protocol SettingsSyncTransport {
+    func settingsSyncObjects() async throws -> [StorageObject]
+    func readSettingsSync(_ object: StorageObject) async throws -> Data
+    func writeSettingsSync(name: String, ciphertext: Data, isEnabled: @escaping @MainActor () -> Bool) async throws
+}
+
+@MainActor final class GoogleDriveProvider: AutomaticSyncProvider, RemovableSyncProvider, SettingsBackupTransport, SettingsSyncTransport, MigrationTransport, ArchiveCloudTransport {
+    let displayName = "Google Drive"
+    private let auth: GoogleOAuth
+    let location: DriveLocation
+    private let http: BoundedHTTP
+    private let tokenOverride: (() async throws -> String)?
+    init(auth: GoogleOAuth, location: DriveLocation = .hidden, session: URLSession = .shared, tokenOverride: (() async throws -> String)? = nil) {
+        self.auth = auth; self.location = location; self.http = session === URLSession.shared ? BoundedHTTP.shared : BoundedHTTP(configuration:session.configuration); self.tokenOverride = tokenOverride
+    }
+    private struct DriveFile: Decodable {
+        var id: String; var name: String; var description: String?; var modifiedTime: String?
+        var version: String?; var sha256Checksum: String?
+        var parents: [String]?; var trashed: Bool?
+    }
+    // Each provider has one immutable location. Never reuse decoded operations or
+    // a previous comparison result: HistorySession opens every copy with its current cipher.
+    private struct JournalRevision: Equatable {
+        let name: String
+        let version: Int64
+        let digest: String
+        let generation: UUID
+    }
+    private static let journalSlots = 8
+    private static let journalSlotBytes = 4_000_000
+    private var journalCopies: [String: (revision: JournalRevision, bytes: Data?)] = [:]
+    private struct CachedCollection {
+        let name: String
+        let version: String
+        let ciphertext: Data
+    }
+    private static let collectionCiphertextLimit = 1_000_000
+    // Each cached ciphertext is strictly smaller than the download limit.
+    private static let collectionCacheCapacity = 8
+    private var collectionCache: [String: CachedCollection] = [:]
+    private var deviceCache: [String:(modified:String,device:SyncDevice)] = [:]
+    private struct Page: Decodable {
+        var files: [DriveFile]
+        var nextPageToken: String?
+
+        func nextToken(seen: inout Set<String>) throws -> String? {
+            try Task.checkCancellation()
+            guard let nextPageToken else { return nil }
+            guard !nextPageToken.isEmpty, nextPageToken.utf8.count <= 4096,
+                  seen.count < 30000, seen.insert(nextPageToken).inserted else {
+                throw HistoryError.invalidOperation
+            }
+            return nextPageToken
+        }
+    }
+
+    private struct ChangePage: Decodable {
+        struct Item: Decodable {
+            let removed: Bool?
+            let fileId: String?
+            let file: DriveFile?
+        }
+        let changes: [Item]
+        let nextPageToken: String?
+        let newStartPageToken: String?
+    }
+    private struct JournalIndex {
+        var cursor: String
+        var files: [String: DriveFile]
+        var objects: [RemoteObject]
+        let checked: ContinuousClock.Instant
+    }
+    private var journalIndex: JournalIndex?
+    private var cacheGeneration: UUID?
+    private var accountScope: String?
+    private var pollChanges = false
+    private var keyCache: [String: (object: RemoteObject, bytes: Data)] = [:]
+    private var listedKeys: [RemoteObject]?
+    private(set) var sharedFolder = false
+    private(set) var pairedDeviceIDs: Set<String> = []
+
+    private func refreshAccount() {
+        guard cacheGeneration != auth.generation else { return }
+        cacheGeneration = auth.generation
+        accountScope = auth.revisionScope
+        journalIndex = nil
+        journalCopies.removeAll()
+        collectionCache.removeAll()
+        deviceCache.removeAll()
+        keyCache.removeAll()
+        listedKeys = nil
+        pairedDeviceIDs.removeAll()
+        sharedFolder = false
+        pollChanges = false
+    }
+
+    // Only the automatic sync workflow has a long-lived provider. One-off
+    // listings (including migration checks) always enumerate physical files.
+    func didPrepareKeys(peers: Set<String>) throws {
+        guard cacheGeneration == auth.generation else { throw CancellationError() }
+        pairedDeviceIDs = peers
+        pollChanges = true
+    }
+
+    private func remoteObject(_ file: DriveFile) -> RemoteObject {
+        let version = file.version.flatMap { value -> String? in
+            guard let number = Int64(value), number > 0, String(number) == value else { return nil }
+            // Without a verified account and a content hash, never reuse the
+            // comparison across launches, even for an identical file handle.
+            let scope = file.sha256Checksum?.utf8.count == 64 ? accountScope : nil
+            return (scope ?? auth.generation.uuidString) + "/" + (location.folderID ?? "") + "/" + value
+        }
+        // An unversioned journal entry reported by changes.list cannot be
+        // compared to its previous contents. Force a fresh media check.
+        let fallback = pollChanges && file.name.hasPrefix("lenta-v1-") && version == nil ? UUID().uuidString : nil
+        return RemoteObject(id: file.id, name: file.name, revision: version ?? fallback, sha256: file.sha256Checksum)
+    }
+
+    private static let journalFields = "id,name,version,sha256Checksum"
+
+    private func fullJournal() async throws -> [DriveFile] {
+        var files: [DriveFile] = [], token: String?
+        var seenTokens = Set<String>(), seenFiles = Set<String>()
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains 'lenta-v1-'",
+                "fields": "nextPageToken,files(\(Self.journalFields))", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query))
+            for file in page.files where OperationCodec.identity(from: file.name) != nil {
+                // Refuse ambiguous page boundaries before any cleanup.
+                guard !file.id.isEmpty, file.id.utf8.count <= 256, seenFiles.insert(file.id).inserted else {
+                    throw HistoryError.invalidOperation
+                }
+                files.append(file)
+            }
+            token = try page.nextToken(seen: &seenTokens)
+        } while token != nil
+        return files
+    }
+
+    // Stage all pages and publish the cursor and inventory together. A lost
+    // page, an expired cursor or a malformed removal must never imply deletion.
+    private func changes(since previous: JournalIndex) async throws -> JournalIndex {
+        var index = previous
+        var seen = Set<String>(), changed = false
+        while true {
+            guard !index.cursor.isEmpty, index.cursor.utf8.count <= 4096,
+                  seen.count < 30000, seen.insert(index.cursor).inserted else { throw HistoryError.invalidOperation }
+            let query = ["spaces": location.folderID == nil ? "appDataFolder" : "drive",
+                         "pageToken": index.cursor, "pageSize": "1000", "includeRemoved": "true",
+                         "fields": "nextPageToken,newStartPageToken,changes(removed,fileId,file(\(Self.journalFields),trashed,parents))"]
+            let page = try JSONDecoder().decode(ChangePage.self, from: await request(path: "changes", query: query))
+            for change in page.changes {
+                guard let id = change.fileId, !id.isEmpty, id.utf8.count <= 256 else { throw HistoryError.invalidOperation }
+                if change.removed != true {
+                    guard let file = change.file, file.id == id else { throw HistoryError.invalidOperation }
+                    let inFolder = location.folderID.map { file.parents?.contains($0) == true } ?? true
+                    if inFolder, file.trashed != true, OperationCodec.identity(from: file.name) != nil {
+                        index.files[id] = file
+                        changed = true
+                        continue
+                    }
+                }
+                if index.files[id] != nil { index.files.removeValue(forKey: id); changed = true }
+            }
+            if let next = page.nextPageToken { index.cursor = next; continue }
+            guard let cursor = page.newStartPageToken, !cursor.isEmpty, cursor.utf8.count <= 4096 else {
+                throw HistoryError.invalidOperation
+            }
+            index.cursor = cursor
+            if changed { index.objects = prepareJournal(Array(index.files.values)) }
+            return index
+        }
+    }
+
+    func list() async throws -> [RemoteObject] {
+        refreshAccount()
+        let generation = auth.generation
+        if let previous = journalIndex, previous.checked.duration(to: .now) < .seconds(900) {
+            do {
+                let updated = try await changes(since: previous)
+                try Task.checkCancellation()
+                guard generation == auth.generation else { throw CancellationError() }
+                journalIndex = updated
+                return updated.objects
+            } catch let failure as GoogleDriveFailure where [400, 410].contains(failure.statusCode) {
+                journalIndex = nil
+            } catch {
+                journalIndex = nil
+                throw error
+            }
+        }
+        // Capture the cursor *before* listing so writes during pagination are
+        // replayed idempotently by file ID on the next pass.
+        var cursor: String?
+        if pollChanges {
+            struct Start: Decodable { let startPageToken: String }
+            let data = try await request(path: "changes/startPageToken", query: ["fields": "startPageToken"])
+            let start = try JSONDecoder().decode(Start.self, from: data).startPageToken
+            guard !start.isEmpty, start.utf8.count <= 4096 else { throw HistoryError.invalidOperation }
+            cursor = start
+        }
+        let files = try await fullJournal()
+        try Task.checkCancellation()
+        guard generation == auth.generation else { throw CancellationError() }
+        let objects = prepareJournal(files)
+        if let cursor {
+            journalIndex = JournalIndex(cursor: cursor, files: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
+                                        objects: objects, checked: .now)
+        }
+        return objects
+    }
+
+    private func prepareJournal(_ files: [DriveFile]) -> [RemoteObject] {
+        let generation = auth.generation
+        var first: [UUID: DriveFile] = [:]
+        var duplicates: [UUID: [DriveFile]] = [:]
+        for file in files {
+            guard let id = OperationCodec.identity(from: file.name) else { continue }
+            if let original = first[id] { duplicates[id, default: [original]].append(file) }
+            else { first[id] = file }
+        }
+        // Only repeated operation UUIDs need media on every poll. Rebuild the
+        // small inventory after the final page, dropping disappeared revisions.
+        var next: [String: (revision: JournalRevision, bytes: Data?)] = [:]
+        for group in duplicates.values.sorted(by: { $0[0].name < $1[0].name })
+            where group.count <= Self.journalSlots - next.count {
+            guard Set(group.map(\.id)).count == group.count else { continue }
+            for file in group {
+                guard !file.id.isEmpty, file.id.utf8.count <= 256, let text = file.version,
+                      let version = Int64(text), version > 0, String(version) == text,
+                      let digest = file.sha256Checksum, digest.utf8.count == 64 else { continue }
+                let revision = JournalRevision(name: file.name, version: version, digest: digest, generation: generation)
+                let old = journalCopies[file.id]
+                next[file.id] = (revision, old?.revision == revision ? old?.bytes : nil)
+            }
+        }
+        journalCopies = next
+        return files.map(remoteObject)
+    }
+
+    func synchronizeCollections(_ local: CollectionCatalog, device: String, cipher: any EnvelopeCipher) async throws -> CollectionCatalog {
+        refreshAccount()
+        var merged = local, own: DriveFile?, token: String?, ownCatalog: CollectionCatalog?, count = 0
+        let ownName = "lenta-collections-v1-" + CloudVault.identity(Data(device.utf8)) + ".bin"
+        var seenTokens = Set<String>()
+        var listedIDs = Set<String>()
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains 'lenta-collections-v1-'",
+                "fields": "nextPageToken,files(id,name,version)", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query))
+            count += page.files.count
+            guard count <= 1000 else { throw HistoryError.oversizedRecord }
+            for file in page.files {
+                listedIDs.insert(file.id)
+                let bytes: Data
+                if let cached = collectionCache[file.id], cached.name == file.name, cached.version == file.version {
+                    bytes = cached.ciphertext
+                } else {
+                    collectionCache.removeValue(forKey: file.id)
+                    bytes = try await request(path: "files/\(file.id)", query: ["alt": "media"], maximumBytes: Self.collectionCiphertextLimit)
+                    guard bytes.count < Self.collectionCiphertextLimit else { throw HistoryError.oversizedRecord }
+                }
+                let plaintext = try cipher.open(bytes)
+                let remoteCatalog = try JSONDecoder().decode(CollectionCatalog.self, from: plaintext)
+                try merged.merge(remoteCatalog)
+                if collectionCache.count < Self.collectionCacheCapacity, let version = file.version,
+                   Int64(version) != nil, file.id.utf8.count + file.name.utf8.count + version.utf8.count <= 4096 {
+                    collectionCache[file.id] = CachedCollection(name: file.name, version: version, ciphertext: bytes)
+                }
+                if file.name == ownName { own = file; ownCatalog = remoteCatalog }
+            }
+            token = try page.nextToken(seen: &seenTokens)
+        } while token != nil
+        collectionCache = collectionCache.filter { listedIDs.contains($0.key) }
+        if own != nil && ownCatalog == merged { return merged }
+        let plaintext = try JSONEncoder().encode(merged)
+        let bytes = try cipher.seal(plaintext)
+        guard bytes.count < Self.collectionCiphertextLimit else { throw HistoryError.oversizedRecord }
+        if let own {
+            collectionCache.removeValue(forKey: own.id)
+            defer { collectionCache.removeValue(forKey: own.id) }
+            _ = try await request(path: "files/\(own.id)", query: ["uploadType": "media"], method: "PATCH", body: bytes, contentType: "application/json", upload: true)
+        } else { try await uploadObject(name: ownName, bytes: bytes) }
+        return merged
+    }
+
+    func synchronizeDevices(_ current: SyncDevice) async throws -> [SyncDevice] {
+        refreshAccount()
+        guard current.valid else { throw LentaError.message(L10n.tr("Укажите имя Mac: от 1 до 80 символов.")) }
+        var objects: [DriveFile] = [], token: String?
+        var seenTokens = Set<String>()
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains 'lenta-device-v1-'",
+                "fields": "nextPageToken,files(id,name,modifiedTime,version)", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query))
+            objects += page.files; token = try page.nextToken(seen: &seenTokens)
+            guard objects.count <= 1000 else { throw LentaError.message(L10n.tr("Слишком много устройств.")) }
+        } while token != nil
+        var peers: [String: (device: SyncDevice, fileID: String)] = [:]
+        var foundCurrent = false, publishedCurrent = current
+        for object in objects {
+            let device: SyncDevice
+            if let modified = object.version ?? object.modifiedTime, let cached = deviceCache[object.id], cached.modified == modified, cached.device.filename == object.name { device = cached.device }
+            else {
+                let bytes = try await request(path:"files/\(object.id)",query:["alt":"media"],maximumBytes:4096)
+                guard bytes.count <= 4096, let decoded = try? JSONDecoder().decode(SyncDevice.self,from:bytes), decoded.valid, decoded.filename == object.name else { continue }
+                device = decoded
+                if let modified = object.version ?? object.modifiedTime { deviceCache[object.id] = (modified,device) }
+            }
+            if device.id == current.id {
+                foundCurrent = true
+                if device.name != current.name || (current.lastSeen?.timeIntervalSince(device.lastSeen ?? .distantPast) ?? 0) >= 300 {
+                    _ = try await request(path: "files/\(object.id)", query: ["uploadType": "media"], method: "PATCH",
+                        body: JSONEncoder().encode(current), contentType: "application/json", upload: true)
+                } else { publishedCurrent = device }
+            } else {
+                if let previous = peers[device.id] {
+                    switch (device.lastSeen, previous.device.lastSeen) {
+                    case (let incoming?, let stored?) where incoming != stored:
+                        if incoming < stored { continue }
+                    case (nil, .some):
+                        continue
+                    case (.some, nil):
+                        break
+                    default:
+                        // Equal or missing heartbeats need a stable choice across Drive list orders.
+                        if object.id >= previous.fileID { continue }
+                    }
+                }
+                peers[device.id] = (device, object.id)
+            }
+        }
+        let active = Set(objects.map(\.id)); deviceCache = deviceCache.filter { active.contains($0.key) }
+        if !foundCurrent { try await uploadObject(name: current.filename, bytes: JSONEncoder().encode(current)) }
+        return peers.values.map(\.device) + [publishedCurrent]
+    }
+
+    func listKeys() async throws -> [RemoteObject] {
+        refreshAccount()
+        var objects: [RemoteObject] = [], token: String?
+        var seenTokens = Set<String>()
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains 'lenta-device-key-v1-'",
+                "fields": "nextPageToken,files(id,name,version,sha256Checksum)", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query))
+            objects += page.files.filter { CloudVault.validName($0.name) }.map(remoteObject)
+            token = try page.nextToken(seen: &seenTokens)
+            guard objects.count <= 1000 else { throw LentaError.message(L10n.tr("Слишком много ключей синхронизации.")) }
+        } while token != nil
+        let active = Set(objects.map(\.id))
+        keyCache = keyCache.filter { active.contains($0.key) }
+        listedKeys = objects.sorted { $0.id < $1.id }
+        return objects
+    }
+    func downloadKey(_ object: RemoteObject) async throws -> Data {
+        guard CloudVault.validName(object.name) else { throw HistoryError.corruptRecord }
+        guard cacheGeneration == auth.generation else { throw CancellationError() }
+        if let cached = keyCache[object.id], cached.object == object { return cached.bytes }
+        keyCache.removeValue(forKey: object.id)
+        let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"], maximumBytes: 250_000)
+        if let digest = object.sha256, CloudVault.identity(bytes) != digest { throw HistoryError.corruptRecord }
+        if object.revision != nil, keyCache.count < 16 { keyCache[object.id] = (object, bytes) }
+        return bytes
+    }
+    func uploadKey(name: String, bytes: Data) async throws {
+        guard CloudVault.validName(name), bytes.count <= 250_000 else { throw HistoryError.corruptRecord }
+        guard cacheGeneration == nil || cacheGeneration == auth.generation else { throw CancellationError() }
+        // A device may have been removed while we were unwrapping its keys.
+        // Rebuild envelopes on the next pass if the roster moved under us.
+        let previous = listedKeys
+        let current = try await listKeys()
+        guard previous == nil || previous == listedKeys else { throw CancellationError() }
+        if let existing = current.first(where: { $0.name == name }) {
+            keyCache.removeValue(forKey: existing.id)
+            _ = try await request(path: "files/\(existing.id)", query: ["uploadType": "media"], method: "PATCH",
+                body: bytes, contentType: "application/json", upload: true)
+        } else { try await uploadObject(name: name, bytes: bytes, retryTransient: false) }
+    }
+
+    func delete(_ object: RemoteObject) async throws {
+        guard OperationCodec.identity(from: object.name) != nil else { throw HistoryError.invalidOperation }
+        guard cacheGeneration == nil || cacheGeneration == auth.generation else { throw CancellationError() }
+        journalIndex = nil
+        journalCopies.removeValue(forKey: object.id)
+        _ = try await request(path: "files/\(object.id)", query: [:], method: "DELETE")
+    }
+    func download(_ object: RemoteObject) async throws -> Data {
+        try Task.checkCancellation()
+        guard cacheGeneration == nil || cacheGeneration == auth.generation else { throw CancellationError() }
+        let entry = journalCopies[object.id]
+        guard let revision = entry?.revision, revision.name == object.name, revision.generation == auth.generation else {
+            let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"])
+            if let digest = object.sha256, await ArchiveCloud.hash(bytes) != digest {
+                journalIndex = nil
+                throw HistoryError.corruptRecord
+            }
+            guard cacheGeneration == nil || cacheGeneration == auth.generation else { throw CancellationError() }
+            return bytes
+        }
+        if let bytes = entry?.bytes { return bytes }
+        let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"])
+        try Task.checkCancellation()
+        // A media response can race a replacement after list(). Bind cached
+        // ciphertext to the actual listed bytes, including across actor suspension.
+        let digest = await ArchiveCloud.hash(bytes)
+        try Task.checkCancellation()
+        guard auth.generation == revision.generation else { throw CancellationError() }
+        guard digest == revision.digest else {
+            journalIndex = nil
+            journalCopies.removeValue(forKey: object.id)
+            throw HistoryError.corruptRecord
+        }
+        if bytes.count <= Self.journalSlotBytes, journalCopies[object.id]?.revision == revision {
+            journalCopies[object.id]?.bytes = bytes
+        }
+        return bytes
+    }
+
+    func upload(name: String, ciphertext: Data) async throws {
+        guard Self.validName(name), ciphertext.count <= OperationCodec.maximumBytes else {
+            throw LentaError.message(L10n.tr("Запись слишком велика или имеет неверный формат."))
+        }
+        guard cacheGeneration == nil || cacheGeneration == auth.generation else { throw CancellationError() }
+        // Reconcile successful and ambiguous creates with a full list on the
+        // next poll. The change feed can lag the upload response.
+        journalIndex = nil
+        try await uploadObject(name: name, bytes: ciphertext, retryTransient: false)
+    }
+    private func uploadObject(name: String, bytes: Data, description: String? = nil, retryTransient: Bool = true,
+                              isEnabled: (@MainActor () -> Bool)? = nil) async throws {
+        let boundary = "lenta-" + UUID().uuidString
+        var properties: [String: Any] = ["name": name, "parents": [location.folderID ?? "appDataFolder"], "mimeType": "application/octet-stream"]
+        if let description { properties["description"] = description }
+        let metadata = try JSONSerialization.data(withJSONObject: properties)
+        if bytes.count > 5_000_000 {
+            let generation = auth.generation
+            try await DriveResumableUpload.send(metadata: metadata, bytes: bytes) { request in
+                let part = request.httpMethod == "PUT"
+                return try await self.send(request, limit: 1_000_000, retryTransient: !part && retryTransient,
+                                           uploadGeneration: generation, isEnabled: isEnabled)
+            }
+            return
+        }
+        var body = Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8)
+        body += metadata
+        body += Data("\r\n--\(boundary)\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+        body += bytes
+        body += Data("\r\n--\(boundary)--\r\n".utf8)
+        _ = try await request(path: "files", query: ["uploadType": "multipart", "fields": "id"],
+            method: "POST", body: body, contentType: "multipart/related; boundary=\(boundary)", upload: true, retryTransient: retryTransient, isEnabled: isEnabled)
+    }
+
+    func settingsSyncObjects() async throws -> [StorageObject] {
+        let generation = auth.generation
+        return try await preferenceFiles(prefix: SettingsSyncKey.prefix, isEnabled: { self.auth.generation == generation })
+    }
+
+    private func preferenceFiles(prefix: String, isEnabled: @escaping @MainActor () -> Bool) async throws -> [StorageObject] {
+        let rows = try await files(prefix: prefix, fields: "id,name,version", limit: 1000, isEnabled: isEnabled)
+        var seen = Set<String>()
+        return try rows.compactMap { row in
+            guard seen.insert(row.id).inserted else { throw HistoryError.identityCollision }
+            guard row.name.hasPrefix(prefix), SettingsSyncKey(name: row.name) != nil else { return nil }
+            guard Self.validPreferenceID(row.id), let version = row.version, UInt64(version) != nil else {
+                throw HistoryError.invalidOperation
+            }
+            return StorageObject(id: row.id, name: row.name, version: version)
+        }
+    }
+
+    private static func validPreferenceID(_ id: String) -> Bool {
+        (1...512).contains(id.utf8.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    func readSettingsSync(_ object: StorageObject) async throws -> Data {
+        guard SettingsSyncKey(name: object.name) != nil, Self.validPreferenceID(object.id) else {
+            throw HistoryError.invalidOperation
+        }
+        let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"], maximumBytes: SettingsSyncKey.limit)
+        try SettingsSyncKey.validateTransport(bytes)
+        return bytes
+    }
+
+    func writeSettingsSync(name: String, ciphertext: Data, isEnabled: @escaping @MainActor () -> Bool) async throws {
+        guard let key = SettingsSyncKey(name: name) else { throw HistoryError.invalidOperation }
+        try SettingsSyncKey.validateTransport(ciphertext)
+        let generation = auth.generation
+        let active: @MainActor () -> Bool = { self.auth.generation == generation && isEnabled() }
+        // Never replay an ambiguous create. The next sync reconciles by revision.
+        try await uploadObject(name: name, bytes: ciphertext, retryTransient: false, isEnabled: active)
+        do {
+            let prefix = SettingsSyncKey.prefix + key.device + "-"
+            let rows = try await preferenceFiles(prefix: prefix, isEnabled: active)
+            // Lagging, duplicate or concurrent listings are not evidence that an older copy is obsolete.
+            guard rows.contains(where: { $0.name == name }), Set(rows.map(\.name)).count == rows.count else { return }
+            let ordered = rows.compactMap { row in SettingsSyncKey(name: row.name).map { ($0, row.id) } }
+                .sorted { $0.0 > $1.0 }
+            guard ordered.first?.0 == key else { return }
+            for (_, id) in ordered.dropFirst(2) {
+                _ = try await request(path: "files/\(id)", query: [:], method: "DELETE", retryTransient: false, isEnabled: active)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The snapshot committed. A later successful publication can retry cleanup.
+        }
+    }
+
+    @discardableResult
+    func saveSettingsBackup(name: String, bytes: Data, devicePrefix: String, deviceName: String) async throws -> SettingsBackupOutcome {
+        guard (devicePrefix.hasPrefix("lenta-settings-v1-") || devicePrefix.hasPrefix("lenta-settings-v2-")), devicePrefix.hasSuffix("-"), Self.migrationName(name),
+              Self.settingsTimestamp(name, prefix: devicePrefix) != nil,
+              bytes.count <= CloudSettingsBackup.limit, deviceName.count <= 80 else { throw HistoryError.invalidOperation }
+        try CloudSettingsBackup.validateTransport(bytes, name: name)
+        try await uploadObject(name: name, bytes: bytes, description: deviceName, retryTransient: false)
+        do {
+            // The bounded, paginated reader must finish before the first deletion.
+            let rows = try await files(prefix: devicePrefix, fields: "id,name")
+            var seen = Set<String>()
+            var backups: [(id: String, timestamp: Double)] = []
+            var currentVisible = false
+            for row in rows {
+                guard seen.insert(row.id).inserted else { throw HistoryError.invalidOperation }
+                // A corrected clock can make this upload older than every previous file.
+                // If Drive lists two possible matches, defer pruning until a later upload.
+                if row.name == name {
+                    guard !currentVisible else { return .savedWithCleanupWarning }
+                    currentVisible = true
+                    continue
+                }
+                if let stamp = Self.settingsTimestamp(row.name, prefix: devicePrefix) {
+                    backups.append((row.id, stamp))
+                }
+            }
+            backups.sort { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp > $1.timestamp }
+            for backup in backups.dropFirst(currentVisible ? 6 : 7) {
+                _ = try await request(path: "files/\(backup.id)", query: [:], method: "DELETE", retryTransient: false)
+            }
+            return .saved
+        } catch {
+            return .savedWithCleanupWarning
+        }
+    }
+
+    private static func settingsTimestamp(_ name: String, prefix: String) -> Double? {
+        guard name.hasPrefix(prefix), name.hasSuffix(".json") else { return nil }
+        let digits = name.dropFirst(prefix.count).dropLast(5)
+        guard (10...16).contains(digits.utf8.count), digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let stamp = Double(digits) else { return nil }
+        return stamp > 1_000_000_000_000 ? stamp / 1000 : stamp
+    }
+
+    func archiveObjects(prefix: String) async throws -> [RemoteObject] {
+        guard prefix.hasPrefix("lenta-archive-v1-"), prefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { throw HistoryError.invalidOperation }
+        return try await files(prefix:prefix).filter { $0.name.hasPrefix(prefix) && CloudArchiveIndex.validName($0.name) }.map { RemoteObject(id:$0.id,name:$0.name) }
+    }
+    func archiveRead(_ object: RemoteObject) async throws -> Data {
+        guard CloudArchiveIndex.validName(object.name) else { throw HistoryError.invalidOperation }
+        let manifest = object.name.hasSuffix(".json")
+        let limit = manifest ? CloudArchiveIndex.maximumManifestBytes : ArchiveCloud.partSize
+        let sizeError: Error = manifest ? ArchiveCloudReadError.oversizedManifest : HistoryError.oversizedRecord
+        return try await request(path: "files/\(object.id)", query: ["alt": "media"],
+                                 maximumBytes: limit, oversizedSuccessError: sizeError)
+    }
+    func archiveWrite(name: String, bytes: Data) async throws {
+        guard CloudArchiveIndex.validName(name), !bytes.isEmpty, bytes.count <= ArchiveCloud.partSize else { throw HistoryError.invalidOperation }
+        try await uploadObject(name:name,bytes:bytes)
+    }
+    func archiveRemove(_ object: RemoteObject) async throws {
+        guard CloudArchiveIndex.validName(object.name) else { throw HistoryError.invalidOperation }
+        _ = try await request(path:"files/\(object.id)",query:[:],method:"DELETE")
+    }
+
+    private static func validName(_ name: String) -> Bool {
+        guard name.hasPrefix("lenta-v1-"), name.hasSuffix(".bin") else { return false }
+        return UUID(uuidString: String(name.dropFirst(9).dropLast(4))) != nil
+    }
+
+    func settingsBackups() async throws -> [SettingsBackupRecord] {
+        try await files(prefix: "lenta-settings-v").filter { $0.name.hasPrefix("lenta-settings-v") && Self.migrationName($0.name) }.compactMap { file in
+            let stamp = file.name.dropLast(5).components(separatedBy: "-").last.flatMap(Double.init)
+            guard let stamp else { return nil }
+            return SettingsBackupRecord(id: file.id, name: file.name, date: Date(timeIntervalSince1970: stamp > 1_000_000_000_000 ? stamp / 1000 : stamp), device: file.description ?? "Mac")
+        }.sorted { $0.date > $1.date }
+    }
+    func downloadSettingsBackup(_ record: SettingsBackupRecord) async throws -> Data {
+        guard record.name.hasPrefix("lenta-settings-v"), Self.migrationName(record.name) else { throw HistoryError.invalidOperation }
+        let data = try await request(path: "files/\(record.id)", query: ["alt": "media"],maximumBytes: CloudSettingsBackup.limit)
+        try CloudSettingsBackup.validateTransport(data, name: record.name)
+        return data
+    }
+
+    private func authorizationToken() async throws -> String {
+        if let tokenOverride { return try await tokenOverride() }
+        return location.folderID == nil ? try await auth.accessToken() : try await auth.folderAccessToken()
+    }
+    func describeSelectedFolder() async throws -> DriveLocation {
+        refreshAccount()
+        guard let id = location.folderID, location.valid else { throw HistoryError.invalidOperation }
+        let data = try await request(path: "files/\(id)", query: ["fields": "id,name,mimeType,shared,driveId,capabilities(canAddChildren)"])
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["mimeType"] as? String == "application/vnd.google-apps.folder", object["id"] as? String == id,
+              let capabilities = object["capabilities"] as? [String: Any], capabilities["canAddChildren"] as? Bool == true,
+              let name = object["name"] as? String else { throw LentaError.message(L10n.tr("Выберите папку Google Drive, в которую можно добавлять файлы.")) }
+        sharedFolder = (object["shared"] as? Bool == true) || object["driveId"] != nil
+        let value = DriveLocation(folderID: id, name: name); guard value.valid else { throw HistoryError.invalidOperation }; return value
+    }
+    private func files(prefix: String, fields: String = "id,name,description", limit: Int = 30000,
+                       isEnabled: (@MainActor () -> Bool)? = nil) async throws -> [DriveFile] {
+        var files: [DriveFile] = [], token: String?
+        var seenTokens = Set<String>()
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains '\(prefix)'", "fields": "nextPageToken,files(\(fields))", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query, isEnabled: isEnabled)); files += page.files; token = try page.nextToken(seen: &seenTokens)
+            guard files.count <= limit else { throw HistoryError.oversizedRecord }
+        } while token != nil
+        return files
+    }
+    static func migrationName(_ name: String) -> Bool {
+        if validName(name) || SettingsSyncKey(name: name) != nil || CloudVault.validName(name) || CloudArchiveIndex.validName(name) { return true }
+        let pattern = "^lenta-(collections|device)-v1-[a-f0-9]{64}\\.(json|bin)$|^lenta-settings-v[12]-[a-f0-9]{64}-[0-9]{10,16}\\.json$"
+        return name.range(of: pattern, options: .regularExpression) != nil
+    }
+    func migrationObjects() async throws -> [StorageObject] {
+        let records = try await files(prefix: "lenta-", fields: "id,name,version")
+        return try records.filter { Self.migrationName($0.name) }.map { file in
+            guard let version = file.version, let number = Int64(version), number >= 0 else { throw HistoryError.invalidOperation }
+            return StorageObject(id: file.id, name: file.name, version: version)
+        }
+    }
+    func migrationRead(_ object: StorageObject) async throws -> Data {
+        if SettingsSyncKey(name: object.name) != nil { return try await readSettingsSync(object) }
+        guard Self.migrationName(object.name) else { throw HistoryError.invalidOperation }
+        return try await request(path: "files/\(object.id)", query: ["alt": "media"])
+    }
+    func migrationWrite(name: String, bytes: Data) async throws {
+        guard Self.migrationName(name) else { throw HistoryError.invalidOperation }
+        if SettingsSyncKey(name: name) != nil {
+            try SettingsSyncKey.validateTransport(bytes)
+            return try await uploadObject(name: name, bytes: bytes, retryTransient: false)
+        }
+        let description = name.hasPrefix("lenta-settings-v1-") ? (try? SettingsSnapshot.decode(bytes).deviceName) : nil
+        try await uploadObject(name: name, bytes: bytes, description: description)
+    }
+    private static let routingName = "lenta-storage-v1.json"
+
+    private func routingFile() async throws -> DriveFile? {
+        guard location.folderID == nil else { throw HistoryError.invalidOperation }
+        let records = try await files(prefix: Self.routingName).filter { $0.name == Self.routingName }
+        guard records.count <= 1 else { throw LentaError.message(L10n.tr("Найдено несколько настроек хранилища. Обмен остановлен.")) }
+        return records.first
+    }
+
+    private func readRouting(_ object: DriveFile) async throws -> DriveLocation {
+        let data = try await request(path: "files/\(object.id)", query: ["alt": "media"], maximumBytes: 4096)
+        guard data.count <= 4096 else { throw HistoryError.oversizedRecord }
+        let value = try JSONDecoder().decode(DriveLocation.self, from: data)
+        guard value.valid else { throw HistoryError.invalidOperation }
+        return value
+    }
+
+    func routing() async throws -> DriveLocation {
+        guard let object = try await routingFile() else { return .hidden }
+        return try await readRouting(object)
+    }
+    func saveRouting(_ value: DriveLocation) async throws {
+        guard location.folderID == nil, value.valid else { throw HistoryError.invalidOperation }
+        let bytes = try JSONEncoder().encode(value)
+        guard bytes.count <= 4096 else { throw HistoryError.oversizedRecord }
+        if let file = try await routingFile() {
+            _ = try await request(path: "files/\(file.id)", query: ["uploadType": "media"], method: "PATCH", body: bytes, contentType: "application/json", upload: true)
+            return
+        }
+        // Drive does not enforce unique names. A lost response may already have
+        // committed the POST; never replay it or PATCH a newly discovered pointer.
+        do {
+            try await uploadObject(name: Self.routingName, bytes: bytes, retryTransient: false)
+        } catch {
+            try Task.checkCancellation()
+            if let failure = error as? GoogleDriveFailure {
+                guard failure.retryable else { throw failure }
+            } else if let failure = error as? URLError {
+                guard failure.code != .cancelled else { throw failure }
+            } else { throw error }
+            // Absence defaults to .hidden for ordinary reads, but is not proof
+            // that even an explicit .hidden write succeeded.
+            guard let file = try await routingFile() else { throw error }
+            guard try await readRouting(file) == value else { throw HistoryError.invalidOperation }
+        }
+    }
+
+    private func request(path: String, query: [String: String], method: String = "GET", body: Data? = nil,
+                         contentType: String? = nil, upload: Bool = false, retryTransient: Bool = true,
+                         maximumBytes: Int = OperationCodec.maximumBytes,
+                         oversizedSuccessError: Error = HistoryError.oversizedRecord,
+                         isEnabled: (@MainActor () -> Bool)? = nil) async throws -> Data {
+        let base = upload ? "https://www.googleapis.com/upload/drive/v3/" : "https://www.googleapis.com/drive/v3/"
+        var query = query
+        if path == "files", method == "GET", query["spaces"] == "appDataFolder", let folder = location.folderID {
+            query["spaces"] = "drive"; query["q"] = (query["q"] ?? "trashed = false") + " and '\(folder)' in parents"
+        }
+        var url = URLComponents(string: base + path)!
+        url.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: url.url!)
+        request.httpMethod = method; request.httpBody = body
+        if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+        let limit = path == "files" ? 8_000_000 : (query["alt"] == "media" ? maximumBytes : 1_000_000)
+        return try await send(request, limit: limit, retryTransient: retryTransient,
+                              oversizedSuccessError: oversizedSuccessError, isEnabled: isEnabled).0
+    }
+
+    private func send(_ template: URLRequest, limit: Int, retryTransient: Bool,
+                      oversizedSuccessError: Error = HistoryError.oversizedRecord,
+                      uploadGeneration: UUID? = nil, isEnabled: (@MainActor () -> Bool)? = nil) async throws -> (Data, HTTPURLResponse) {
+        let generation = uploadGeneration ?? auth.generation
+        func checkAccount() throws {
+            try Task.checkCancellation()
+            guard auth.generation == generation, isEnabled?() != false else { throw CancellationError() }
+        }
+        // Retry transient server/quota failures. Retrying an ambiguous POST can produce a
+        // duplicate immutable object; operation UUIDs make replay idempotent.
+        var attempt = 0
+        var refreshedAuthorization = false
+        let scope: GoogleOAuth.RecoveryScope = location.folderID == nil ? .account : .folder
+        while true {
+            try checkAccount()
+            var request = template
+            request.timeoutInterval = 45
+            let token = try await authorizationToken()
+            try checkAccount()
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await http.data(for: request, maximumBytes: limit,
+                sameOriginOnly: uploadGeneration != nil, allowRedirects: uploadGeneration == nil,
+                oversizedSuccessError: oversizedSuccessError)
+            try checkAccount()
+            guard let http = response as? HTTPURLResponse else { throw LentaError.message(L10n.tr("Нет ответа Google Drive.")) }
+            // Only the upload protocol can decide whether a PUT needs a status query.
+            if uploadGeneration != nil, request.httpMethod == "PUT", http.statusCode != 401 {
+                return (data, http)
+            }
+            if (200..<300).contains(http.statusCode) {
+                guard data.count <= OperationCodec.maximumBytes else { throw LentaError.message(L10n.tr("Входящая запись превышает лимит alpha-версии.")) }
+                return (data, http)
+            }
+            let failure = GoogleDriveFailure(statusCode: http.statusCode, body: data)
+            if failure.requiresReauthorization, tokenOverride == nil {
+                if !refreshedAuthorization {
+                    refreshedAuthorization = true
+                    _ = try await auth.refreshAfterUnauthorized(token, scope: scope)
+                    continue
+                }
+                auth.markRecoveryRequired(scope: scope, rejectedToken: token)
+            }
+            if retryTransient, failure.retryable, attempt < 3 {
+                let seconds = GoogleDriveFailure.retryDelay(retryAfter: http.value(forHTTPHeaderField: "Retry-After"), attempt: attempt)
+                attempt += 1
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                continue
+            }
+            throw failure
+        }
+    }
+}

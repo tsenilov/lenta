@@ -1,0 +1,218 @@
+import AppKit
+import ApplicationServices
+import Combine
+import QuartzCore
+import LentaCore
+
+/// Controls scroll wheel input through Quartz events.
+@MainActor final class MouseScrollController: NSObject, ObservableObject {
+    @Published var enabled = false { didSet { save(); update() } }
+    @Published var reverse = true { didSet { save(); resetMotion() } }
+    @Published var smooth = true { didSet { save(); resetMotion() } }
+    @Published var response = WheelTuning.response { didSet { save(); resetMotion() } }
+    @Published var speed = WheelTuning.speed { didSet { save(); resetMotion() } }
+    @Published var minimumStep = WheelTuning.minimumStep { didSet { save(); resetMotion() } }
+    @Published var excludedApps = "" { didSet { save(); resetMotion() } }
+    private let defaults: UserDefaults
+    var duration: Double {
+        get { WheelTuning.duration(forResponse: response) }
+        set { response = WheelTuning.response(forDuration: newValue) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        enabled = defaults.bool(forKey: "mouse.enabled")
+        reverse = defaults.object(forKey: "mouse.reverse") as? Bool ?? true
+        smooth = defaults.object(forKey: "mouse.smooth") as? Bool ?? true
+        let savedResponse = defaults.object(forKey: "mouse.response") as? Double
+        let savedSpeed = defaults.object(forKey: "mouse.speed") as? Double
+        let savedStep = defaults.object(forKey: "mouse.minimumStep") as? Double
+        excludedApps = defaults.string(forKey: "mouse.excluded") ?? ""
+        // A single customized parameter preserves the entire saved curve.
+        let version = defaults.integer(forKey: "mouse.tuningVersion")
+        let legacy = version == 0 && savedResponse == 0.08 && savedSpeed == 1 && savedStep == 32
+        let previous = version < 2 && savedResponse == WheelTuning.response(forDuration: 3.9)
+            && savedSpeed == 3 && savedStep == 35
+        if !legacy && !previous {
+            response = savedResponse ?? WheelTuning.response
+            speed = savedSpeed ?? WheelTuning.speed
+            minimumStep = savedStep ?? WheelTuning.minimumStep
+        }
+        super.init()
+        save()
+        if version < 2 { defaults.set(2, forKey: "mouse.tuningVersion") }
+    }
+
+    func restoreWheelDefaults() {
+        response = WheelTuning.response
+        speed = WheelTuning.speed
+        minimumStep = WheelTuning.minimumStep
+        reverse = true
+        smooth = true
+    }
+
+    @Published private(set) var status = L10n.tr("Выключено")
+    private var inputTap: WheelInputTap?
+    private var framePump: WheelFramePump?
+    private func prepareFrames() -> WheelFramePump {
+        if let framePump { return framePump }
+        let pump = WheelFramePump(post: { event, pid in event.postToPid(pid); return true }, failed: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.smooth = false
+                self.status = L10n.tr("Плавность отключена из-за ошибки. Обычная прокрутка работает.")
+            }
+        })
+        framePump = pump
+        return pump
+    }
+    deinit { inputTap?.shutdown(); framePump?.shutdown() }
+    private var clockScreen: CGDirectDisplayID?
+    private var activationObserver: NSObjectProtocol?
+    private var healthTimer: Timer?
+    nonisolated static let marker: Int64 = 0x4C454E544153
+
+    func start() {
+        update()
+        guard healthTimer == nil else { return }
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.update() }
+        }
+        healthTimer?.tolerance = 0.5
+        NotificationCenter.default.addObserver(self, selector: #selector(applicationsChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationsChanged), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationsChanged), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.resetMotion(); self.update()
+            }
+        }
+    }
+    @objc private func applicationsChanged() { update() }
+    @objc private func woke() {
+        stop(); framePump?.shutdown(); framePump = nil; clockScreen = nil
+        update()
+    }
+    func update() {
+        guard enabled else { stop(); status = L10n.tr("Выключено"); return }
+        guard PastePermission.Snapshot.read().allowed else { stop(); status = L10n.tr("Нужен Универсальный доступ"); return }
+        guard reverse || smooth else { stop(); status = L10n.tr("Включите реверс или плавность"); return }
+        let options = inputOptions()
+        if let inputTap { inputTap.update(options); status = L10n.tr("Работает · только колесо мыши"); return }
+        let frames = prepareFrames()
+        selectScreen(NSScreen.main.flatMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
+        let input = WheelInputTap(options: options, frames: frames, screenChanged: { [weak self] id in
+            Task { @MainActor [weak self] in self?.selectScreen(id) }
+        })
+        guard input.start() else { input.shutdown(); status = L10n.tr("Не удалось запустить обработку колеса"); return }
+        inputTap = input; status = L10n.tr("Работает · только колесо мыши")
+    }
+    private func inputOptions() -> WheelInputTap.Options {
+        let ids = Set(excludedApps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
+            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { ids.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)),
+            displays: NSScreen.screens.compactMap { screen in
+                guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return nil }
+                return WheelInputTap.Display(id: id, bounds: CGDisplayBounds(id))
+            })
+    }
+    private func selectScreen(_ id: CGDirectDisplayID?) {
+        guard enabled, let frames = framePump, clockScreen != id || !frames.hasDisplayClock,
+              let screen = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }) ?? NSScreen.main else { return }
+        frames.install(screen.displayLink(target: frames, selector: #selector(WheelFramePump.displayFrame(_:))))
+        clockScreen = id
+    }
+    private func stop() {
+        inputTap?.shutdown(); inputTap = nil; resetMotion()
+    }
+    private func save() {
+        let d = defaults
+        d.set(enabled, forKey: "mouse.enabled"); d.set(reverse, forKey: "mouse.reverse")
+        d.set(smooth, forKey: "mouse.smooth"); d.set(response, forKey: "mouse.response")
+        d.set(speed, forKey: "mouse.speed"); d.set(minimumStep, forKey: "mouse.minimumStep")
+        d.set(excludedApps, forKey: "mouse.excluded")
+    }
+    nonisolated static func reverseEvent(_ event: CGEvent) {
+        // Quartz setters can recalculate related deltas. Read every field before any write.
+        let lines: [CGEventField] = [.scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2]
+        let precise: [CGEventField] = [.scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2,
+                                      .scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2]
+        let lineValues = lines.map { event.getIntegerValueField($0) }
+        let preciseValues = precise.map { event.getDoubleValueField($0) }
+        for (field, value) in zip(lines, lineValues) {
+            event.setIntegerValueField(field, value: value == Int64.min ? Int64.max : -value)
+        }
+        for (field, value) in zip(precise, preciseValues) {
+            event.setDoubleValueField(field, value: -value)
+        }
+    }
+    struct WheelContext {
+        let window: Int64
+        let flags: CGEventFlags
+        let location: CGPoint
+
+        init(window: Int64, flags: CGEventFlags, location: CGPoint) {
+            self.window = window
+            self.flags = flags
+            self.location = location
+        }
+
+        init(event: CGEvent) {
+            let receivingWindow = event.getIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent)
+            let windowUnderPointer = event.getIntegerValueField(.mouseEventWindowUnderMousePointer)
+            self.init(window: receivingWindow == 0 ? windowUnderPointer : receivingWindow,
+                      flags: event.flags, location: event.location)
+        }
+
+        func matches(_ next: WheelContext) -> Bool {
+            guard window == next.window, flags == next.flags else { return false }
+            // A known window keeps ownership while the pointer drifts inside it.
+            // For unannotated input, retain the conservative location fallback.
+            return window != 0 || hypot(location.x - next.location.x, location.y - next.location.y) < 8
+        }
+    }
+
+    nonisolated static func sameContext(_ previous: CGEvent, _ next: CGEvent) -> Bool {
+        WheelContext(event: previous).matches(WheelContext(event: next))
+    }
+    /// Independent construction using Quartz's public copy/setter APIs. Keep the
+    /// original target/window context; pixel wheel events are not trackpad gestures.
+    nonisolated static func makeSmoothEvent(from template: CGEvent, x: Int32, y: Int32) -> CGEvent? {
+        guard let event = template.copy() else { return nil }
+        event.setIntegerValueField(.eventSourceUserData,value:Self.marker)
+        event.setIntegerValueField(.scrollWheelEventIsContinuous,value:1)
+        event.setIntegerValueField(.scrollWheelEventScrollPhase,value:0)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase,value:0)
+        event.setIntegerValueField(.scrollWheelEventScrollCount,value:0)
+        // Quartz setters can recalculate related deltas: write points last.
+        for (line,fixed,point,value) in [
+            (CGEventField.scrollWheelEventDeltaAxis1,CGEventField.scrollWheelEventFixedPtDeltaAxis1,CGEventField.scrollWheelEventPointDeltaAxis1,y),
+            (.scrollWheelEventDeltaAxis2,.scrollWheelEventFixedPtDeltaAxis2,.scrollWheelEventPointDeltaAxis2,x),
+            (.scrollWheelEventDeltaAxis3,.scrollWheelEventFixedPtDeltaAxis3,.scrollWheelEventPointDeltaAxis3,Int32(0))
+        ] {
+            event.setIntegerValueField(line,value:Int64((Double(value)/10).rounded()))
+            event.setDoubleValueField(fixed,value:Double(value)/10)
+            event.setDoubleValueField(point,value:Double(value))
+        }
+        event.timestamp = DispatchTime.now().uptimeNanoseconds
+        return event
+    }
+    private func resetMotion() {
+        framePump?.cancel()
+        inputTap?.update(inputOptions())
+    }
+    func stopForTermination() {
+        stop()
+        framePump?.shutdown(); framePump = nil; clockScreen = nil
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        activationObserver = nil
+        healthTimer?.invalidate(); healthTimer = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+    }
+
+}

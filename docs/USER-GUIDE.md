@@ -1,0 +1,414 @@
+# Lenta user guide
+
+**English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
+
+**Lenta 0.5.30 · build 50**
+
+[Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
+
+## 1. Start with local history
+
+1. On macOS 14 or later, download the [app ZIP](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/Lenta-0.5.30-macOS.zip) and [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/SHA256SUMS). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
+2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS blocks launch, keep its protections enabled and [build from reviewed source](../CONTRIBUTING.md#build-the-app).
+3. Choose **Start recording**. Copy a test sentence, press **⌃⌘V**, select the card and press **Return**. If prompted, finish with **⌘V**.
+
+Local history works offline without an account. [Update checks](#13-permissions-and-updates) contact GitHub by default. Google Drive is optional.
+
+![Cards on the Lenta shelf](media/en/panel-light.png)
+
+On the first regular launch from Applications, Lenta enables launch at login. Lenta stays in the menu bar at login without opening history. To turn it off, go to **Settings → General → Launch Lenta at login**. If approval is required, use the button to open System Settings. Each Mac remembers its own choice.
+
+Lenta captures text, links, supported rich-text formats, images and PDFs. Text is
+limited to 2 MB; the supported binary payload is limited to 100 MB in total per capture. Files
+other than supported images/PDFs are not general-purpose attachments. Multiple
+Finder images become separate cards. Text and several pictures copied together
+can form one compound card when the source supplies the actual data.
+
+For a file URL inside `Library/Containers` or `Library/Group Containers`, Lenta uses
+only image or PDF data supplied on the same clipboard item. A private path alone
+does not create a card. You can save the file to an ordinary folder and copy it in Finder.
+
+Use app exclusions and pause recording for content you do not want remembered.
+Concealed/transient password-manager clipboard markers are ignored, but ordinary
+unmarked text cannot reliably be identified as a password.
+
+## 2. Open, select and paste
+
+| Action | Default shortcut | Where / status |
+|---|---|---|
+| Open shelf | ⌃⌘V | Global |
+| Open Settings | ⌘, | When Lenta is active, or choose Lenta → Settings… |
+| Close Settings | ⌘W | When Settings is the active window. Lenta keeps running |
+| Quick search | ⌃⇧⌘V | Global |
+| Open favorites | ⌘⌥⇧F | Global |
+| Pause/resume recording | ⌘⌥⇧P | Global |
+| Paste selected card | Return | Shelf |
+| Paste plain text | ⇧Return | Shelf, when the card contains text |
+| Paste card 1–9 | ⌘1–9 | Shelf |
+| Paste card 1–9 as plain text | ⇧⌘1–9 | Text-bearing cards |
+| Preview | Space | Selected card |
+| Focus search | ⌘F | Shelf |
+| Hide/show sidebar | ⌃⌘S | Shelf |
+| Sequential paste, newest first | ⌃⌘B | Global |
+
+Arrow keys select cards; double-click pastes. Space inside the search field types
+a space. Click a card to leave text entry. Escape closes the shelf/preview.
+**Settings → Shortcuts** lets you change the shelf shortcuts. The two Settings
+menu commands above have no entries there. Use digit 1 to set the modifiers
+for slots 1–9. Lenta checks for duplicates among the configurable shortcuts. Physical key labels stay Latin when
+using the Russian keyboard layout.
+
+Automatic paste waits for the destination to regain focus and shortcut keys to
+be released. It needs macOS **Accessibility** permission. Without permission,
+Lenta copies the card; paste manually with ⌘V. An image/PDF-only card is not replaced
+with its filename by a plain-text shortcut.
+
+If Lenta detects that the target window changed before a paste, the card stays on the clipboard. Select the intended window and press ⌘V. When macOS does not identify a window, Lenta can check only the target application.
+
+## 3. Adjust the shelf
+
+Open the shelf by moving the pointer into a screen corner. Choose an unused corner, a delay and an optional ⌥ modifier in General. This is off by default. The same corner applies to each display. Leave the corner and enter it again to trigger another opening.
+
+In **Settings → General → Appearance**, the default theme follows the system. Open the theme menu to preview the cards. Choose **Golden Gate**, **Eleven** or **Cinnamon Bun** to change the palette, typography and corner shapes immediately. Existing theme choices carry over.
+
+Shared settings sync your choice, including a return to the system appearance, between Macs that support themes. Light mode, dark mode and increased contrast follow each Mac’s settings. Restoring clipboard history leaves your theme alone. Restore a settings backup to recover a saved theme.
+
+Drag the top edge or use the height slider in General settings. Height is 25–50%
+of the screen; card width stays fixed. New installs start near square cards;
+resizing changes their height. **Default size** resets the shelf height.
+The button next to Lenta collapses/restores the sidebar.
+
+Drag the sidebar's right edge to
+change its width. Collapsing keeps a 56-point icon rail with clickable History,
+Favorites, device and collection destinations, plus Settings pinned at the bottom.
+Hover to see a destination name; the current section is highlighted. History,
+Favorites, devices and collections share one scrollable list in both sidebar modes.
+Settings and status stay below a divider at the bottom. Expand restores the chosen
+full width. The shelf, sidebar and settings use native macOS overlay scrollbars
+without an opaque gutter. The horizontal indicator has its own lane below the cards.
+A regular mouse wheel over the card viewport scrolls it horizontally; over the
+sidebar it scrolls the whole destination list vertically. Trackpad axes remain native.
+The optional mouse module’s own smoothed wheel frames also follow this routing.
+
+Hover over **?** next to a settings group for a short tip. Click **?** for the full explanation. Press Esc or click outside to close it.
+
+## 4. Preview and compound content
+
+Press Space, click the magnifier, use the card menu, or hold the left mouse button
+on a card for about half a second. Starting a drag cancels the hold. The preview
+opens in a resizable window. Use **Copy**, **Full screen** or **Close**.
+Space or Escape closes the preview and returns to the shelf. Photos fit inside the window without cropping.
+
+A compound card shows its text and supplied pictures together. If HTML supplied
+only remote image URLs, Lenta explains the missing pictures rather than fetching
+them automatically. Plain-text paste uses the text part only.
+
+In an ordinary image preview, the text-selection button starts system Live Text
+on supported Macs. Recognition runs on demand. Background searchable OCR is a
+separate option described below.
+
+Live Text in the image preview stops when you turn it off or close the window. After an error, turn it off and on to retry.
+
+## 5. Favorites, collections and ordering
+
+Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** keeps a card at the start of History across connected Macs. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
+
+Until all Macs run 0.5.26 or later, mark important cards as favorites. Earlier versions ignore pins during cleanup and do not maintain the local Trash.
+
+### Smart collections
+
+![Search for Berlin within the Tickets collection](media/en/smart-search.png)
+
+1. Choose links, the past week and all apps to see links copied in any browser. To limit the collection to one browser, select it as the source.
+2. Choose **Save as smart collection…** in Filters and name it. You can also use **+ → Smart collection…** in the sidebar.
+3. Check the match count at the bottom of the editor. It includes all loaded histories across devices, even if you opened the editor from Favorites.
+4. Open the collection and enter a narrower search, such as “Berlin” inside “Tickets”. The search field and temporary filters refine the results while keeping the saved rule intact. Clear the field or press Esc. If multiple cards are selected, the first Esc clears the selection.
+5. To change the rule, use the edit button near the result count or right-click the collection. Relative dates roll forward automatically.
+
+Deleting the rule keeps the cards. Matching a smart collection does not prevent automatic cleanup. Pin, favorite or move a card into a regular collection to keep it. Rules, including their search text, sync with collections even on a Mac with independent settings.
+
+When you enter a collection name, Lenta trims spaces and line breaks at both ends.
+Spaces within the name stay as entered.
+
+Click a star or drop a card on **Favorites**. Create a collection with the plus
+beside **COLLECTIONS**. Its context menu can rename, clear or delete it. Renaming
+preserves membership, color and ordering. Deleting a collection keeps its cards.
+
+Reorder cards in this Mac's history, favorites or a collection. The line/gap
+indicates before/after insertion, not nesting. Manual card order is local to each
+Mac. **Newest first** switches to newest-first without forgetting manual order;
+**Restore my ordering** restores it. Collection catalog/order is synchronized.
+New cards not yet in a manual order appear first.
+
+Clearing favorites removes stars. Clearing a collection removes membership.
+Clearing history protects favorites and cards in collections. These differ from
+explicitly deleting a card; read the confirmation for the chosen action.
+
+## 6. Search and filters
+
+**⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings.
+
+Search spans all loaded histories, favorites and collections. Each card appears once.
+Select a section to clear the query or use the arrow in the search field to restore it.
+Long text searches run in the background even in small libraries.
+
+The filter menu restricts type, source app and copy period (all/day/week/month).
+Active filters remain effective until reset. With no query, they narrow the
+selected section; with a query, they narrow global results. OCR matches are
+included only if the local OCR index is enabled and the card has been indexed.
+
+If an image within the search filters still needs OCR, Lenta shows
+**Image search results are still incomplete**. Existing matches stay visible,
+and matching images appear as their text becomes available.
+
+Large histories are searched in the background. Wait for the results before using a slot or paste shortcut. A new search cannot paste an item from the previous results.
+
+## 7. Multiple selection and sequential paste
+
+Right-click a text card and open **Text**. **Edit a copy…** creates a new text card and preserves the original. **Transform and paste** changes case, trims whitespace, sorts lines or joins them.
+
+Use `{{date}}`, `{{time}}` or `{{clipboard}}` in a card and choose **Paste as template…**. Substituting clipboard text requires confirmation and replaces the clipboard with the result. Regular paste keeps the variables literal.
+
+Select multiple cards and choose Actions → Paste text with separator. Choose a new line, comma and space, tab, space, semicolon or custom separator. An empty separator joins the fragments directly. Cards follow the displayed order and keep internal line breaks. Escape clears a group selection first.
+
+Changing the query or filter clears the previous multi-selection. When navigating cards, an arrow selects a single card for paste. Batch deletion uses the selection captured when its confirmation opened.
+
+Command-click adds/removes a card; Shift-click selects a range. With card focus,
+⌘A selects all shown cards. **⌘V pastes selected cards together** into the previously
+active application; Return/the configured paste shortcut also uses the selection.
+Or press ⌘C, focus a destination, and use ordinary ⌘V there. While editing the search
+field or a collection name, standard text editing keeps its normal behavior.
+
+Selected cards use display order. Text cards become one joined fragment, separated
+by a blank line; available RTF formatting is retained. Image/PDF-only selections
+provide separate items/file URLs. Mixed text and attachments provide one rich
+RTFD document with a plain-text fallback. The receiver chooses supported formats;
+a plain-text field cannot receive an image attachment.
+
+Drag the body of any selected card to move the selection together. The drag badge
+shows the number of cards. Text is a joined fragment; image/file groups carry
+multiple native drag items. Internal drops retain all selected card identities.
+The selection toolbar still supports favorites, collections and explicit deletion.
+Bulk deletion includes selected favorites, asks for confirmation and synchronizes.
+
+**Sequential paste is a separate global shortcut: ⌃⌘B by default**, customizable in
+Shortcuts settings. Copy normally; no collection mode needs enabling. Copy A, B, C,
+then focus a destination: repeated ⌃⌘B sends C, B, A. The first command freezes the
+current local history order; touches caused by pasting cannot reorder it. A new
+observed external copy restarts the sequence. Lenta's own clipboard writes do not.
+
+The small history control shows the remaining count and next card. Its menu can
+restart from the newest item. An exhausted sequence does not silently cycle.
+Failed/cancelled event delivery does not consume a card, and late callbacks from
+an older sequence cannot consume a new occurrence. A sent event is not proof that
+the receiving app accepted the content. Clipboard changes before event delivery
+cancel that paste instead of sending unexpected content.
+
+The sequence is transient, local and limited to 1,000 entries. Repeated copies
+observed during the current process stay separate even when history deduplicates
+them; after restart, the existing saved history supplies the fallback order.
+Normal recording, exclusions and concealed clipboard rules still apply. The
+clipboard monitor currently samples about every 450 ms: intermediate copies
+overwritten between samples cannot be recovered.
+
+## 8. Drag into another application
+
+Drag a card to an app that accepts its formats. A receiver may choose
+text, the image/file URL or compound RTFD. A text-only field will not accept an
+image attachment. The source card remains in Lenta.
+
+An explicit file/image drag may create a plaintext file on receiver demand in a
+private temporary directory; cleanup is scheduled after about 10 minutes. The
+receiver can keep its own copy. Ordinary previews do not export image/PDF files
+this way.
+
+Hold Control while dragging a card or selected group
+up beyond the shelf. The shelf hides to uncover a lower destination field.
+Cancel with Escape to restore the shelf.
+
+## 9. Pause, exclusions and retention
+
+Right-click Pause on the shelf or use the menu bar to pause until local midnight or until manually resumed. A pause symbol appears in the menu bar while recording is off.
+
+The pause menu offers 5/15/60 minutes and automatic resume; the timer survives sleep
+and restart. Copies made while paused are not imported afterwards.
+
+Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. Only future copies are affected. Shared settings apply the rule to other participating devices after sync.
+
+No apps are excluded by default. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
+The shelf and Privacy show when recording resumes. Shortening retention previews
+the affected local records. When connected, Lenta waits for remote favorites
+and collection changes before cleanup.
+
+In **Data and backups**, choose a retention period or unlimited retention. Expiry is
+based on last use and applies to this Mac's ordinary history. Favorites, pinned cards and cards in regular collections are protected from automatic expiry.
+
+Cleanup removes payloads and retains small deletion markers to prevent old peers
+from restoring them. An offline Mac receives deletion on its next successful
+sync. This does not erase prior backups, SSD snapshots or other applications'
+copies.
+
+### Disk space and Trash
+
+Open **Settings → Data and backups → Disk space and Trash…**. The largest items appear first. Click a row to preview. The content sizes exclude overhead and are estimates of space you might reclaim.
+
+The optional 5, 10 or 20 GB limit removes least recently used regular cards on this Mac first. Favorites, pinned cards and cards in regular collections are protected. The default is unlimited.
+
+Manual deletion from the shelf keeps an encrypted copy on this Mac for seven days. Right-click **History → Trash**. Restoring a card creates a new entry. Temporary history, automatic cleanup and **Delete permanently** bypass Trash. Deletions sync, but other Macs receive no Trash copy. Old backups remain unchanged.
+
+## 10. Connect Google Drive and another Mac
+
+Sync requires your own Google OAuth configuration. Lenta ships without one.
+
+1. Create a project in [Google Cloud](https://console.cloud.google.com/auth/clients) and enable the Google Drive API.
+2. Set up the consent screen in Google Auth Platform. In testing mode, add your account under **Test users**.
+3. Create a **Desktop app** OAuth client and download the JSON file. Keep this file private.
+4. In **Settings → Sync**, choose **Import JSON…**, select the file and choose **Connect Google Drive…**. Use the same project and account on each Mac.
+
+Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Clearing the inbox keeps the original cards. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
+
+Local features work without Google. To sync, name the Mac and connect the same
+Google account on each device. On first enrollment, keep the new Mac and at least
+one already connected Mac online together for automatic key exchange.
+**History** is this Mac's history; favorites are shared; other Macs appear as
+separate histories.
+
+### Shared settings across all Macs
+
+This switch under **Settings → Sync** is on by default. Connect the Mac with your preferred settings first and let it sync. When you sign in on another Mac, Lenta applies the shared profile after the Macs exchange keys. The first Mac creates the profile if none exists. Older settings backups remain available for manual restore.
+
+Turn the switch off on any Mac to keep its current settings and customize it independently. History and collections continue to sync. You can also switch sharing off before signing in. Turning it back on loads the Drive profile first.
+
+- Shared preferences include the theme, language, shelf and sidebar dimensions, hot corner, shortcuts, collection sorting, wheel tuning and app exclusions. Language changes take effect after restart.
+- Joining combines the clipboard exclusion lists to preserve existing protections. Newly excluded apps are excluded on the other Macs after sync.
+- Each Mac keeps its own name, login item, recording and pause state, system permissions, wheel and text recognition activation, retention period, manual card order and backup schedules.
+
+### Sync status and folder
+
+In the sidebar, a clock means waiting, circular arrows mean syncing and a triangle means an error. A checkmark and time show the last successful sync. If Lenta reports incomplete sign-out, check the connection after restarting. Your local history and favorites stay on the Mac.
+
+The default is hidden **appDataFolder**, outside My Drive. Choose **Connect and choose a folder…** at first connection or **Sync a specific folder…**
+later to select a normal folder. Google grants separate limited folder access;
+Lenta checks that it belongs to the same account. Full-Drive access is not requested.
+
+Before moving storage, quit Lenta on the other Macs. Lenta copies and verifies its
+files before changing location, preserving originals and refusing conflicting
+content. Cancelling can leave copied files in the target. Other Macs need 0.3.0+
+and access to the same chosen folder; use the offered join-folder button.
+
+The archive is bound to its Google account. Switching to another
+account is blocked; isolated work/personal profiles are not implemented.
+Automatic enrollment trusts the account roster. See the [security model](../SECURITY.md).
+
+If authorization expires, Lenta tries refreshing access automatically. When sign-in
+is required, use the recovery button in Settings or open Google Drive settings from
+the Lenta menu. Select the same account and, when requested, the same folder.
+Local history remains available and synchronization resumes after recovery.
+
+Payload volume is not exact
+disk usage; last-seen is not an online-status guarantee. Hiding a Mac does **not**
+revoke its keys or erase its data.
+
+Confirm that you trust a shared folder before pairing. Devices with access
+to its exchange files can receive history keys. Lenta reports new devices.
+The polling interval grows from 20 seconds to five minutes while idle.
+Waking the Mac or requesting sync triggers an immediate check.
+
+If migration stops because another Mac changed the Drive folder, finish syncing on the other Mac and retry. Lenta keeps the previous storage active until verification succeeds.
+
+## 11. Settings backup versus full archive
+
+| | Settings backup | Full archive |
+|---|---|---|
+| Contents | Preferences, shortcuts, exclusions and manual order | Clipboard journal/payloads, favorites, collections, settings snapshot and device metadata |
+| Clipboard images/text | Not included | Included |
+| Credentials/private keys | Not included | Not included |
+| Protection | Plain local JSON, encrypted new Drive copies | Separate recovery password; not the local device key |
+| Drive retention | Last 7 per Mac | Last 3 complete copies per Mac |
+| Restore behavior | Apply settings after confirmation | Merge history/collections; keep current settings and Google connection |
+
+Each Mac manages its own full archives on Drive. After verifying a new backup,
+Lenta keeps it and the two most recent previous backups from that Mac.
+If a backup’s file list is unreadable, cleanup pauses for that Mac only.
+The restore list still shows readable archives from all your Macs.
+
+Use **Data and backups** to export local JSON, save settings to Drive or restore a copy.
+Daily settings backups require opt-in. Previously saved choices are preserved.
+Older Drive JSON copies are unencrypted. Only restore trusted files.
+After import, enable mouse controls separately. Retention changes apply after restart.
+
+For a new full archive, enter and confirm a separate password of at least
+12 characters and at most 1024 UTF-8 bytes. Keep it safe. To restore, choose
+a local or Drive backup, enter the password once and confirm the merge.
+This Mac keeps its settings. New archives retain deletion markers without deleted payloads.
+
+If history changes during preparation, restore stops and asks you to pause
+recording and retry. A pending recovery error may require restarting Lenta;
+preserve the data directories. Do not replace them manually while a restore is
+pending. Automatic full Drive copies are off until configured. Forgetting the
+saved backup password disables automatic copies without deleting history or
+existing archives.
+
+## 12. Optional searchable OCR and mouse controls
+
+Enable **Find text inside images** in Privacy. Deleted cards leave the index even while recognition is disabled. Recognition is local, one worker at a time;
+low-power mode pauses it. The derived index is encrypted locally and not synced.
+Disabling stops new recognition; the separate delete-index action clears saved
+recognized text without deleting the original cards. A large index has limits;
+check the displayed status rather than expecting every image immediately.
+
+If the encrypted journal cannot open, the temporary session keeps newly recognized text in memory. The saved search index stays on disk until the journal opens again.
+
+Mouse settings separately enable reverse/smooth wheel handling and app exclusions.
+**Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
+values are preserved. Smoothness is now shown as a tuning value instead of
+milliseconds. Wheel frames now run independently of Lenta's interface thread, and
+movement starts without an extra zero frame. Small pointer movements within the
+same receiving window no longer interrupt the wheel tail.
+The newer response/speed/minimum-step controls require acceptance on a physical
+mouse. Trackpad gestures, continuous events and Ctrl/Command-wheel pass through;
+some mouse drivers also emit continuous events and will be skipped. Avoid running
+several wheel-modifying utilities together. Reset defaults or disable the feature
+if scrolling is wrong; ordinary clipboard history is independent of it.
+
+## 13. Permissions and updates
+
+General settings show Accessibility status and a diagnostic check. If macOS only
+recognizes permission in a new process, use the offered restart. Permission reset
+is an additional recovery action, not a requirement after every update.
+Lenta cannot grant itself system permission.
+
+**Settings → Updates** shows the installed version. Choose **Check for updates** here or **Check** in the sidebar. Public GitHub Releases checks require no account or token. If there is a new version, review the notes and choose **Update**. Sparkle verifies the downloaded archive signature before installation. Lenta then restarts.
+
+Checks run at launch and every six hours by default. Opening Updates can trigger a check if at least five minutes have passed since the last attempt. Turn off **Check automatically** to check only on request.
+
+The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc signature and the same update channel. Installing an update replaces your app with the published build. To preserve your changes, rebuild from your source. Keep macOS protections enabled and stop if signature verification fails. See [Security](../SECURITY.md).
+
+![Checking for updates](media/en/updates.png)
+
+## 14. When something goes wrong
+
+| Symptom | What to do |
+|---|---|
+| Card copies but does not paste | Check Accessibility, focus the target app, release shortcut keys; try manual ⌘V |
+| A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
+| Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |
+| Google 403 | Status alone does not reveal the reason. Record app version and the visible message; do not assume reconnecting solves it |
+| permission/scope denial | Recheck folder access; reselect the same folder or renew the requested consent as directed |
+| rate/storage/API/Workspace restriction | Follow the specific remedy; a rate limit needs time, storage needs available capacity, disabled API needs project configuration, Workspace policy needs its administrator |
+| Restore says the history changed | Pause recording and retry after sync finishes |
+| No picture from an HTML copy | The source may have supplied URLs without image bytes; Lenta does not fetch them automatically |
+
+Never include real clipboard archives, recovery passwords, OAuth configuration or
+tokens in a bug report. Provide a synthetic example and the app/macOS versions.
+
+## 15. Interface language
+
+Open Settings → General → Interface language. Choose System default or one of
+the 22 supported locale options, then restart Lenta with the offered button.
+The application and Edit menus follow the selected language. See [the full language list](LOCALIZATION.md).
+
+Language follows shared settings when enabled. Clipboard content, device/collection names,
+manual ordering and sync identities do not change. Dates and wheel-tuning values
+use the selected locale. Unsupported system languages fall back to English.
+Native system dialogs may follow macOS's own language.

@@ -1,0 +1,49 @@
+# Security
+
+## Report a vulnerability
+
+Report vulnerabilities privately to the maintainer. Use GitHub's private
+vulnerability reporting option if available, or an established private contact.
+Use synthetic examples. Keep clipboard contents, archives, OAuth configuration,
+tokens and signing keys out of public reports.
+
+## Installation and updates
+
+Use the [project releases](https://github.com/tsenilov/lenta-macos/releases) or
+[build from reviewed source](CONTRIBUTING.md#build-and-test).
+For a manual download, check the ZIP against `SHA256SUMS` from the same
+release. This detects a damaged or mismatched download. Both files come
+from the same source, so the checksum alone cannot authenticate the publisher.
+
+By default, the app checks public GitHub Releases without a token.
+When you choose **Update**, Sparkle verifies the downloaded archive against
+the [Ed25519 public key](Config/update-public-key.txt) included in Lenta.
+This verification applies to in-app updates. It provides no assurance of
+an Apple Developer ID signature or Apple notarization. Local builds use an
+ad hoc code signature by default. Keep macOS protections enabled. Stop if
+signature verification fails.
+
+The app ships without Google OAuth credentials. Review the
+[privacy guide](PRIVACY.md) for network requests, local storage and Drive sync.
+
+## Trust boundaries
+
+- The local journal uses AES-256-GCM. The key is stored in the same user's private
+  directory; this does not defend against malware running with that user's rights
+  or a compromised operating system.
+- Google Drive receives encrypted clipboard payloads. Automatic device enrollment
+  trusts the account's device roster; an actively malicious roster service can
+  undermine that enrollment. Only pair with trusted devices and folders.
+- Hiding a Mac in the sidebar does not revoke the keys or data it already has.
+  Cryptographic revocation needs key rotation and support from every participant.
+- Separate Google-account profiles are not implemented. A different account is
+  blocked before the bound clipboard archive can be sent to it.
+- Deletion does not erase copies in other apps, old backups, SSD snapshots or
+  devices that have not synchronized. New archives retain deletion markers
+  and omit deleted payloads. Version 2 settings backups require authenticated
+  encryption bound to the file name. Import old JSON only from trusted sources.
+- Explicit image/file drags can materialize plaintext in a private temporary
+  directory for about ten minutes. The receiving app may retain its own copy.
+
+Do not disable Gatekeeper, SIP or other macOS security protections to run tests.
+Use an isolated temporary data directory and synthetic clipboard content.

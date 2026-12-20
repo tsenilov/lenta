@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Exercise real Sparkle replacement with a disposable bundle and no account."""
+import argparse
+import base64
+from contextlib import contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from xml.etree import ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = json.loads((ROOT / "Config/Version.json").read_bytes())
+NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+SIGNER = """
+import Foundation
+import CryptoKit
+let key = Curve25519.Signing.PrivateKey()
+print(key.publicKey.rawRepresentation.base64EncodedString())
+fflush(stdout)
+guard let path = readLine() else { exit(2) }
+let data = try Data(contentsOf: URL(fileURLWithPath: path))
+print(try key.signature(for: data).base64EncodedString())
+"""
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def run(*cmd):
+    subprocess.run(cmd, check=True, timeout=120)
+
+
+def compile_probe(products, work, source_root=ROOT):
+    sources = ["AppUpdateService", "InlineUpdateDriver", "UpdateExercise", "ExerciseArchive",
+               "LocalSecretStore", "UpdateFeedServer", "Vault"]
+    binary = work / "Probe"
+    objects = [products / "LentaCore.o"] if (products / "LentaCore.o").is_file() else sorted(
+        (products / "LentaCore.build").glob("*.swift.o"))
+    require(objects, "missing compiled LentaCore")
+    run("xcrun", "swiftc", "-target", "arm64-apple-macosx14.0", "-parse-as-library",
+        "-I", products, "-I", products / "Modules", "-F", products, *objects, "-framework", "Sparkle",
+        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        *(source_root / "Sources/Lenta" / (name + ".swift") for name in sources),
+        ROOT / "scripts/SparkleFixture.swift", "-o", binary)
+    return binary
+
+
+def bundle(path, products, binary, identifier, pubkey, version, build, *, separate_host=False,
+           app_root=None, launcher=None, native_entry=False):
+    contents = path / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    name = "Lenta" if app_root else "Probe"
+    run("ditto", binary, contents / "MacOS" / name)
+    run("ditto", products / "Sparkle.framework", contents / "Frameworks/Sparkle.framework")
+    run("ditto", (app_root or ROOT) / "Sources/LentaCore/Resources/LentaLocalizations.json",
+        contents / "Resources/LentaLocalizations.json")
+    info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundleIdentifier=identifier,
+                CFBundlePackageType="APPL", CFBundleShortVersionString=version, CFBundleVersion=str(build),
+                LSMinimumSystemVersion="14.0", LSUIElement=True, SUPublicEDKey=pubkey,
+                SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False, SUSendProfileInfo=False,
+                SUEnableInstallerLauncherService=False, NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),
+                FixtureVersion=CONFIG["version"])
+    if separate_host:
+        info["FixtureSeparateHost"] = True
+        info["FixtureNativeEntry"] = native_entry
+    if app_root:
+        info["SURelaunchHostBundle"] = not native_entry
+        if not native_entry:
+            info["CFBundleExecutable"] = "SmokeLauncher"
+            run("ditto", launcher, contents / "MacOS/SmokeLauncher")
+        run("ditto", app_root / "Sources/Lenta/Resources/LentaRibbon.png", contents / "Resources/LentaRibbon.png")
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    run("codesign", "--force", "--deep", "--sign", "-", path)
+    run("codesign", "--verify", "--deep", "--strict", path)
+
+
+@contextmanager
+def serve(archive):
+    route = "/" + uuid.uuid4().hex + "/Probe.zip"
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != route or self.headers.get("Authorization"):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(archive)))
+            self.end_headers()
+            self.wfile.write(archive)
+            hits.append(len(archive))
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.timeout = 5
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}{route}", hits
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def receipt(file):
+    return json.loads(file.read_bytes()) if file.exists() else {}
+
+
+def host_config(checkout):
+    source = (checkout / "Sources/Lenta/LentaApp.swift").read_text()
+    require(all(flag in source for flag in ("--smoke-test-output", "--verify-preserved-clip", "smoke-storage",
+                                           "LENTA_UPDATE_HISTORY_PRESERVED")), "missing smoke profile support")
+    return json.loads((checkout / "Config/Version.json").read_bytes())
+
+
+def build_hosts(hosts):
+    """Build from the two reviewed sources, never an installed app or a release ZIP."""
+    versions = [host_config(root) for root in hosts]
+    require(versions[1] == CONFIG and versions[0]["build"] < versions[1]["build"], "wrong source versions")
+    for root, version in zip(hosts, versions):
+        run("git", "-C", root, "diff", "--exit-code", "--quiet", "HEAD", "--",
+            "Sources", "Tests", "Config", "Package.swift")
+        revision = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(["xcrun", "swift", "build", "--build-system", "native", "-c", "release",
+                        "--build-tests", "-Xswiftc", "-enable-testing", "-Xswiftc", "-gnone", "--skip-update",
+                        "--disable-automatic-resolution", "-j", "4"], cwd=root, check=True, timeout=600)
+        digest = hashlib.sha256((root / ".build/release/Lenta").read_bytes()).hexdigest()
+        print("LENTA_HOST_BUILD", json.dumps(dict(revision=revision, binary=digest, **version)), flush=True)
+
+
+def prepare_history(case, checkout):
+    home, temp = case / "home", case / "temp"
+    home.mkdir()
+    temp.mkdir()
+    env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(home), CFFIXED_USER_HOME=str(home),
+               TMPDIR=str(temp) + "/", DEVELOPER_DIR=os.environ.get("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer"))
+    check = """import Foundation
+let env = ProcessInfo.processInfo.environment
+let home = URL(fileURLWithPath: env["HOME"]!).resolvingSymlinksInPath().path
+for location in [FileManager.SearchPathDirectory.applicationSupportDirectory, .cachesDirectory] {
+    let path = FileManager.default.urls(for: location, in: .userDomainMask)[0].resolvingSymlinksInPath().path
+    guard path.hasPrefix(home + "/") else { exit(4) }
+}
+"""
+    subprocess.run(["xcrun", "swift", "-e", check], env=env, check=True, timeout=90)
+    target = case / "lenta-release.fixture"
+    target.mkdir()
+    subprocess.run(["xcrun", "swift", "test", "--build-system", "native", "-c", "release",
+                    "--skip-build", "--disable-automatic-resolution", "--filter",
+                    "PortableBackupTests.testFavoriteFixtureSurvivesRestart"], cwd=checkout, timeout=90,
+                   env=dict(env, RUNNER_TEMP=str(case), LENTA_EXPORT_SYNTHETIC_PROFILE=str(target)), check=True)
+    seed = target / "seed-home"
+    clip = str(uuid.UUID((seed / "fixture-id").read_text()))
+    shutil.copytree(seed / "Library/Application Support/Lenta", case / "smoke-storage")
+    return env, clip
+
+
+def check_history(case, environment, clip, expected):
+    binary = case / "Lenta.app/Contents/MacOS/Lenta"
+    require(hashlib.sha256(binary.read_bytes()).digest() == expected, "wrong executable on disk")
+    for seed, code in ((str(uuid.uuid4()), 1), (clip, 0)):
+        result = subprocess.run([binary, "--smoke-test-output", case / "smoke.json",
+                                 "--verify-preserved-clip", seed, "-recordingEnabled", "NO",
+                                 "-mouse.enabled", "NO", "-updates.automatic", "NO"],
+                                env=environment, capture_output=True, timeout=20)
+        require(result.returncode == code and
+                (b"LENTA_UPDATE_HISTORY_PRESERVED" in result.stdout) == (code == 0),
+                "unexpected favorite verification")
+    print("LENTA_HOST_HISTORY", json.dumps(dict(binary=expected.hex(), favorite=True,
+                                                wrong_uuid_rejected=True)), flush=True)
+    require(not (case / "smoke.json").exists(), "unexpected normal startup")
+
+
+def check_archive_signature(case, archive, key, signature):
+    # A release asset and its checksum alone do not establish provenance.
+    # Exercise the same verifier used by the published-feed check.
+    public = case / "fixture-public.txt"
+    public.write_text(key + "\n")
+    signature_file = case / "fixture-signature.bin"
+    verifier = ROOT / "scripts/verify-update-signature.swift"
+    for damage, expected in ((True, 1), (False, 0)):
+        trial = bytearray(signature)
+        if damage:
+            trial[0] ^= 1
+        signature_file.write_bytes(trial)
+        result = subprocess.run(["xcrun", "swift", verifier, archive, public, signature_file],
+                                capture_output=True, timeout=60)
+        require(result.returncode == expected and
+                (b"Published Ed25519 archive signature verified." in result.stdout) == (expected == 0),
+                "unexpected result from the archive signature verifier")
+    print("LENTA_ARCHIVE_SIGNATURE_OK", hashlib.sha256(archive.read_bytes()).hexdigest(), flush=True)
+
+
+def exercise(products, work, binary, hosts=None, *, native_entry=False):
+    identifier = "org.lenta.qa.sparkle." + uuid.uuid4().hex
+    case = work / identifier
+    old, new = case / "Probe.app", case / "candidate/Probe.app"
+    previous = None
+    archive = case / "Probe.zip"
+    with subprocess.Popen(["xcrun", "swift", "-e", SIGNER], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as signer:
+        try:
+            key = signer.stdout.readline().strip()
+            require(len(base64.b64decode(key, validate=True)) == 32, "missing disposable public key")
+            bundle(old, products, binary, identifier, key, "0.0.0", 1, separate_host=bool(hosts),
+                   native_entry=native_entry)
+            if hosts:
+                launcher = None
+                if not native_entry:
+                    launcher = work / "SmokeLauncher"
+                    run("xcrun", "clang", "-Wall", "-Wextra", "-Werror", "-DCASE=" + json.dumps(str(case.resolve())),
+                        ROOT / "scripts/SparkleSmokeLauncher.c", "-o", launcher)
+                previous = host_config(hosts[0])
+                require(host_config(hosts[1]) == CONFIG and previous["build"] < CONFIG["build"],
+                        "wrong source versions")
+                identifier += ".host"
+                old, new = case / "Lenta.app", case / "candidate/Lenta.app"
+                for target, checkout, version in ((old, hosts[0], previous), (new, hosts[1], CONFIG)):
+                    build = checkout / ".build/release"
+                    bundle(target, build, build / "Lenta", identifier, key, version["version"],
+                           version["build"], app_root=checkout, launcher=launcher, native_entry=native_entry)
+                before, after = [hashlib.sha256((app / "Contents/MacOS/Lenta").read_bytes()).digest()
+                                 for app in (old, new)]
+                require(before != after, "identical fixture binaries")
+                if native_entry:
+                    for app in (old, new):
+                        check_entry(app)
+                    (case / "installed.sha256").write_bytes(after)
+            else:
+                bundle(new, products, binary, identifier, key, CONFIG["version"], CONFIG["build"])
+            run("ditto", "-c", "-k", "--keepParent", new, archive)
+            output, _ = signer.communicate(str(archive) + "\n", timeout=15)
+            signature = bytearray(base64.b64decode(output.strip(), validate=True))
+            require(signer.returncode == 0 and len(signature) == 64, "fixture signing failed")
+        finally:
+            if signer.poll() is None:
+                signer.kill()
+    check_archive_signature(case, archive, key, signature)
+    data = archive.read_bytes()
+    if hosts:
+        env, clip = prepare_history(case, hosts[0])
+        local = case / "smoke-storage/Local"
+        initial = journal_files(local)
+        require(len(initial) == 2, "unexpected seeded journal")
+        check_history(case, env, clip, before)
+    with serve(data) as (endpoint, hits):
+        (case / "endpoint").write_text(endpoint)
+        damaged = bytearray(signature)
+        damaged[0] ^= 1
+        exercise_one(case, identifier, key, endpoint, data, hits, damaged, reject=True, previous=previous,
+                     native_digest=after if native_entry else None)
+        if hosts:
+            check_history(case, env, clip, before)
+            require(journal_files(local) == initial, "rejection changed history")
+        original = journal_files(case)
+        require(len(original) == 2, "expected one insertion and a favorite")
+        with observe_panel(case, old, enabled=bool(hosts)) as observation:
+            exercise_one(case, identifier, key, endpoint, data, hits, signature, reject=False, previous=previous,
+                         native_digest=after if native_entry else None, observation=observation)
+        require(journal_files(case) == original, "replacement changed the encrypted journal")
+        print("LENTA_SPARKLE_JOURNAL_OK", len(original), flush=True)
+        if hosts:
+            check_history(case, env, clip, after)
+            require(journal_files(local) == initial, "installed build changed history")
+            print("LENTA_FULL_HOST_OK", json.dumps(dict(previous=previous, current=CONFIG,
+                  before=before.hex(), after=after.hex(), journal_files=len(initial),
+                  relaunched="Probe then Lenta" if native_entry else "Lenta via SmokeLauncher",
+                  verified_by="Lenta", distribution_signature=False)), flush=True)
+
+
+def journal_files(case):
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (case / "Journal").iterdir() if path.is_file() and not path.name.startswith(".")}
+
+
+def check_reopened(case, resumed, previous_pid):
+    require(resumed.get("result") == "LENTA_NORMAL_LAUNCH_OK" and
+            resumed.get("version") == CONFIG["version"] and
+            resumed["pid"] != previous_pid and type(resumed["pid"]) is int and
+            resumed["pid"] == int((case / "launched.pid").read_text()) > 1 and
+            resumed["settingsCycles"] == 9 and all(resumed[k] is True for k in
+            ("panelVisible", "runLoopResponsive", "menuReady", "settingsWindowReused",
+             "hotKeyRegistered", "editingCommandsVerified")),
+            "installed Lenta did not reopen its UI")
+    for name in ("reopened.png", "settings-lifecycle.png"):
+        image = case / name
+        with image.open("rb") as stream:
+            require(stream.read(8) == b"\x89PNG\r\n\x1a\n" and image.stat().st_size > 2000, "missing rendered window")
+
+
+def check_entry(app):
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    executables = app / "Contents/MacOS"
+    require(info.get("CFBundleExecutable") == "Lenta" and info.get("SURelaunchHostBundle") is False
+            and set(executables.iterdir()) == {executables / "Lenta"}
+            and (executables / "Lenta").is_file() and not (executables / "Lenta").is_symlink(),
+            "expected Lenta as sole host executable")
+
+
+def check_handoff(event, previous_pid, resumed, digest):
+    pids = (previous_pid, event["probe"], event["host"])
+    require(all(type(pid) is int and pid > 1 for pid in pids) and len(set(pids)) == 3
+            and event["previous"] == previous_pid and event["host"] == resumed["pid"]
+            and event["version"] == resumed["version"] == CONFIG["version"]
+            and event["binary"] == base64.b64encode(digest).decode("ascii"),
+            "unexpected Probe to Lenta handoff")
+
+
+@contextmanager
+def observe_panel(case, app, *, enabled):
+    if not enabled:
+        yield None
+        return
+    observer = case / "UpdateRelaunchObserver"
+    source = ROOT / "scripts/UpdateRelaunchObserver.swift"
+    run("xcrun", "swift", "-D", "LENTA_TEST_PANEL", source)
+    run("xcrun", "swiftc", "-D", "LENTA_OBSERVE_ONLY", source, "-o", observer)
+    output = case / "observed-panel.json"
+    require(not output.exists(), "stale panel observation")
+    # Start with the probe PID, before the installer can reopen the application.
+    processes = []
+
+    def start(pid):
+        processes.append(subprocess.Popen([observer, app, CONFIG["version"], str(pid), output]))
+
+    try:
+        yield start
+        require(len(processes) == 1 and processes[0].wait(timeout=3) == 0, "panel not observed")
+        observed = receipt(output)
+        check_observation(observed, receipt(case / "reopened.json"), receipt(case / "receipt.json"))
+        print("LENTA_PANEL_OBSERVED", json.dumps(observed), flush=True)
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+
+
+def check_observation(observed, reopened, initial):
+    require(observed.get("result") == "LENTA_UPDATE_INSTALL_RELAUNCH_OK"
+            and observed.get("version") == reopened["version"] == CONFIG["version"]
+            and observed.get("oldPID") == initial["pid"] != reopened["pid"] == observed.get("newPID")
+            and observed.get("panelMatched") is True and observed.get("windowVisible") is True
+            and all(type(observed.get(k)) in (int, float) and observed[k] > 0 for k in ("width", "height")),
+            "panel observation does not match the relaunched process")
+
+
+def exercise_one(case, identifier, key, endpoint, data, hits, signature, reject, *, previous=None,
+                 native_digest=None, observation=None):
+    launcher = case / "Probe.app"
+    old = case / "Lenta.app" if previous else launcher
+    initial = previous or {"version":"0.0.0", "build":1}
+    hits.clear()
+    rss = ET.Element("rss", version="2.0")
+    item = ET.SubElement(ET.SubElement(rss, "channel"), "item")
+    ET.SubElement(item, "title").text = "Disposable test"
+    ET.SubElement(item, f"{{{NS}}}version").text = str(CONFIG["build"])
+    ET.SubElement(item, f"{{{NS}}}shortVersionString").text = CONFIG["version"]
+    ET.SubElement(item, "enclosure", {"url": endpoint, "length": str(len(data)),
+                  "type": "application/octet-stream",
+                  f"{{{NS}}}edSignature": base64.b64encode(signature).decode()})
+    ET.register_namespace("sparkle", NS)
+    ET.ElementTree(rss).write(case / "appcast.xml", encoding="utf-8", xml_declaration=True)
+    for artifact in ("reopened.json", "launched.pid", "reopened.png", "settings-lifecycle.png", "handoff.json"):
+        require(not (case / artifact).exists(), "unexpected prior relaunch")
+    with subprocess.Popen([launcher / "Contents/MacOS/Probe"]) as process:
+        try:
+            if observation:
+                observation(process.pid)
+            code = process.wait(timeout=110)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+    result = receipt(case / "receipt.json")
+    print(json.dumps(result), flush=True)
+    require(result.get("pid") == process.pid and result["version"] == initial["version"], "wrong starting app")
+    require(hits == [len(data)] and result["bytes"] == len(data), "expected exactly one fixture download")
+    relaunch = case / "reopened.json"
+    if reject:
+        # Sparkle's out-of-process installer nests SUValidationError in
+        # SUInstallationError. A download or unrelated install error fails.
+        require(code != 0 and result["state"] == "aborted" and "ready" not in result["stages"]
+                and {"SUSparkleErrorDomain:3001", "SUSparkleErrorDomain:3002"}.intersection(result["detail"].split()),
+                "incorrect signature did not cause a Sparkle signature error")
+        require(not relaunch.exists() and not (case / "launched.pid").exists()
+                and not (case / "handoff.json").exists(), "invalid archive caused relaunch")
+    else:
+        require(code == 0 and result["state"] == "installing" and "ready" in result["stages"],
+                "installer not ready")
+        end = time.monotonic() + 45
+        completion = case / "handoff.json" if native_digest else relaunch
+        while not completion.exists() and time.monotonic() < end:
+            time.sleep(0.1)
+        resumed = receipt(relaunch)
+        if previous:
+            print("LENTA_REOPEN_UI", json.dumps(resumed), flush=True)
+            check_reopened(case, resumed, process.pid)
+            if native_digest:
+                check_entry(old)
+                event = receipt(completion)
+                check_handoff(event, process.pid, resumed, native_digest)
+                print("LENTA_NATIVE_HANDOFF", json.dumps(event), flush=True)
+            for _ in range(100):
+                try:
+                    os.kill(resumed["pid"], 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("reopened Lenta did not exit")
+        else:
+            require(resumed.get("state") == "reopened" and resumed["pid"] != process.pid
+                    and resumed["version"] == CONFIG["version"], "new process did not reopen history")
+    run("codesign", "--verify", "--deep", "--strict", old)
+    info = plistlib.loads((old / "Contents/Info.plist").read_bytes())
+    require(info["CFBundleIdentifier"] == identifier and info["SUPublicEDKey"] == key
+            and info["CFBundleShortVersionString"] == (initial["version"] if reject else CONFIG["version"])
+            and int(info["CFBundleVersion"]) == (initial["build"] if reject else CONFIG["build"]), "unexpected installation")
+    summary = {"result": "signature-rejected" if reject else "replaced-and-reopened",
+               "archive_sha256": hashlib.sha256(data).hexdigest(), "stages": result["stages"],
+               "bytes": len(data), "version": info["CFBundleShortVersionString"]}
+    if not reject:
+        summary["new_pid"] = resumed["pid"]
+    print("LENTA_SPARKLE_FIXTURE", json.dumps(summary), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("products", type=Path, help="arm64 release build containing LentaCore.o and Sparkle.framework")
+    parser.add_argument("--host-checkouts", nargs=2, type=Path, metavar=("PREVIOUS", "CANDIDATE"),
+                        help="also install and run full, locally built Lenta executables in separate test bundles")
+    parser.add_argument("--native-entry", action="store_true",
+                        help="restart Probe via Sparkle and run installed Lenta directly with a private profile")
+    args = parser.parse_args()
+    if args.native_entry and not args.host_checkouts:
+        parser.error("--native-entry requires --host-checkouts")
+    os.umask(0o077)
+    # A disposable updater should never request access to the user's Documents.
+    with tempfile.TemporaryDirectory(prefix="sparkle-probe-") as directory:
+        work = Path(directory)
+        hosts = [p.resolve(strict=True) for p in args.host_checkouts] if args.host_checkouts else None
+        if hosts:
+            require(args.products.resolve() == (hosts[1] / ".build/release").resolve(), "wrong candidate products")
+            build_hosts(hosts)
+        products = args.products.resolve(strict=True)
+        binary = compile_probe(products, work, hosts[1] if hosts else ROOT)
+        exercise(products, work, binary, hosts, native_entry=args.native_entry)
+
+
+if __name__ == "__main__":
+    main()

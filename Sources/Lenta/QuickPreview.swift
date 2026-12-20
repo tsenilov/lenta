@@ -1,0 +1,186 @@
+import AppKit
+import SwiftUI
+import PDFKit
+import VisionKit
+import LentaCore
+
+@MainActor final class QuickPreviewController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private var onClose: (() -> Void)?
+    func registerCloseHandler(_ handler: @escaping () -> Void) { onClose = handler }
+    func show(_ clip: Clip, model: AppModel, copy: @escaping () -> Void, onClose: @escaping () -> Void = {}) {
+        guard let content = clip.content?.value else { return }
+        registerCloseHandler(onClose)
+        if window == nil {
+            let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1000, height: 800)
+            let size = NSSize(width: min(1000, area.width * 0.82), height: min(760, area.height * 0.82))
+            let next = QuickPreviewWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            next.minSize = NSSize(width: 420, height: 300); next.isReleasedWhenClosed = false; next.collectionBehavior = [.fullScreenPrimary]
+            next.delegate = self; next.center(); window = next
+        }
+        window?.title = clip.title?.value ?? (content.supportsPlainText ? L10n.tr("Быстрый просмотр") : content.text)
+        window?.contentView = NSHostingView(rootView: ThemedPreview(model: model) { [weak self] theme in
+            ClipPreviewView(theme: theme, content: content, copy: copy,
+                            close: { [weak self] in self?.window?.close() },
+                            fullscreen: { [weak self] in self?.window?.toggleFullScreen(nil) })
+        })
+        NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ notification: Notification) {
+        window?.contentView = nil
+        let callback = onClose
+        onClose = nil
+        callback?()
+    }
+}
+
+private struct ThemedPreview: View {
+    @ObservedObject var model: AppModel
+    let preview: (LentaTheme) -> ClipPreviewView
+
+    var body: some View { preview(model.theme) }
+}
+
+struct ClipPreviewView: View {
+    var theme: LentaTheme = .system
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var style: ThemeAppearance { ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast) }
+    let content: ClipContent
+    var copy: () -> Void
+    var close: () -> Void
+    var fullscreen: () -> Void
+    @State private var liveText = false
+    @State private var analysisStatus = ""
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                SourceAppIcon(content: content, fallback: "doc", tint: .secondary)
+                Text(content.source).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                if content.kind == .image, !content.isComposite, ImageAnalyzer.isSupported {
+                    Button { liveText.toggle(); analysisStatus = "" } label: { Image(systemName: "text.viewfinder").foregroundStyle(liveText ? style.accent : Color.primary) }
+                        .accessibilityLabel(L10n.tr("Выделить текст на изображении"))
+                        .accessibilityAddTraits(liveText ? .isSelected : [])
+                        .help(L10n.tr("Выделить текст на изображении"))
+                }
+                Button(L10n.tr("Скопировать"), action: copy)
+                Button { fullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.accessibilityLabel(L10n.tr("На весь экран")).help(L10n.tr("На весь экран"))
+                Button(L10n.tr("Закрыть"), action: close).keyboardShortcut(.cancelAction)
+            }.padding(12)
+                .background(theme == .system ? Color.clear : style.surface)
+            Divider()
+            if (content.unresolvedImages ?? 0) > 0 {
+                Text(L10n.tr("Источник передал ссылки на {0} изображений без самих файлов. Они не загружаются из сети автоматически.", arguments: [String(describing: content.unresolvedImages ?? 0)]))
+                    .font(.caption).foregroundStyle(.orange).padding(10)
+            }
+            if content.isComposite {
+                RichPreview(content: content).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let pdf = content.representations["com.adobe.pdf"] {
+                PreviewPDF(data: pdf)
+            } else if content.kind == .image, let bytes = RichClipboard.imageBytes(content).first, let image = NSImage(data: bytes) {
+                LiveTextPreviewImage(image: image, identity: content.fingerprint, enabled: liveText, status: $analysisStatus).frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
+                    .background(Color(nsColor: .underPageBackgroundColor))
+            } else {
+                ScrollView(content.kind == .code ? [.horizontal, .vertical] : [.vertical]) {
+                    Text(content.text).font(content.kind == .code ? .system(size: 14, design: .monospaced) : theme.typeface(16))
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .topLeading).padding(24)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if !analysisStatus.isEmpty { Text(analysisStatus).font(.caption).foregroundStyle(.secondary).padding(8) }
+        }.frame(minWidth: 400, minHeight: 260).background(style.canvas)
+            .tint(theme == .system ? nil : style.accent)
+            .environment(\.locale, L10n.locale)
+            .onExitCommand(perform: close).onKeyPress(.space) { close(); return .handled }
+    }
+}
+private struct PreviewPDF: NSViewRepresentable {
+    let data: Data
+    func makeNSView(context: Context) -> PDFView { let v = PDFView(); v.autoScales = true; v.displayMode = .singlePageContinuous; v.document = PDFDocument(data: data); return v }
+    func updateNSView(_ view: PDFView, context: Context) {}
+}
+
+struct LiveTextPreviewImage: NSViewRepresentable {
+    let image: NSImage
+    let identity: String
+    let enabled: Bool
+    @Binding var status: String
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> FittedPreviewImageView {
+        let view = FittedPreviewImageView()
+        let overlay = context.coordinator.overlay
+        overlay.frame = view.imageView.bounds; overlay.autoresizingMask = [.width, .height]; overlay.trackingImageView = view.imageView
+        overlay.preferredInteractionTypes = .textSelection; view.imageView.addSubview(overlay)
+        return view
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FittedPreviewImageView, context: Context) -> CGSize? {
+        CGSize(width: max(1, proposal.width ?? 400), height: max(1, proposal.height ?? 260))
+    }
+    func updateNSView(_ view: FittedPreviewImageView, context: Context) {
+        let c = context.coordinator
+        if c.identity != identity {
+            c.reset()
+            view.imageView.image = image
+            c.identity = identity
+        }
+        c.overlay.isHidden = !enabled
+        if !enabled { c.reset(); return }
+        guard ImageAnalyzer.isSupported, !c.started else { return }
+        c.started = true
+        let binding = $status
+        c.task = Task { @MainActor [weak c] in
+            guard !Task.isCancelled else { return }
+            binding.wrappedValue = L10n.tr("Распознавание текста…")
+            do {
+                let analysis = try await NativeTextRecognition.analyze(image)
+                guard !Task.isCancelled, let c else { return }
+                c.overlay.analysis = analysis
+                binding.wrappedValue = analysis.hasResults(for: .text) ? L10n.tr("Выделяйте распознанный текст мышью и копируйте как обычно.") : L10n.tr("Текст на изображении не найден.")
+            } catch { if !Task.isCancelled { binding.wrappedValue = L10n.tr("Не удалось распознать текст на изображении.") } }
+        }
+    }
+    static func dismantleNSView(_ view: FittedPreviewImageView, coordinator: Coordinator) { coordinator.reset() }
+    @MainActor final class Coordinator {
+        let overlay = ImageAnalysisOverlayView()
+        var identity: String?
+        var started = false
+        var task: Task<Void, Never>?
+
+        func reset() {
+            task?.cancel()
+            task = nil
+            started = false
+            overlay.analysis = nil
+        }
+    }
+}
+
+/// The original bitmap's intrinsic size must never become SwiftUI's minimum size.
+/// A neutral container follows the viewport; its image view always fits inside it.
+final class FittedPreviewImageView: NSView {
+    let imageView = NSImageView()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        imageView.imageScaling = .scaleProportionallyUpOrDown; imageView.imageAlignment = .alignCenter
+        imageView.frame = bounds; imageView.autoresizingMask = [.width, .height]; addSubview(imageView)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+    override func layout() { super.layout(); imageView.frame = bounds }
+}
+
+@MainActor enum NativeTextRecognition {
+    static let analyzer = ImageAnalyzer()
+    static func analyze(_ image: NSImage) async throws -> ImageAnalysis {
+        try await analyzer.analyze(image, orientation: .up, configuration: ImageAnalyzer.Configuration([.text]))
+    }
+}
+
+private final class QuickPreviewWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, [UInt16(49), 53].contains(event.keyCode), event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty {
+            if !event.isARepeat { close() }; return
+        }
+        super.sendEvent(event)
+    }
+}

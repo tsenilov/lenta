@@ -1,0 +1,133 @@
+import XCTest
+import AppKit
+import LentaCore
+@testable import Lenta
+
+final class MouseSmoothEventTests: XCTestCase {
+    @MainActor func testReferenceDefaultsUpgradeOnlyTheFormerDefaultTuple() throws {
+        let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var mouse: MouseScrollController? = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(mouse?.duration ?? 0, 4.35, accuracy: 0.006)
+        XCTAssertEqual(mouse?.speed, 2.7)
+        XCTAssertEqual(mouse?.minimumStep, 33.6)
+        mouse = nil
+        defaults.removePersistentDomain(forName: name)
+        defaults.set(0.08, forKey: "mouse.response")
+        defaults.set(1, forKey: "mouse.speed")
+        defaults.set(32, forKey: "mouse.minimumStep")
+        mouse = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(mouse?.speed, 2.7)
+        XCTAssertEqual(mouse?.response, WheelTuning.response)
+        mouse = nil
+        defaults.removePersistentDomain(forName: name)
+        defaults.set(0.12, forKey: "mouse.response")
+        defaults.set(1.5, forKey: "mouse.speed")
+        defaults.set(40, forKey: "mouse.minimumStep")
+        mouse = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(mouse?.response, 0.12)
+        XCTAssertEqual(mouse?.speed, 1.5)
+        XCTAssertEqual(mouse?.minimumStep, 40)
+    }
+
+    @MainActor func testPreviousProfileMigratesOnceAndResetKeepsExclusions() throws {
+        let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let previousResponse = WheelTuning.response(forDuration: 3.9)
+        defaults.set(1, forKey: "mouse.tuningVersion")
+        defaults.set(previousResponse, forKey: "mouse.response")
+        defaults.set(3, forKey: "mouse.speed")
+        defaults.set(35, forKey: "mouse.minimumStep")
+        defaults.set(false, forKey: "mouse.reverse")
+        defaults.set(false, forKey: "mouse.smooth")
+        defaults.set("com.example.editor", forKey: "mouse.excluded")
+        let mouse = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(mouse.response, WheelTuning.response)
+        XCTAssertEqual(mouse.speed, 2.7)
+        XCTAssertEqual(mouse.minimumStep, 33.6)
+        XCTAssertFalse(mouse.reverse)
+        XCTAssertFalse(mouse.smooth)
+        XCTAssertEqual(defaults.integer(forKey: "mouse.tuningVersion"), 2)
+
+        mouse.response = previousResponse
+        mouse.speed = 3
+        mouse.minimumStep = 35
+        XCTAssertEqual(MouseScrollController(defaults: defaults).speed, 3)
+        defaults.set(1, forKey: "mouse.tuningVersion")
+        mouse.speed = 2.9
+        let customized = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(customized.response, previousResponse)
+        XCTAssertEqual(customized.speed, 2.9)
+        XCTAssertEqual(customized.minimumStep, 35)
+
+        customized.restoreWheelDefaults()
+        XCTAssertTrue(customized.reverse)
+        XCTAssertTrue(customized.smooth)
+        XCTAssertFalse(customized.enabled)
+        XCTAssertEqual(customized.excludedApps, "com.example.editor")
+        XCTAssertEqual(customized.response, WheelTuning.response)
+        XCTAssertEqual(customized.speed, 2.7)
+        XCTAssertEqual(customized.minimumStep, 33.6)
+    }
+
+    @MainActor func testSettingsBackupsAcceptEveryVisibleWheelDuration() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: .withUniqueName(), deviceID: "wheel-backup-test")
+        for duration in [0.1, 4.35, 5.0] {
+            model.mouse.duration = duration
+            let snapshot = SettingsSnapshot(model: model)
+            let restored = try SettingsSnapshot.decode(snapshot.data())
+            XCTAssertEqual(restored.mouseResponse, model.mouse.response)
+        }
+    }
+
+    @MainActor func testAppKitReceivesTheQuantizedReferenceCurve() throws {
+        let template = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        var motion = ScrollMotion()
+        motion.add(ScrollVector(y: 90.72))
+        let finalFrame = Int(ceil(log(1 / (90.72 * 0.085)) / log(0.915)))
+        for frame in 0..<50 {
+            let delta = motion.advance(seconds: 1.0/60, response: WheelTuning.response)
+            let event = try XCTUnwrap(MouseScrollController.makeSmoothEvent(from: template, x: 0, y: Int32(delta.y)))
+            let native = try XCTUnwrap(NSEvent(cgEvent: event))
+            let reference = frame <= finalFrame
+                ? 90.72 * 0.085 * 0.23 * (pow(0.915, Double(frame)) - pow(0.77, Double(frame))) / 0.145 : 0
+            XCTAssertEqual(native.scrollingDeltaY, Double(Int32(reference)), "Native frame \(frame)")
+        }
+    }
+
+    @MainActor func testWindowOrModifierChangeSeparatesWheelBursts() throws {
+        typealias Context = MouseScrollController.WheelContext
+        let start = Context(window: 77, flags: [], location: .zero)
+        XCTAssertTrue(start.matches(Context(window: 77, flags: [], location: CGPoint(x: 2, y: 1))))
+        XCTAssertFalse(start.matches(Context(window: 78, flags: [], location: .zero)))
+        XCTAssertFalse(start.matches(Context(window: 77, flags: .maskShift, location: .zero)))
+        XCTAssertTrue(start.matches(Context(window: 77, flags: [], location: CGPoint(x: 80, y: 0))), "Pointer drift inside the same annotated window keeps the burst")
+        XCTAssertFalse(Context(window: 0, flags: [], location: .zero).matches(Context(window: 0, flags: [], location: CGPoint(x: 8, y: 0))))
+    }
+    @MainActor func testSmoothFramePreservesWindowTargetAndUsesPreciseWheelInsteadOfGesture() throws {
+        let original = try XCTUnwrap(CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:2,wheel1:6,wheel2:2,wheel3:0))
+        original.setIntegerValueField(.eventTargetUnixProcessID,value:1234)
+        original.flags = .maskShift; original.location = CGPoint(x:280,y:340)
+        let frame = try XCTUnwrap(MouseScrollController.makeSmoothEvent(from:original,x:2,y:-7))
+        XCTAssertEqual(frame.getIntegerValueField(.eventTargetUnixProcessID),1234)
+        // WindowServer supplies these fields. Quartz can ignore attempts to set them on synthetic wheel events.
+        for field: CGEventField in [.mouseEventWindowUnderMousePointer, .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] {
+            XCTAssertEqual(frame.getIntegerValueField(field), original.getIntegerValueField(field))
+        }
+        XCTAssertEqual(frame.location,original.location); XCTAssertEqual(frame.flags,original.flags)
+        XCTAssertEqual(frame.getDoubleValueField(.scrollWheelEventPointDeltaAxis1),-7,accuracy:0.001)
+        XCTAssertEqual(frame.getDoubleValueField(.scrollWheelEventPointDeltaAxis2),2,accuracy:0.001)
+        XCTAssertEqual(frame.getIntegerValueField(.scrollWheelEventIsContinuous),1)
+        XCTAssertEqual(frame.getIntegerValueField(.scrollWheelEventScrollPhase),0)
+        XCTAssertEqual(frame.getIntegerValueField(.scrollWheelEventMomentumPhase),0)
+        XCTAssertNotEqual(frame.getIntegerValueField(.eventSourceUserData),original.getIntegerValueField(.eventSourceUserData))
+        XCTAssertEqual(original.getIntegerValueField(.scrollWheelEventDeltaAxis1),6,"Generating a frame does not mutate the captured template")
+        let native = try XCTUnwrap(NSEvent(cgEvent:frame))
+        XCTAssertTrue(native.hasPreciseScrollingDeltas)
+        XCTAssertEqual(native.scrollingDeltaY,-7,accuracy:0.001)
+    }
+}

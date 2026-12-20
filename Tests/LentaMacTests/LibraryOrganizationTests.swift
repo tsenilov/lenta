@@ -1,0 +1,360 @@
+import AppKit
+import SwiftUI
+import XCTest
+import LentaCore
+@testable import Lenta
+
+final class LibraryOrganizationTests: XCTestCase {
+    @MainActor private func fixture(_ test: (AppModel, URL, NSPasteboard) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let defaults = UserDefaults.standard
+        let saved = ["sidebar.collapsed", "sidebar.width", "recordingEnabled"].map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "left", testVersion: try MediaBuild.load().version)
+        try await test(model, root, board)
+        await model.waitForPendingEdits()
+    }
+
+    @MainActor @discardableResult private func add(_ text: String, to model: AppModel, source: String = "Browser B",
+                                                    days: Int = 0, kind: ClipKind = .link) -> UUID {
+        let id = UUID()
+        var content = ClipContent(kind: kind, text: text, source: source, deviceName: "MacBook", fingerprint: id.uuidString)
+        content.copiedAt = Date().addingTimeInterval(-Double(days) * 86400)
+        XCTAssertTrue(model.change(.insert(content), clip: id))
+        return id
+    }
+
+    @MainActor func testDraftCountUsesAllDevicesFiltersAndCurrentHistoryWithoutChangingShelf() async throws {
+        try await fixture { model, _, _ in
+            let note = add("rail", to: model, kind: .text)
+            add("rail", to: model, days: 8)
+            add("rail", to: model, source: "Finder")
+            add("other", to: model)
+            let link = add("rail", to: model)
+            let deleted = add("rail", to: model)
+            XCTAssertTrue(model.change(.delete, clip: deleted))
+            model.openSection("Избранное")
+            model.filter.type = .images
+            var filter = ClipFilter()
+            filter.type = .links
+            filter.period = .week
+            filter.source = "Browser B"
+            var draft = SmartCollection(name: "", query: "", filter: filter)
+            draft.query = " rail  "
+            let input = SmartMatchPreview(draft, model: model)
+            var remote = Replica(device: "other")
+            remote.make(.insert(ClipContent(kind: .link, text: "rail", source: "Browser B",
+                                            deviceName: "Remote", fingerprint: "remote")), clipID: UUID())
+            let records = model.replica.clips.merging(remote.clips) { local, _ in local }
+            let preview = try await input.scan(records, recognized: [:], unindexed: [])
+            XCTAssertEqual(preview.count, 2)
+            XCTAssertEqual(model.section, "Избранное")
+            XCTAssertEqual(model.filter.type, .images)
+            XCTAssertTrue(model.clips.isEmpty)
+            draft.name = "Trains"
+            XCTAssertEqual(input, SmartMatchPreview(draft, model: model))
+            XCTAssertTrue(model.change(.title("rail"), clip: note))
+            XCTAssertNotEqual(input, SmartMatchPreview(draft, model: model))
+            draft.query = ""
+            let filtered = try await SmartMatchPreview(draft, model: model).scan(model.replica.clips, recognized: [:], unindexed: [])
+            XCTAssertEqual(filtered.count, 2)
+            try model.saveRule(draft)
+            XCTAssertEqual(model.clips.count, filtered.count)
+            XCTAssertTrue(model.clips.contains { $0.id == link })
+        }
+    }
+
+    @MainActor func testLinksAcrossBrowsersAndOptionalSourceFilter() async throws {
+        try await fixture { model, _, board in
+            let browsers = [("Browser A", "org.example.browser.a"), ("Browser B", "org.example.browser.b"),
+                            ("Browser C", "org.example.browser.c"), ("Browser D", "org.example.browser.d")]
+            var filter = ClipFilter()
+            filter.type = .links
+            filter.period = .week
+            var rule = SmartCollection(name: "Links", query: "", filter: filter)
+            try model.saveRule(rule)
+            for (index, browser) in browsers.enumerated() {
+                let address = "https://example.org/browser-\(index)?q=1"
+                let item = NSPasteboardItem()
+                if index != 1 { item.setString(index == 2 ? "Title" : address, forType: .string) }
+                if index != 0 { item.setString(address, forType: .URL) }
+                board.clearContents()
+                XCTAssertTrue(board.writeObjects([item]))
+                let captured = try XCTUnwrap(RichClipboard.read(board, skipped: { XCTFail($0) }).items.first)
+                let text = try XCTUnwrap(captured.text)
+                let kind = AppModel.captureKind(captured, text: text)
+                XCTAssertEqual(kind, .link)
+                let content = ClipContent(kind: kind, text: text, source: browser.0, deviceName: "Mac",
+                                          fingerprint: address, representations: captured.representations, sourceBundleID: browser.1)
+                XCTAssertTrue(content.containsText("browser-\(index)"))
+                XCTAssertTrue(model.change(.insert(content), clip: UUID()))
+            }
+            XCTAssertEqual(model.clips.count, browsers.count)
+            rule.filter.source = "org.example.browser.a"
+            try model.saveRule(rule)
+            XCTAssertEqual(model.clips.compactMap { $0.content?.value.source }, ["Browser A"])
+            for value in ["file:///tmp/sample", "javascript:void(0)", "http://", "https://example.org and text"] {
+                XCTAssertEqual(AppModel.captureKind(ClipItem(representations: [:]), text: value), .text)
+            }
+        }
+    }
+
+    @MainActor func testRulesFollowNewMatchesAcrossReopenAndDeleteOnlyTheirDefinition() async throws {
+        try await fixture { model, root, board in
+            var filter = ClipFilter()
+            filter.type = .links
+            filter.period = .week
+            filter.source = "Browser B"
+            let rule = SmartCollection(name: "Travel", query: " rail ", filter: filter)
+            let first = add("https://rail.example", to: model)
+            add("rail", to: model, days: 8)
+            add("rail", to: model, source: "Finder")
+            add("rail", to: model, kind: .text)
+            try model.saveRule(rule)
+            XCTAssertEqual(model.clips.map(\.id), [first])
+            XCTAssertEqual(model.activeRule, rule)
+            let next = add("https://rail.example/map", to: model)
+            XCTAssertEqual(model.clips.map(\.id), [next, first])
+            XCTAssertFalse(model.canReorderCards)
+            model.openSection("История")
+            XCTAssertEqual(model.query, "")
+            XCTAssertFalse(model.filter.active)
+            XCTAssertEqual(model.clips.count, 5)
+            let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "left")
+            XCTAssertEqual(reopened.smartCollections, [rule])
+            reopened.openSection(rule.destination)
+            XCTAssertEqual(reopened.clips.map(\.id), [next, first])
+            var edited = rule
+            edited.query = ""
+            edited.filter.type = .text
+            try reopened.saveRule(edited)
+            XCTAssertEqual(reopened.clips.count, 3)
+            try reopened.removeRule(edited)
+            XCTAssertEqual(reopened.section, "История")
+            XCTAssertEqual(reopened.clips.count, 5)
+            XCTAssertTrue(reopened.smartCollections.isEmpty)
+        }
+    }
+
+    @MainActor func testNamesPinsAndInboxSyncWithoutChangingClipboard() async throws {
+        try await fixture { left, root, board in
+            let rightPath = root.appendingPathComponent("right")
+            let right = AppModel(testDirectory: rightPath, pasteboard: board, deviceID: "right")
+            let cloud = AccountCloud()
+            left.auth.connected = true
+            right.auth.connected = true
+            left.provider = cloud
+            right.provider = cloud
+            right.setSharesSettings(false)
+            let reopened = AppModel(testDirectory: rightPath, pasteboard: board, deviceID: "right")
+            XCTAssertFalse(reopened.sharesSettings)
+            XCTAssertTrue(left.sharesSettings)
+            let id = add("Hello", to: left, kind: .text)
+            let newer = add("Another", to: left, kind: .text)
+            try left.renameCard(id, to: " Greeting ")
+            await left.waitForPendingEdits()
+            try left.setPinned(id, true)
+            XCTAssertEqual(left.clips.map(\.id), [id, newer])
+            XCTAssertFalse(left.canClean(try XCTUnwrap(left.replica.clips[id])))
+            let rule = SmartCollection(name: "Snippets", query: "Greeting", filter: ClipFilter())
+            try left.saveRule(rule)
+            XCTAssertEqual(left.clips.map(\.id), [id])
+            XCTAssertEqual(left.clips.first?.content?.value.text, "Hello")
+            let changeCount = board.changeCount
+            await left.synchronize()
+            await right.synchronize()
+            await left.synchronize()
+            await right.synchronize()
+            try left.sendCard(id, to: right.deviceID)
+            await left.synchronize()
+            await right.synchronize()
+            XCTAssertFalse(right.syncFailed, right.error ?? "")
+            XCTAssertEqual(board.changeCount, changeCount)
+            XCTAssertEqual(right.inboxClips.map(\.id), [id])
+            XCTAssertTrue(left.inboxClips.isEmpty)
+            XCTAssertTrue(right.isPinned(id))
+            XCTAssertEqual(right.smartCollections, [rule])
+            right.openSection(rule.destination)
+            XCTAssertEqual(right.clips.map(\.id), [id])
+            XCTAssertEqual(right.clips.first?.displayTitle, "Greeting")
+            right.openSection(AppModel.inbox)
+            try right.clearInbox()
+            XCTAssertTrue(right.inboxClips.isEmpty)
+            try left.sendCard(id, to: right.deviceID)
+            await left.synchronize()
+            await right.synchronize()
+            XCTAssertEqual(right.inboxClips.map(\.id), [id])
+            try left.renameCard(id, to: "")
+            await left.waitForPendingEdits()
+            XCTAssertTrue(left.clips.isEmpty)
+            XCTAssertThrowsError(try left.renameCard(id, to: String(repeating: "a", count: 121)))
+        }
+    }
+
+    @MainActor func testTemporarySessionCanEraseWithoutWritingPrivateCardsToDisk() async throws {
+        try await fixture { _, root, board in
+            let broken = root.appendingPathComponent("temporary")
+            try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
+            try Data().write(to: broken.appendingPathComponent("Local"))
+            let model = AppModel(testDirectory: broken, pasteboard: board, deviceID: "temp")
+            XCTAssertTrue(model.temporaryStorage)
+            let id = add("Temporary content", to: model, kind: .text)
+            model.requestChange(.delete, clip: id)
+            await model.waitForPendingEdits()
+            XCTAssertTrue(model.library.visible.isEmpty)
+            XCTAssertNil(model.replica.clips[id]?.content)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: broken.appendingPathComponent("Local/Trash").path))
+        }
+    }
+
+    @MainActor func testClearingSearchKeepsRuleAndExplicitNavigationRestoresHistoryPins() async throws {
+        try await fixture { model, _, _ in
+            let id = add("text", to: model)
+            let next = add("test", to: model)
+            let rule = SmartCollection(name: "Look up", query: "test", filter: ClipFilter())
+            try model.saveRule(rule)
+            XCTAssertEqual(model.query, "")
+            model.query = "text"
+            XCTAssertTrue(model.clips.isEmpty)
+            model.query = ""
+            XCTAssertEqual(model.section, rule.destination)
+            XCTAssertEqual(model.clips.map(\.id), [next])
+            XCTAssertEqual(model.smartCollections, [rule])
+            model.openSection("История")
+            try model.setPinned(id, true)
+            XCTAssertFalse(model.moveCards([next], onto: id))
+            XCTAssertEqual(model.clips.map(\.id), [id, next])
+            model.openSection(rule.destination)
+            XCTAssertEqual(model.clips.map(\.id), [next])
+        }
+    }
+
+    @MainActor func testSmartRefinementKeepsSavedTextAndFiltersAcrossEscapeAndCatalogUpdates() async throws {
+        try await fixture { model, _, _ in
+            let first = add("https://rail.example", to: model)
+            XCTAssertTrue(model.change(.title("Summer route"), clip: first))
+            let second = add("https://rail.example/winter", to: model)
+            add("https://air.example/summer", to: model)
+            add("rail summer", to: model, source: "Finder")
+            add("rail summer", to: model, days: 8)
+            add("rail summer", to: model, kind: .text)
+            var filter = ClipFilter()
+            filter.type = .links
+            filter.source = "Browser B"
+            filter.period = .week
+            var rule = SmartCollection(name: "Trains", query: "rail", filter: filter)
+            model.query = "global"
+            try model.saveRule(rule)
+            model.restoreSearch()
+            XCTAssertTrue(model.query.isEmpty)
+            XCTAssertFalse(model.filter.active)
+            XCTAssertEqual(model.clips.map(\.id), [second, first])
+            model.displayedShortcutIDs = [second, first]
+            model.query = "  SUMMER "
+            XCTAssertNil(model.clipForShortcut(at: 0))
+            XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [first])
+            XCTAssertEqual(model.activeRule, rule)
+            XCTAssertFalse(model.isGlobalSearch)
+            XCTAssertFalse(model.canReorderCards)
+            model.filter.source = "Finder"
+            XCTAssertTrue(model.clips.isEmpty)
+            model.filter = ClipFilter()
+            XCTAssertEqual(model.clips.map(\.id), [first])
+            model.markAll()
+            XCTAssertTrue(model.cancelPanelSelectionOrSearch())
+            XCTAssertEqual(model.query, "  SUMMER ")
+            XCTAssertTrue(model.cancelPanelSelectionOrSearch())
+            XCTAssertFalse(model.cancelPanelSelectionOrSearch())
+            XCTAssertEqual(model.section, rule.destination)
+            XCTAssertEqual(model.clips.map(\.id), [second, first])
+            model.query = "summer"
+            model.beginSmartCollection(name: "Another")
+            XCTAssertEqual(model.editingRule?.query, rule.query)
+            XCTAssertEqual(model.editingRule?.filter, rule.filter)
+            XCTAssertNotEqual(model.editingRule?.id, rule.id)
+            model.editingRule = nil
+            rule.query = "winter"
+            try model.updateOrganization(.save(rule))
+            XCTAssertEqual(model.query, "summer")
+            XCTAssertTrue(model.clips.isEmpty)
+            model.query = ""
+            XCTAssertEqual(model.clips.map(\.id), [second])
+            model.query = "winter"
+            try model.removeRule(rule)
+            XCTAssertEqual(model.section, "История")
+            XCTAssertTrue(model.query.isEmpty)
+            XCTAssertEqual(model.previousSearch, "global")
+            model.restoreSearch()
+            XCTAssertEqual(model.query, "global")
+            XCTAssertTrue(model.isGlobalSearch)
+        }
+    }
+
+    @MainActor func testDuplicateChoiceAppliesToBothCapturePaths() async throws {
+        try await fixture { model, _, board in
+            model.paused = false
+            model.keepDuplicates = false
+            for index in 0..<4 {
+                board.clearContents()
+                XCTAssertTrue(board.setString("Again", forType: .string))
+                if index == 2 { model.keepDuplicates = true }
+                if index.isMultiple(of: 2) { model.capture(sourceApplication: nil) }
+                else { await model.captureAsync(sourceApplication: nil) }
+                XCTAssertEqual(model.library.visible.count, [1, 1, 2, 3][index])
+            }
+        }
+    }
+
+    @MainActor func testSmartCollectionViews() async throws {
+        try await fixture { model, _, _ in
+            model.sidebarCollapsed = false
+            model.setSidebarWidth(210)
+            let first = add("https://developer.apple.com", to: model)
+            try model.renameCard(first, to: "Apple Developer")
+            try model.setPinned(first, true)
+            add("https://swift.org/documentation", to: model)
+            add("https://developer.apple.com/swiftui", to: model)
+            await model.waitForPendingEdits()
+            var filter = ClipFilter()
+            filter.type = .links
+            filter.period = .week
+            filter.source = "Browser B"
+            let rule = SmartCollection(name: L10n.language == .ru ? "Ссылки за неделю" : "Links this week", query: "", filter: filter)
+            try model.saveRule(rule)
+            try model.createCollection(L10n.language == .ru ? "Проекты" : "Projects", select: false)
+            let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
+            try await render(panel, name: "smart", width: 1120, height: 384)
+            try await render(SmartCollectionEditor(model: model, draft: rule), name: "editor", width: 424, height: 330)
+            try await render(StorageManagementView(model: model), name: "space", width: 640, height: 500)
+            try await render(QuickSearchView(model: model, index: model.textIndex, selection: QuickSelection(), paste: { _ in }),
+                             name: "quick", width: 620, height: 372)
+        }
+    }
+
+    @MainActor private func render<V: View>(_ view: V, name: String, width: CGFloat, height: CGFloat) async throws {
+        let host = NSHostingView(rootView: view.environment(\.locale, L10n.locale).background(Color(nsColor: .windowBackgroundColor)))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.bounds.width, width, accuracy: 1)
+        XCTAssertLessThanOrEqual(host.fittingSize.width, width + 1)
+        window.displayIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let output = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("dist/qa/sidebar")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(L10n.language.rawValue + "-" + name + ".png"))
+    }
+}

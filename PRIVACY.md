@@ -1,0 +1,109 @@
+# Privacy
+
+When recording is enabled, Lenta stores supported clipboard contents, the source
+application name, copy time and device name. History, favorites and collections
+work without an account. Lenta has no built-in analytics or automatic reporting
+of clipboard contents or crashes.
+
+## On your Mac
+
+The journal and local secrets are encrypted with AES-256-GCM in
+`~/Library/Application Support/Lenta/Local`. The master key is stored locally with
+0600 permissions in a 0700 directory. Lenta does not use iCloud or Keychain.
+Another program running with your user permissions can access both data and key.
+Full-disk encryption remains an operating-system setting.
+
+You can pause recording, exclude apps, set retention or clear history. Automatic
+retention preserves favorites, pinned cards and cards in regular collections. Deletion does not promise
+forensic erasure from SSDs, other applications or existing backup archives.
+
+Manual deletion from the shelf keeps an encrypted recovery copy in local Trash
+for seven days. Lenta checks expiry at launch and during maintenance while running.
+Trash stays out of Drive and Lenta archives. Other Macs receive the deletion.
+Automatic cleanup, permanent deletion and temporary in-memory history bypass Trash.
+Restoring an item creates a new history entry and it can sync again.
+
+Saved searches include the query text, source and filters in the encrypted collection
+catalog. Titles, pins, smart collections and delivery references follow history sync
+even when shared settings are off. Sending a card marks it for a specific inbox.
+Every Mac sharing the history still has access to that card. Each sender retains
+up to 50 references. Inbox dismissal is local. Template expansion with clipboard
+text requires confirmation. It overwrites the system clipboard and marks the result
+as transient. Other programs may still read it.
+
+## Clipboard source exclusions
+
+New profiles have no preselected apps. Add any app that handles sensitive text
+under **Settings → Privacy**. Clipboard markers for concealed and temporary
+content still apply. A password copied as ordinary text can enter history.
+
+macOS does not provide an authenticated writer identity for each pasteboard change. The frontmost application at polling time is not necessarily the application that copied the data. When the exclusion list is nonempty, Lenta checks the foreground bundle identifier across consecutive polls and observes application activations. It skips a change if the source is excluded, unknown, or not stable across the interval, including a switch away and back observed between polls. Skipped changes are not retried when focus changes. This can also skip legitimate copies, for example immediately after switching applications or before the first baseline poll.
+
+Background writers, helpers and delayed or missed activation notifications can cause incorrect attribution. Pause recording before copying sensitive data if you need to avoid capture. An empty exclusion list does not require a stable foreground application. Lenta checks the clipboard generation even with an empty list and drops the entire capture if the clipboard changes while it is being read. No additional system permission is requested.
+
+## Checking for updates
+
+Both the release ZIP and the default source build check
+[GitHub Releases](https://github.com/tsenilov/lenta-macos/releases) on launch and every six hours.
+Opening **Settings → Updates** can trigger a fresh check after five minutes.
+Turn off **Check automatically** there to limit checks to manual requests.
+
+Lenta requests the latest public release metadata and, for a newer version,
+the update feed. Choosing **Update** downloads the archive. GitHub and its
+download hosts can see your IP address, request headers, timing and requested
+files. Lenta sends no clipboard contents, Google credentials or GitHub token
+with these requests. Sparkle system profile reporting is disabled.
+
+## Optional Google Drive connection
+
+Lenta ships without a Google OAuth client. For sync, import your own
+[Desktop app configuration](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac).
+
+| Action | What leaves your Mac |
+|---|---|
+| Connect Google | Browser sign-in, an authorization code and token exchange with Google. Drive requests use the access token. Refresh tokens go to Google’s token endpoint |
+| Sync with Drive | Encrypted clipboard records, encrypted collection metadata including theme choice, public device keys and wrapped history keys; device names, sizes and timing remain visible to Google |
+| Share settings across Macs | Encrypted preferences including app exclusions, shortcuts, appearance and wheel tuning. Drive can see opaque device identifiers, revision numbers, file sizes and timing |
+| Back up settings | Encrypted preferences including device name, exclusions, shortcuts and manual order. The Drive description may identify the device. Clipboard payloads, OAuth tokens and keys are excluded |
+| Full archive | A separately password-protected archive, uploaded to Drive only by choice |
+
+Drive remains disconnected until you connect it. The default is the app's hidden
+folder. Selecting a normal folder asks for `drive.file`, rather than access to
+your entire Drive. Shared folders require explicit trust. Devices able to write
+pairing records there can receive keys automatically. New pairings are reported
+in Sync. Removing a peer cannot invalidate keys it has already received.
+
+Shared settings are on by default when you connect Drive. To customize a Mac
+independently, turn off **Settings → Sync → Shared settings across all Macs**
+before connecting or at any later time. Existing copies stay on Drive. Each Mac
+keeps up to two recent profile revisions after successful cleanup. Each revision
+also contains the preceding shared settings for merging concurrent edits.
+The local login item, recording state, permissions, history retention and backup
+schedules stay outside this profile. Clipboard exclusions are combined on joining.
+
+Daily settings backup is opt-in. An explicit previous choice is preserved.
+The app retains up to seven encrypted settings backups per Mac after cleanup.
+Older unencrypted Drive JSON backups remain separate and readable. Local settings
+exports are plain JSON. New full archives omit the payloads and titles of deleted
+cards and retain deletion markers. Old archives are unchanged.
+
+## Previews and file transfers
+
+External image links inside HTML are not downloaded automatically. An explicit
+image/file drag can create a plaintext temporary file with 0600 permissions in a
+0700 directory. Cleanup is scheduled after about ten minutes; the receiving app
+may preserve a separate copy.
+
+## Text recognition and shared materials
+
+On-demand system text selection is available in image previews. Optional
+background OCR search is disabled by default. Its index
+stays local and encrypted, can be cleared separately, and is not synchronized.
+Removing a card invalidates its recognized text even when OCR is off. Lenta
+reconciles this index with the journal on successful open.
+
+Remove personal card contents, device names and paths before sharing screenshots
+or diagnostic logs. Error messages should expose allowlisted technical codes,
+not raw Google response bodies that may include file or account identifiers.
+
+[Security model](SECURITY.md) · [Русское описание проекта](README.ru.md).

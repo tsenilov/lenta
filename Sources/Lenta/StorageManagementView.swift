@@ -1,0 +1,184 @@
+import SwiftUI
+import LentaCore
+
+struct StorageManagementView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showTrash: Bool
+    @State private var selected = Set<UUID>()
+    @State private var listing = HistoryStorage.Listing([])
+    @State private var items = [TrashItem]()
+    @State private var confirmation: Action?
+    @State private var preview: Clip?
+
+    init(model: AppModel, showTrash: Bool = false) {
+        self.model = model
+        _showTrash = State(initialValue: showTrash)
+    }
+
+    private enum Action {
+        case erase(Set<UUID>), discard([TrashItem]), limit(Int)
+        var message: String {
+            switch self {
+            case .erase(let ids):
+                return L10n.tr("Карточки исчезнут со всех устройств без корзины. Выбрано: {0}.", arguments: [String(ids.count)])
+            case .discard(let items):
+                return L10n.tr("Восстановить из корзины будет невозможно. Выбрано: {0}.", arguments: [String(items.count)])
+            case .limit(let size):
+                return L10n.tr("При превышении {0} ГБ давно не использованные карточки будут удаляться со всех устройств без корзины.", arguments: [String(size)])
+            }
+        }
+        var label: String {
+            if case .limit = self { return L10n.tr("Включить лимит") }
+            return L10n.tr("Удалить навсегда")
+        }
+    }
+
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack {
+                Picker("", selection: $showTrash) {
+                    Text(L10n.tr("Место на диске")).tag(false)
+                    Text(L10n.tr("Корзина")).tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer()
+                Button(L10n.tr("Закрыть")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if showTrash { trash } else { history }
+            if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
+        }
+        .padding(20).frame(width: 640, height: 500)
+        .alert(confirmation?.label ?? "", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
+            Button(L10n.tr("Отмена"), role: .cancel) {}
+            Button(action.label, role: .destructive) {
+                switch action {
+                case .erase(let ids): model.eraseStorageSelection(ids); selected = []
+                case .discard(let records): model.discardTrash(records)
+                case .limit(let size): model.setHistoryLimit(size)
+                }
+            }
+        } message: { Text($0.message) }
+        .sheet(item: $preview) { clip in
+            if let value = clip.content?.value {
+                ClipPreviewView(theme: model.theme, content: value, copy: { _ = model.copy(clip, background: true) },
+                                close: { preview = nil }, fullscreen: { NSApp.keyWindow?.toggleFullScreen(nil) })
+                    .frame(width: 620, height: 430)
+            }
+        }
+    }
+
+    private func label(_ kind: ClipKind) -> String {
+        switch kind {
+        case .text: return L10n.tr("Текст")
+        case .link: return L10n.tr("Ссылки")
+        case .code: return L10n.tr("Код")
+        case .image: return L10n.tr("Изображения")
+        case .files: return L10n.tr("Файлы")
+        }
+    }
+
+    private var history: some View {
+        let totals = listing.totals
+        let chosen = selected.compactMap { model.replica.clips[$0] }.filter { model.canClean($0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.tr("Содержимое карточек этого Mac · {0}", arguments: [size(totals.values.reduce(0, +))])).font(.headline)
+            HStack {
+                ForEach(ClipKind.allCases, id: \.self) { kind in
+                    VStack(alignment: .leading) {
+                        Text(label(kind)).foregroundStyle(.secondary)
+                        Text(size(totals[kind] ?? 0)).monospacedDigit()
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.font(.callout)
+            Divider()
+            Picker(L10n.tr("Лимит обычной истории"), selection: Binding(get: { model.historyLimitGB }, set: { value in
+                if value == 0 { model.setHistoryLimit(0) }
+                else if model.historyLimitGB != value { confirmation = .limit(value) }
+            })) {
+                Text(L10n.tr("Без лимита")).tag(0)
+                ForEach([5, 10, 20], id: \.self) { Text(L10n.tr("{0} ГБ", arguments: [String($0)])).tag($0) }
+            }.fixedSize()
+            Text(L10n.tr("Избранное, коллекции и закреплённые карточки защищены. Сначала показаны самые крупные."))
+                .font(.caption).foregroundStyle(.secondary)
+            List(listing.rows) { row in
+                historyRow(row)
+            }
+            HStack {
+                if !chosen.isEmpty {
+                    Text(L10n.tr("Выбрано: {0}", arguments: [String(chosen.count)]) + " · " + size(chosen.reduce(0) { $0 + $1.storageBytes }))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(L10n.tr("Удалить навсегда"), role: .destructive) { confirmation = .erase(Set(chosen.map(\.id))) }
+                    .disabled(chosen.isEmpty || model.temporaryStorage)
+            }
+        }
+        // OCR progress and selection changes also invalidate this view.
+        // Recompute sizes and order only when the history itself changes.
+        .onChange(of: model.revision, initial: true) { _, _ in
+            listing = HistoryStorage.Listing(model.library.devices[model.deviceID] ?? [])
+        }
+    }
+
+    private func historyRow(_ row: HistoryStorage.Listing.Row) -> some View {
+        HStack {
+            if let clip = model.replica.clips[row.id], !clip.deleted {
+                if model.canClean(clip) {
+                    Toggle("", isOn: Binding(get: { selected.contains(clip.id) }, set: { value in
+                        if value { selected.insert(clip.id) } else { selected.remove(clip.id) }
+                    })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(L10n.tr("Выбрать"))
+                } else { Image(systemName: "lock").foregroundStyle(.secondary) }
+                Button { preview = clip } label: {
+                    HStack(spacing: 8) {
+                        Text(label(clip.content?.value.kind ?? .text))
+                        if clip.isFavorite { Image(systemName: "star.fill").foregroundStyle(.orange) }
+                        if model.isPinned(clip.id) { Image(systemName: "pin.fill").foregroundStyle(Color.accentColor) }
+                        if let name = clip.collection?.value, !name.isEmpty { Image(systemName: "folder").foregroundStyle(.secondary) }
+                        Spacer()
+                        if let date = clip.content?.value.copiedAt {
+                            Text(date, format: .dateTime.day().month().year().hour().minute())
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    }.lineLimit(1).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
+                Text(size(row.bytes)).monospacedDigit().frame(minWidth: 75, alignment: .trailing)
+            }
+        }
+    }
+
+    private var trash: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.tr("Карточки хранятся 7 дней только на этом Mac. Восстановленная карточка появится в истории как новая."))
+                .foregroundStyle(.secondary)
+            List(items) { item in
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(item.title).lineLimit(1)
+                        Text(L10n.tr("До {0} · {1}", arguments: [item.expires.formatted(date: .abbreviated, time: .shortened), size(item.bytes)]))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L10n.tr("Восстановить")) { model.restoreTrash(item) }
+                        .disabled(item.originalID == nil)
+                    Button(role: .destructive) { confirmation = .discard([item]) } label: { Image(systemName: "trash") }
+                        .help(L10n.tr("Удалить навсегда")).accessibilityLabel(L10n.tr("Удалить навсегда"))
+                }.buttonStyle(.borderless)
+            }.overlay { if items.isEmpty { Text(L10n.tr("Корзина пуста")).foregroundStyle(.secondary) } }
+            HStack {
+                Text(size(items.reduce(0) { $0 + $1.bytes })).foregroundStyle(.secondary)
+                Spacer()
+                Button(L10n.tr("Очистить корзину…"), role: .destructive) { confirmation = .discard(items) }.disabled(items.isEmpty)
+            }
+        }.task(id: model.trashRevision) {
+            do {
+                let current = try await model.trashItems()
+                if !Task.isCancelled { items = current }
+            } catch { model.error = error.localizedDescription }
+        }
+    }
+}

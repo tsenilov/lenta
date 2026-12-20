@@ -1,0 +1,203 @@
+import Foundation
+import Network
+import XCTest
+@testable import Lenta
+
+final class UpdateFeedServerTests: XCTestCase {
+    @MainActor func testConcurrentStartRejectsOnlySecondAttempt() async throws {
+        let fixture = FeedStartupFixture()
+        let server = fixture.server()
+        defer { server.stop() }
+        let first = FeedStartAttempt(server)
+        defer { first.task.cancel() }
+        await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+
+        let second = FeedStartAttempt(server)
+        defer { second.task.cancel() }
+        await fulfillment(of: [second.completed], timeout: 2)
+        guard case .failure(let error)? = second.result,
+              case .message(_)? = error as? LentaError else {
+            XCTFail("Second start must report a LentaError while the first is waiting for ready")
+            return
+        }
+        XCTAssertNil(first.result)
+        XCTAssertEqual(fixture.listenerCreations, 1)
+        XCTAssertEqual(fixture.timeout.waitCalls, 1)
+        XCTAssertEqual(fixture.listener.cancelCalls, 0)
+
+        let deliver = try XCTUnwrap(fixture.listener.stateUpdateHandler)
+        deliver(.ready)
+        await fulfillment(of: [first.completed], timeout: 2)
+        let url = try XCTUnwrap(first.result).get()
+        XCTAssertEqual(url.scheme, "http")
+        XCTAssertEqual(url.host, "127.0.0.1")
+        XCTAssertEqual(url.port, 43111)
+        XCTAssertTrue(url.path.hasSuffix("/appcast.xml"))
+        XCTAssertEqual(fixture.listenerCreations, 1)
+        XCTAssertEqual(fixture.timeout.waitCalls, 1)
+        XCTAssertEqual(fixture.listener.cancelCalls, 0)
+
+        server.stop()
+        await fulfillment(of: [fixture.timeout.cancelled], timeout: 2)
+        XCTAssertEqual(fixture.listener.cancelCalls, 1)
+        server.stop()
+        XCTAssertEqual(fixture.listener.cancelCalls, 1)
+    }
+
+    @MainActor func testCancellationWinsOverLateReadyAndReleasesResources() async throws {
+        let fixture = FeedStartupFixture()
+        let server = fixture.server()
+        defer { server.stop() }
+        let attempt = FeedStartAttempt(server)
+        defer { attempt.task.cancel() }
+        await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+        let deliver = try XCTUnwrap(fixture.listener.stateUpdateHandler)
+
+        attempt.task.cancel()
+        deliver(.ready)
+        deliver(.failed(.posix(.EIO)))
+        await fulfillment(of: [attempt.completed, fixture.timeout.cancelled], timeout: 2)
+
+        guard case .failure(let error)? = attempt.result else {
+            XCTFail("Cancelled startup must not return a feed URL")
+            return
+        }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertEqual(fixture.listener.cancelCalls, 1)
+        XCTAssertNil(fixture.listener.stateUpdateHandler)
+        XCTAssertNil(fixture.listener.newConnectionHandler)
+        server.stop()
+        XCTAssertEqual(fixture.listener.cancelCalls, 1)
+    }
+
+    @MainActor func testCancellationBeforeStartupSkipsListenerAndTimeout() async {
+        let fixture = FeedStartupFixture()
+        let server = fixture.server()
+        defer { server.stop() }
+        let attempt = FeedStartAttempt(server)
+        attempt.task.cancel()
+        await fulfillment(of: [attempt.completed], timeout: 2)
+
+        guard case .failure(let error)? = attempt.result else {
+            XCTFail("Pre-cancelled startup must fail immediately")
+            return
+        }
+        XCTAssertTrue(error is CancellationError)
+        XCTAssertEqual(fixture.listenerCreations, 0)
+        XCTAssertEqual(fixture.timeout.waitCalls, 0)
+    }
+
+    @MainActor func testReadyKeepsListenerUntilStopped() async throws {
+        let fixture = FeedStartupFixture()
+        let server = fixture.server()
+        defer { server.stop() }
+        let attempt = FeedStartAttempt(server)
+        defer { attempt.task.cancel() }
+        await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+        try XCTUnwrap(fixture.listener.stateUpdateHandler)(.ready)
+        await fulfillment(of: [attempt.completed], timeout: 2)
+
+        let url = try XCTUnwrap(attempt.result).get()
+        XCTAssertEqual(url.host, "127.0.0.1")
+        XCTAssertEqual(url.port, Int(try XCTUnwrap(fixture.listener.port).rawValue))
+        XCTAssertTrue(url.path.hasSuffix("/appcast.xml"))
+        XCTAssertEqual(fixture.listener.cancelCalls, 0)
+        server.stop()
+        await fulfillment(of: [fixture.timeout.cancelled], timeout: 2)
+        XCTAssertEqual(fixture.listener.cancelCalls, 1)
+    }
+
+    @MainActor func testListenerFailureAndTimeoutReleasePendingStartup() async throws {
+        for fails in [true, false] {
+            let fixture = FeedStartupFixture()
+            let server = fixture.server()
+            let attempt = FeedStartAttempt(server)
+            defer { attempt.task.cancel(); server.stop() }
+            await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+            if fails {
+                try XCTUnwrap(fixture.listener.stateUpdateHandler)(.failed(.posix(.EIO)))
+                await fulfillment(of: [fixture.timeout.cancelled], timeout: 2)
+            } else {
+                fixture.timeout.fire()
+            }
+            await fulfillment(of: [attempt.completed], timeout: 2)
+            guard case .failure(let error)? = attempt.result else {
+                XCTFail("An unsuccessful listener must finish startup with an error")
+                return
+            }
+            XCTAssertFalse(error is CancellationError)
+            XCTAssertEqual(fixture.listener.cancelCalls, 1)
+            XCTAssertNil(fixture.listener.stateUpdateHandler)
+        }
+    }
+}
+
+@MainActor private final class FeedStartupFixture {
+    let listener = ManualFeedListener()
+    let timeout = ManualFeedTimeout()
+    private(set) var listenerCreations = 0
+
+    func server() -> UpdateFeedServer {
+        UpdateFeedServer(xml: Data(), makeListener: { _ in
+            self.listenerCreations += 1
+            return self.listener
+        }, waitForTimeout: {
+            try await self.timeout.wait()
+        })
+    }
+}
+
+@MainActor private final class ManualFeedListener: UpdateFeedListener {
+    let started = XCTestExpectation(description: "listener started")
+    let port = NWEndpoint.Port(rawValue: 43111)
+    var stateUpdateHandler: (@Sendable (NWListener.State) -> Void)?
+    var newConnectionHandler: (@Sendable (NWConnection) -> Void)?
+    private(set) var cancelCalls = 0
+
+    func start(queue: DispatchQueue) { started.fulfill() }
+    func cancel() { cancelCalls += 1 }
+}
+
+@MainActor private final class ManualFeedTimeout {
+    let started = XCTestExpectation(description: "timeout registered")
+    let cancelled = XCTestExpectation(description: "timeout cancelled")
+    private var continuation: CheckedContinuation<Void, Error>?
+    private(set) var waitCalls = 0
+
+    func wait() async throws {
+        waitCalls += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                self.continuation = continuation
+                started.fulfill()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.finish(.failure(CancellationError()))
+                self.cancelled.fulfill()
+            }
+        }
+    }
+
+    func fire() { finish(.success(())) }
+
+    private func finish(_ result: Result<Void, Error>) {
+        let continuation = self.continuation
+        self.continuation = nil
+        continuation?.resume(with: result)
+    }
+}
+
+@MainActor private final class FeedStartAttempt {
+    let completed = XCTestExpectation(description: "startup resolved")
+    private(set) var task: Task<Void, Never>!
+    private(set) var result: Result<URL, Error>?
+
+    init(_ server: UpdateFeedServer) {
+        task = Task { @MainActor in
+            do { result = .success(try await server.start()) }
+            catch { result = .failure(error) }
+            completed.fulfill()
+        }
+    }
+}

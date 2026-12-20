@@ -1,0 +1,371 @@
+import AppKit
+import Combine
+import SwiftUI
+import Vision
+import ImageIO
+import LentaCore
+
+/// Opt-in local OCR. Only one utility worker runs; original images never leave
+/// this process. Derived text uses the same encrypted local store as history.
+@MainActor final class LocalTextIndex: ObservableObject {
+
+    private struct SaveBatch {
+        let first: ContinuousClock.Instant
+        var last: ContinuousClock.Instant
+
+        var deadline: ContinuousClock.Instant {
+            min(first.advanced(by: .seconds(3)), last.advanced(by: .seconds(2)))
+        }
+    }
+
+    struct Entry: Codable, Sendable {
+        let fingerprint: String
+        let text: String
+        let formatVersion: Int?
+    }
+    nonisolated private static let confirmedEntryVersion = 2
+
+    struct Snapshot: Sendable {
+        fileprivate let storeID: ObjectIdentifier
+        fileprivate let generation: UUID
+        fileprivate var saved = true
+        fileprivate var entries: [UUID: Entry] = [:]
+        fileprivate var textBytes = 0
+        fileprivate var discardedAmbiguousBlank = false
+    }
+    @Published var enabled: Bool { didSet {
+        guard enabled != oldValue else { return }
+        generation = UUID(); task?.cancel(); task = nil
+        UserDefaults.standard.set(enabled, forKey: "search.ocr.enabled")
+        if !enabled { pending = []; pendingCursor = 0; liveFingerprints = [:]; unindexedImageIDs = []; status = L10n.tr("Выключено") }
+        changed?(.reset)
+    } }
+    @Published private(set) var status = L10n.tr("Выключено")
+    enum Change { case reset, indexed(UUID) }
+    var changed: ((Change) -> Void)?
+    let indexed = PassthroughSubject<UUID, Never>()
+    private(set) var entries: [UUID: Entry] = [:]
+    // A failed request leaves its image unsearchable until a later retry succeeds.
+    private(set) var unindexedImageIDs: Set<UUID> = []
+    var needsRetry: Bool { enabled && task == nil && !unindexedImageIDs.isEmpty && !isLowPower() }
+    private var store: any SecretStore
+    private var task: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
+    private var saveID: UUID?
+    private var saveBatch: SaveBatch?
+    private var removalRevision = 0
+    @Published private var hasSavedSnapshot = false
+    var canClear: Bool { enabled || hasSavedSnapshot || !entries.isEmpty }
+    private var pending: [Clip] = []
+    private var pendingCursor = 0
+    private var liveFingerprints: [UUID: String] = [:]
+    private(set) var generation = UUID()
+    private var textBytes = 0
+    private let recognizeImages: @Sendable ([Data]) async throws -> String
+    private let isLowPower: () -> Bool
+    private let saveNow: () -> ContinuousClock.Instant
+    private let sleepUntilSave: (ContinuousClock.Instant) async throws -> Void
+    private let encodeSnapshot: ([UUID: Entry]) async throws -> Data
+    private var powerChanges: AnyCancellable?
+
+    init(store: any SecretStore, recognize: @escaping @Sendable ([Data]) async throws -> String = { try await LocalOCR.recognize($0) },
+         isLowPower: @escaping () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
+         powerNotifications: NotificationCenter = .default,
+         saveNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now },
+         sleepUntilSave: @escaping (ContinuousClock.Instant) async throws -> Void = { try await ContinuousClock().sleep(until: $0) },
+         encodeSnapshot: @escaping ([UUID: Entry]) async throws -> Data = { snapshot in
+             try await Task.detached(priority: .utility) { try JSONEncoder().encode(snapshot) }.value
+         }) {
+        self.recognizeImages = recognize
+        self.isLowPower = isLowPower
+        self.saveNow = saveNow
+        self.sleepUntilSave = sleepUntilSave
+        self.encodeSnapshot = encodeSnapshot
+        self.store = store; enabled = UserDefaults.standard.bool(forKey: "search.ocr.enabled")
+        useStore(store)
+        powerChanges = powerNotifications.publisher(for: .NSProcessInfoPowerStateDidChange, object: ProcessInfo.processInfo)
+            .sink { @Sendable [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isLowPower(), self.pendingCursor < self.pending.count else { return }
+                    self.startWorker()
+                }
+            }
+    }
+    // Prefetch alongside the journal. Nothing can write to this store until
+    // the journal has opened successfully and the snapshot has been accepted.
+    func prepareStore(_ store: LocalSecretStore) -> Task<Snapshot, Never> {
+        let reader = Result { try store.reader(for: "ocr-index") }
+        let snapshot = Snapshot(storeID: ObjectIdentifier(store), generation: generation)
+        return Task.detached(priority: .utility) {
+            Self.readSnapshot(snapshot) { try reader.get()() }
+        }
+    }
+
+    nonisolated private static func readSnapshot(_ initial: Snapshot, read: () throws -> Data?) -> Snapshot {
+        var snapshot = initial
+        // Only a successful read returning nil proves there's nothing to delete.
+        // A damaged encrypted file or malformed snapshot must remain removable.
+        do {
+            guard let data = try read() else { snapshot.saved = false; return snapshot }
+            guard !Task.isCancelled, data.count <= 40_000_000,
+                  let saved = try? JSONDecoder().decode([UUID: Entry].self, from: data),
+                  saved.count <= 20000 else { return snapshot }
+            for (id, entry) in saved {
+                // Older versions stored the same blank after failure and successful recognition.
+                if entry.text.isEmpty && entry.formatVersion != Self.confirmedEntryVersion {
+                    snapshot.discardedAmbiguousBlank = true
+                    continue
+                }
+                let bytes = entry.text.utf8.count
+                guard bytes <= 32768, entry.fingerprint.utf8.count <= 256 else { continue }
+                snapshot.entries[id] = entry
+                snapshot.textBytes += bytes
+            }
+        } catch { return snapshot }
+        return snapshot
+    }
+
+    func useStore(_ store: any SecretStore, prepared: Snapshot? = nil) {
+        let snapshot = prepared ?? Self.readSnapshot(Snapshot(storeID: ObjectIdentifier(store), generation: generation)) {
+            try store.get("ocr-index")
+        }
+        // A store switch, clear or opt-out while the read was in flight wins.
+        guard snapshot.generation == generation, snapshot.storeID == ObjectIdentifier(store) else { return }
+        resetSaving()
+        task?.cancel(); task = nil; pending = []; pendingCursor = 0; liveFingerprints = [:]; unindexedImageIDs = []; generation = UUID(); self.store = store
+        hasSavedSnapshot = snapshot.saved
+        entries = snapshot.entries
+        textBytes = snapshot.textBytes
+        if snapshot.discardedAmbiguousBlank { saveSoon() }
+    }
+    func contains(_ query: String, clip: Clip) -> Bool {
+        guard enabled, let entry = entries[clip.id], entry.fingerprint == clip.content?.value.fingerprint else { return false }
+        return entry.text.localizedStandardContains(query)
+    }
+    func clear() throws {
+        try store.remove("ocr-index")
+        hasSavedSnapshot = false
+        resetSaving()
+        generation = UUID(); task?.cancel(); task = nil; pending = []; pendingCursor = 0; liveFingerprints = [:]; entries = [:]; unindexedImageIDs = []
+        textBytes = 0
+        status = L10n.tr("Индекс удалён"); changed?(.reset)
+    }
+    func flush() throws {
+        try writeSnapshot(JSONEncoder().encode(entries))
+        resetSaving()
+    }
+
+    // Called after opening a journal, including a merged backup. A previous
+    // worker must never write a result belonging to the old journal.
+    func reconcile(with replica: Replica) {
+        generation = UUID()
+        task?.cancel(); task = nil
+        pending = []; pendingCursor = 0
+        liveFingerprints = [:]; unindexedImageIDs = []
+        guard !entries.isEmpty else { return }
+        _ = prune { id in
+            guard let clip = replica.clips[id], !clip.deleted else { return nil }
+            return clip.content?.value.fingerprint
+        }
+    }
+
+    func removeDeleted(_ id: UUID) {
+        liveFingerprints.removeValue(forKey: id)
+        unindexedImageIDs.remove(id)
+        guard let removed = entries.removeValue(forKey: id) else { return }
+        textBytes -= removed.text.utf8.count
+        invalidateSavedSnapshot()
+    }
+
+    private func prune(fingerprint: (UUID) -> String?) -> Bool {
+        guard entries.contains(where: { fingerprint($0.key) != $0.value.fingerprint }) else { return false }
+        entries = entries.filter { fingerprint($0.key) == $0.value.fingerprint }
+        textBytes = entries.values.reduce(0) { $0 + $1.text.utf8.count }
+        invalidateSavedSnapshot()
+        return true
+    }
+
+    private func invalidateSavedSnapshot() {
+        // Drop the stale cache before returning, even when OCR is disabled.
+        // Coalesce writes of the surviving entries during bulk deletion.
+        removalRevision += 1
+        if hasSavedSnapshot {
+            do {
+                try store.remove("ocr-index")
+                hasSavedSnapshot = false
+            } catch { status = L10n.tr("Не удалось сохранить OCR-индекс. История сохранена.") }
+        }
+        saveSoon()
+    }
+
+    func schedule(_ clips: [Clip]) {
+        guard enabled || !entries.isEmpty else { return }
+        let live = Dictionary(clips.lazy.filter { !$0.deleted }.map { ($0.id, $0.content?.value.fingerprint ?? "") }, uniquingKeysWith: { _, last in last })
+        let removedEntries = prune { live[$0] }
+        guard enabled else { return }
+        liveFingerprints = live
+        pending = clips.filter { !$0.deleted && $0.content?.value.hasImages == true && entries[$0.id] == nil }; pendingCursor = 0
+        let unindexed = Set(pending.map(\.id))
+        let coverageChanged = unindexed != unindexedImageIDs
+        unindexedImageIDs = unindexed
+        startWorker()
+        if removedEntries || coverageChanged { changed?(.reset) }
+    }
+
+    private func startWorker() {
+        guard enabled, task == nil else { return }
+        let token = generation
+        task = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.generation == token { self.task = nil } }
+            while !Task.isCancelled && self.enabled && self.generation == token {
+                if self.isLowPower() { self.status = L10n.tr("Пауза: режим энергосбережения"); return }
+                guard let clip = self.nextPending(), let content = clip.content?.value else {
+                    self.status = L10n.tr("В индексе: {0} изображений", arguments: [String(describing: self.entries.count)]); return
+                }
+                guard self.entries.count < 20000 else { self.status = L10n.tr("Индекс заполнен (20 000 карточек). Очистите его для перестроения."); return }
+                self.status = L10n.tr("Распознаём изображения… {0}", arguments: [String(describing: self.entries.count)])
+                let bytes = RichClipboard.imageBytes(content)
+                do {
+                    let text = try await self.recognizeImages(bytes)
+                    guard !Task.isCancelled, self.enabled, self.generation == token,
+                          self.liveFingerprints[clip.id] == content.fingerprint else { continue }
+                    let value = String(text.prefix(8192))
+                    guard self.textBytes + value.utf8.count <= 32_000_000 else { self.status = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска."); return }
+                    self.entries[clip.id] = Entry(fingerprint: content.fingerprint, text: value,
+                                                  formatVersion: Self.confirmedEntryVersion)
+                    self.unindexedImageIDs.remove(clip.id)
+                    self.textBytes += value.utf8.count
+                    self.saveSoon(); self.changed?(.indexed(clip.id))
+                    self.indexed.send(clip.id)
+                } catch is CancellationError { return }
+                catch {
+                    guard !Task.isCancelled, self.enabled, self.generation == token,
+                          self.liveFingerprints[clip.id] == content.fingerprint else { continue }
+                    // The next schedule can retry this clip. Only successful recognition is cached.
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+    }
+    private func nextPending() -> Clip? {
+        while pendingCursor < pending.count {
+            let clip = pending[pendingCursor]; pendingCursor += 1
+            if entries[clip.id] == nil, liveFingerprints[clip.id] == clip.content?.value.fingerprint { return clip }
+        }
+        pending = []; pendingCursor = 0
+        return nil
+    }
+
+    private func resetSaving() {
+        saveID = nil
+        saveTask?.cancel()
+        saveTask = nil
+        saveBatch = nil
+    }
+
+    private func writeSnapshot(_ data: Data) throws {
+        guard data.count <= 40_000_000 else { throw HistoryError.oversizedRecord }
+        // A store may persist the bytes before reporting a permissions error.
+        if !hasSavedSnapshot { hasSavedSnapshot = true }
+        try store.set(data, account: "ocr-index")
+    }
+
+    private func saveSoon() {
+        let now = saveNow()
+        saveBatch = SaveBatch(first: saveBatch?.first ?? now, last: now)
+        guard saveTask == nil else { return }
+        let id = UUID()
+        saveID = id
+        saveTask = Task { [weak self] in
+            await self?.saveBatches(id: id)
+        }
+    }
+
+    private func saveBatches(id: UUID) async {
+        defer {
+            if saveID == id {
+                saveTask = nil
+                saveID = nil
+            }
+        }
+        while saveID == id, let batch = saveBatch {
+            if saveNow() < batch.deadline {
+                do { try await sleepUntilSave(batch.deadline) }
+                catch { return }
+                // Changes can extend the idle deadline while the timer is asleep.
+                continue
+            }
+
+            saveBatch = nil
+            let revision = removalRevision
+            let encoded: Result<Data, Error>
+            do { encoded = .success(try await encodeSnapshot(entries)) }
+            catch { encoded = .failure(error) }
+
+            guard saveID == id else { return }
+            if removalRevision != revision {
+                // Keep the original wait budget when pruning invalidates a snapshot.
+                saveBatch = SaveBatch(first: batch.first, last: saveBatch?.last ?? batch.last)
+                continue
+            }
+            do { try writeSnapshot(encoded.get()) }
+            catch is CancellationError {}
+            catch { status = L10n.tr("Не удалось сохранить OCR-индекс. История сохранена.") }
+        }
+    }
+}
+
+enum LocalOCR {
+    static func recognize(_ images: [Data]) async throws -> String {
+        let work = Task.detached(priority: .utility) { () throws -> String in
+            var parts: [String] = []
+            for bytes in images.prefix(32) {
+                try Task.checkCancellation()
+                let text: String? = try autoreleasepool {
+                    guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
+                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary) else { return nil }
+                    let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
+                    request.preferBackgroundProcessing = true
+                    let supported = try request.supportedRecognitionLanguages()
+                    request.recognitionLanguages = ["ru-RU", "en-US"].filter(supported.contains)
+                    try VNImageRequestHandler(cgImage: image).perform([request])
+                    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+                }
+                guard let text else { continue }
+                parts.append(text)
+                if parts.reduce(0, { $0 + $1.count }) >= 8192 { break }
+            }
+            try Task.checkCancellation()
+            // A successful blank contributes one part. Retry only if every supplied image failed to decode.
+            if !images.isEmpty && parts.isEmpty { throw CocoaError(.fileReadCorruptFile) }
+            return String(parts.joined(separator: "\n").prefix(8192))
+        }
+        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+    }
+}
+
+struct OCRPreferencesView: View {
+    @ObservedObject var index: LocalTextIndex
+    let schedule: () -> Void
+    @State private var error = ""
+    var body: some View {
+        SettingsCard(L10n.tr("Поиск по фотографиям"), icon: "text.viewfinder", help: L10n.tr("Распознавание на этом Mac, без загрузки в облако. По одному изображению в фоне; в режиме энергосбережения — пауза. Оригиналы не меняются. Индекс хранится локально в зашифрованном виде.")) {
+            SettingsSwitch(title: L10n.tr("Находить текст внутри изображений"), isOn: $index.enabled)
+                .onChange(of: index.enabled) { _, enabled in if enabled { schedule() } }
+            if !index.status.isEmpty && (index.enabled || index.status != L10n.tr("Выключено")) {
+                Text(index.status).font(.caption).foregroundStyle(.secondary)
+            }
+            if index.canClear || !error.isEmpty {
+                Button(L10n.tr("Удалить распознанный индекс")) {
+                    index.enabled = false
+                    do {
+                        try index.clear()
+                        error = ""
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.orange) }
+        }
+    }
+}

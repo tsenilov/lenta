@@ -1,0 +1,14 @@
+{
+  "audioTracks": 0,
+  "decodedFrames": 2010,
+  "duration": 67,
+  "frameRate": 29.999998092651367,
+  "height": 720,
+  "previewFrames": 10,
+  "width": 1280,
+  "language": "ru",
+  "version": "0.5.30",
+  "build": 50,
+  "capture": "Native view snapshots from synthetic test fixtures",
+  "sha256": "a83f76fe138476c45f4b1308c1a0812a66708aa9134ce089b1d4576917356c77"
+}

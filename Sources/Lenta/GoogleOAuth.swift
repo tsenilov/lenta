@@ -1,0 +1,473 @@
+import AppKit
+import Combine
+import CryptoKit
+import Network
+import LentaCore
+
+private extension Data {
+    var base64url: String { base64EncodedString().replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+}
+
+struct GoogleClient: Codable {
+    var client_id: String
+    var client_secret: String?
+    struct File: Decodable { var installed: GoogleClient }
+}
+
+struct GoogleTokens: Codable {
+    var accessToken: String
+    var refreshToken: String
+    var expiresAt: Date
+    // Optional for compatibility with credentials written by earlier releases.
+    var requiresReauthorization: Bool? = nil
+}
+
+@MainActor final class GoogleOAuth: ObservableObject {
+    enum RecoveryScope: Equatable { case account, folder }
+    @Published var connected = false
+    @Published var signingIn = false
+    @Published private(set) var configured = false
+    @Published private(set) var accountRecoveryRequired = false
+    @Published private(set) var folderRecoveryRequired = false
+    var recoveryRequired: RecoveryScope? {
+        if accountRecoveryRequired { return .account }
+        if folderRecoveryRequired { return .folder }
+        return nil
+    }
+    private var secrets: any SecretStore
+    private var client: GoogleClient?
+    private var tokens: GoogleTokens?
+    private var folderTokens: GoogleTokens?
+    private var folderRefreshTask: Task<String, Error>?
+    private var receiver: LoopbackReceiver?
+    private var refreshTask: Task<String, Error>?
+    private let http: BoundedHTTP
+    private(set) var generation = UUID()
+    private var accountChecked = false
+    var revisionScope: String? {
+        guard accountChecked, let binding = try? secrets.get("google-account-binding") else { return nil }
+        return CloudVault.identity(binding)
+    }
+    static let scope = "https://www.googleapis.com/auth/drive.appdata"
+    private static let signOutMarker = "google-signed-out"
+
+    init(loadSavedCredentials: Bool = true, bundledClientURL: URL? = nil, secrets: (any SecretStore)? = nil, session: URLSession = .shared) {
+        self.secrets = secrets ?? MemorySecretStore(); self.http = BoundedHTTP(configuration:session.configuration)
+        if let url = bundledClientURL ?? (loadSavedCredentials ? Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") : nil),
+           let data = try? BoundedFile.read(url,maximumBytes:64000), let file = try? JSONDecoder().decode(GoogleClient.File.self, from: data),
+           file.installed.client_id.hasSuffix(".apps.googleusercontent.com") {
+            client = file.installed; configured = true
+        }
+        guard loadSavedCredentials else { return }
+        // No token or client contents are logged or shown in the UI.
+        if client == nil, let data = try? self.secrets.get("google-client") { client = try? JSONDecoder().decode(GoogleClient.self, from: data) }
+        configured = client != nil
+        do {
+            if try self.secrets.get(Self.signOutMarker) != nil {
+                try? removeSavedGrants()
+                return
+            }
+        } catch { return }
+        if let data = try? self.secrets.get("google-tokens") { tokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
+        if let data = try? self.secrets.get("google-folder-tokens") { folderTokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
+        connected = client != nil && tokens != nil
+        accountRecoveryRequired = connected && tokens?.requiresReauthorization == true
+        folderRecoveryRequired = connected && folderTokens?.requiresReauthorization == true
+    }
+
+    func useSecretStore(_ store: any SecretStore) { secrets = store; accountChecked = false }
+
+    func configure(from url: URL) throws {
+        guard !signingIn else { throw LentaError.message(L10n.tr("Сначала отмените текущий вход.")) }
+        let file: GoogleClient.File
+        do { file = try JSONDecoder().decode(GoogleClient.File.self, from: BoundedFile.read(url,maximumBytes:64000)) }
+        catch { throw LentaError.message(L10n.tr("Нужен JSON OAuth-клиента типа Desktop app, скачанный из Google Cloud. Этот файл не подходит.")) }
+        guard file.installed.client_id.hasSuffix(".apps.googleusercontent.com") else {
+            throw LentaError.message(L10n.tr("Выберите JSON OAuth-клиента типа Desktop app."))
+        }
+        guard !connected else { throw LentaError.message(L10n.tr("Сначала отключите текущий Google-аккаунт.")) }
+        try secrets.set(JSONEncoder().encode(file.installed), account: "google-client")
+        client = file.installed
+        configured = true
+    }
+
+    @discardableResult private func authorize(folder: Bool, expectedFolder: String? = nil) async throws -> [String] {
+        guard !signingIn else { throw LentaError.message(L10n.tr("Вход уже выполняется.")) }
+        guard let client else { throw LentaError.message(L10n.tr("Сначала загрузите конфигурацию Google OAuth Desktop.")) }
+        // Invalidate a prior refresh before beginning a new grant. A late
+        // result must never overwrite credentials acquired in this sign-in.
+        cancelSignIn()
+        let epoch = generation
+        signingIn = true
+        defer { signingIn = false; receiver?.cancel(); receiver = nil }
+        if !folder { try await verifyOriginalAccountBeforeReconnect() }
+        try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+        let verifier = try Vault.randomKey().base64url + Vault.randomKey().base64url
+        let state = try Vault.randomKey().base64url
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64url
+        let receiver = LoopbackReceiver(expectedState: state)
+        self.receiver = receiver
+        let redirect = try await receiver.start()
+        var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
+        components.queryItems = ["client_id": client.client_id, "redirect_uri": redirect,
+            "response_type": "code", "scope": folder ? "https://www.googleapis.com/auth/drive.file" : Self.scope, "state": state,
+            "code_challenge": challenge, "code_challenge_method": "S256",
+            "access_type": "offline", "prompt": "consent"].map { URLQueryItem(name: $0.key, value: $0.value) }
+        if folder {
+            components.queryItems? += [URLQueryItem(name: "trigger_onepick", value: "true"), URLQueryItem(name: "allow_folder_selection", value: "true"),
+                URLQueryItem(name: "allow_multiple", value: "false"), URLQueryItem(name: "mimetypes", value: "application/vnd.google-apps.folder"),
+                URLQueryItem(name: "include_granted_scopes", value: "false")]
+        }
+        if let expectedFolder, folder { components.queryItems?.append(URLQueryItem(name: "file_ids", value: expectedFolder)) }
+        guard let url = components.url, NSWorkspace.shared.open(url) else {
+            throw LentaError.message(L10n.tr("Не удалось открыть браузер."))
+        }
+        let code = try await receiver.code()
+        var parameters = ["client_id": client.client_id, "code": code, "code_verifier": verifier,
+            "redirect_uri": redirect, "grant_type": "authorization_code"]
+        if let secret = client.client_secret { parameters["client_secret"] = secret }
+        let response = try await exchange(parameters)
+        try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+        let scope: RecoveryScope = folder ? .folder : .account
+        let existing = savedTokens(for: scope)
+        // A grant already rejected by Google is not a usable fallback. A
+        // fresh, explicit account reconnect also requires a new refresh token.
+        let fallback = folder && existing?.requiresReauthorization != true ? existing?.refreshToken : nil
+        guard let refresh = response.refresh_token ?? fallback, !refresh.isEmpty else {
+            throw LentaError.message(L10n.tr("Google не выдал фоновый доступ. Подключите аккаунт заново."))
+        }
+        let newTokens = GoogleTokens(accessToken: response.access_token, refreshToken: refresh,
+            expiresAt: Date().addingTimeInterval(response.expires_in))
+        if folder {
+            try Self.validatePickedFolder(receiver.pickedIDs, expectedID: expectedFolder)
+            let baseAccount = try await currentAccountIdentifier()
+            let folderAccount = try await accountIdentifier(token: newTokens.accessToken)
+            try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+            guard baseAccount == folderAccount else { throw LentaError.message(L10n.tr("Выбрана папка другого Google-аккаунта. Выберите тот же аккаунт, что используется для синхронизации.")) }
+            try bindAccount(baseAccount)
+            try persist(newTokens, scope: .folder)
+            accountChecked = true
+            return receiver.pickedIDs
+        }
+        let id = try await accountIdentifier(token: newTokens.accessToken)
+        try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+        try completeAccountAuthorization(newTokens, accountID: id)
+        return []
+    }
+    func signIn() async throws { _ = try await authorize(folder: false) }
+    // Preflight older credentials that have never been bound to permissionId.
+    // Never replace them with an arbitrary candidate identity merely because
+    // the original grant can no longer prove which account it belonged to.
+    func verifyOriginalAccountBeforeReconnect() async throws {
+        guard connected, try secrets.get("google-account-binding") == nil else { return }
+        let epoch = generation
+        do {
+            let id = try await currentAccountIdentifier()
+            try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+            try bindAccount(id); accountChecked = true
+        } catch let failure as GoogleDriveFailure where failure.requiresReauthorization {
+            throw LentaError.message(L10n.tr("Не удалось подтвердить прежний Google-аккаунт. Повторное подключение остановлено, чтобы не отправить историю в другой аккаунт. Локальная история сохранена."))
+        }
+    }
+    static func validatePickedFolder(_ IDs: [String], expectedID: String?) throws {
+        guard IDs.count == 1 else { throw LentaError.message(L10n.tr("Папка не выбрана. Попробуйте ещё раз.")) }
+        if let expectedID, IDs[0] != expectedID {
+            throw LentaError.message(L10n.tr("Выбрана другая папка Google Drive. Выберите прежнюю папку."))
+        }
+    }
+    func chooseFolder(expectedID: String? = nil) async throws -> String {
+        guard connected else { throw LentaError.message(L10n.tr("Сначала подключите Google Drive.")) }
+        let ids = try await authorize(folder: true, expectedFolder: expectedID)
+        guard let id = ids.first else { throw LentaError.message(L10n.tr("Папка не выбрана.")) }; return id
+    }
+    var hasFolderAccess: Bool { folderTokens != nil }
+    private func accountIdentifier(token: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/about?fields=user(permissionId)")!)
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization"); request.timeoutInterval = 30
+        let (data, response) = try await http.data(for:request,maximumBytes:64000,sameOriginOnly:true)
+        guard let response = response as? HTTPURLResponse else { throw LentaError.message(L10n.tr("Не удалось проверить Google-аккаунт выбранной папки.")) }
+        guard response.statusCode == 200 else { throw GoogleDriveFailure(statusCode: response.statusCode, body: data) }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], let user = object["user"] as? [String: Any],
+              let id = user["permissionId"] as? String, !id.isEmpty, id.utf8.count <= 256 else { throw LentaError.message(L10n.tr("Не удалось проверить Google-аккаунт выбранной папки.")) }
+        return id
+    }
+    private func currentAccountIdentifier() async throws -> String {
+        let original = try await accessToken()
+        do { return try await accountIdentifier(token: original) }
+        catch let failure as GoogleDriveFailure where failure.requiresReauthorization {
+            let refreshed = try await refreshAfterUnauthorized(original, scope: .account)
+            do { return try await accountIdentifier(token: refreshed) }
+            catch let second as GoogleDriveFailure where second.requiresReauthorization {
+                markRecoveryRequired(scope: .account, rejectedToken: refreshed)
+                throw second
+            }
+        }
+    }
+    private func bindAccount(_ id: String) throws {
+        if let stored = try secrets.get("google-account-binding"), stored != Data(id.utf8) {
+            throw LentaError.message(L10n.tr("Выбран другой Google-аккаунт. Эта история уже связана с прежним аккаунтом и не будет отправлена в другой. Подключите прежний аккаунт; раздельные профили будут добавлены отдельно."))
+        }
+        try secrets.set(Data(id.utf8), account: "google-account-binding")
+    }
+    func ensureAccountBinding() async throws {
+        guard !accountRecoveryRequired else { throw GoogleDriveFailure(statusCode: 401, body: Data()) }
+        guard !accountChecked else { return }
+        let epoch = generation
+        let id = try await currentAccountIdentifier()
+        try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+        try bindAccount(id); accountChecked = true
+    }
+    func folderAccessToken() async throws -> String {
+        return try await accessToken(scope: .folder)
+    }
+
+    func accessToken() async throws -> String {
+        return try await accessToken(scope: .account)
+    }
+
+    private func savedTokens(for scope: RecoveryScope) -> GoogleTokens? {
+        scope == .account ? tokens : folderTokens
+    }
+    private func task(for scope: RecoveryScope) -> Task<String, Error>? {
+        scope == .account ? refreshTask : folderRefreshTask
+    }
+    private func setTask(_ task: Task<String, Error>?, for scope: RecoveryScope) {
+        if scope == .account { refreshTask = task } else { folderRefreshTask = task }
+    }
+    private func accessToken(scope: RecoveryScope, rejecting rejectedToken: String? = nil) async throws -> String {
+        guard let client, let tokens = savedTokens(for: scope) else {
+            throw LentaError.message(scope == .account ? L10n.tr("Подключите Google Drive.") : L10n.tr("Выберите папку Google Drive в настройках, чтобы разрешить доступ к ней."))
+        }
+        guard tokens.requiresReauthorization != true else { throw GoogleDriveFailure(statusCode: 401, body: Data()) }
+        if let task = task(for: scope) { return try await task.value }
+        if tokens.expiresAt.timeIntervalSinceNow > 90, rejectedToken == nil || tokens.accessToken != rejectedToken { return tokens.accessToken }
+        let epoch = generation
+        let task = Task<String, Error> { @MainActor in
+            var parameters = ["client_id": client.client_id, "refresh_token": tokens.refreshToken,
+                "grant_type": "refresh_token"]
+            if let secret = client.client_secret { parameters["client_secret"] = secret }
+            let result: TokenResponse
+            do { result = try await exchange(parameters) }
+            catch let failure as TokenEndpointFailure where failure.requiresReauthorization {
+                try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+                markRecoveryRequired(scope: scope, rejectedToken: tokens.accessToken)
+                throw GoogleDriveFailure(statusCode: 401, body: Data())
+            }
+            try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+            try persist(GoogleTokens(accessToken: result.access_token,
+                refreshToken: result.refresh_token ?? tokens.refreshToken,
+                expiresAt: Date().addingTimeInterval(result.expires_in)), scope: scope)
+            return result.access_token
+        }
+        setTask(task, for: scope)
+        defer { if generation == epoch { setTask(nil, for: scope) } }
+        return try await task.value
+    }
+
+    // Google can invalidate an access token before its local expiry. Refresh
+    // only the affected scope, and reuse a token another request just refreshed.
+    func refreshAfterUnauthorized(_ rejectedToken: String, scope: RecoveryScope) async throws -> String {
+        try await accessToken(scope: scope, rejecting: rejectedToken)
+    }
+
+    func markRecoveryRequired(scope: RecoveryScope, rejectedToken: String) {
+        guard var tokens = savedTokens(for: scope), tokens.accessToken == rejectedToken,
+              tokens.requiresReauthorization != true else { return }
+        tokens.requiresReauthorization = true
+        // Keep the existing account, refresh token, local history and location.
+        // If writing the marker fails, still stop retrying during this process.
+        do { try persist(tokens, scope: scope) }
+        catch { setSavedTokens(tokens, scope: scope) }
+    }
+
+    func cancelSignIn() { generation = UUID(); receiver?.cancel(); refreshTask?.cancel(); refreshTask = nil; folderRefreshTask?.cancel(); folderRefreshTask = nil }
+
+    func disconnect() throws {
+        cancelSignIn()
+        accountChecked = false; tokens = nil; folderTokens = nil; connected = false
+        accountRecoveryRequired = false; folderRecoveryRequired = false
+        // Record the user's intent before either file can be left behind.
+        do { try secrets.set(Data([1]), account: Self.signOutMarker) }
+        catch {
+            try? removeSavedGrants()
+            throw error
+        }
+        try removeSavedGrants()
+        // Remote revocation is available from Google Account → Third-party connections.
+    }
+
+    private func removeSavedGrants() throws {
+        var firstError: Error?
+        for name in ["google-tokens", "google-folder-tokens"] {
+            do { try secrets.remove(name) }
+            catch { if firstError == nil { firstError = error } }
+        }
+        if let firstError { throw firstError }
+    }
+
+    /// Commit a freshly authorized and verified account. Only this path clears a sign-out.
+    func completeAccountAuthorization(_ newTokens: GoogleTokens, accountID: String) throws {
+        try bindAccount(accountID)
+        let signedOut = try secrets.get(Self.signOutMarker) != nil
+        if signedOut { try removeSavedGrants() }
+        try writeSavedTokens(newTokens, scope: .account)
+        if signedOut { try secrets.remove(Self.signOutMarker) }
+        setSavedTokens(newTokens, scope: .account)
+        accountChecked = true; connected = true
+    }
+
+    private func setSavedTokens(_ tokens: GoogleTokens, scope: RecoveryScope) {
+        if scope == .account {
+            self.tokens = tokens; accountRecoveryRequired = tokens.requiresReauthorization == true
+        } else {
+            folderTokens = tokens; folderRecoveryRequired = tokens.requiresReauthorization == true
+        }
+    }
+    private func persist(_ tokens: GoogleTokens, scope: RecoveryScope) throws {
+        try writeSavedTokens(tokens, scope: scope)
+        setSavedTokens(tokens, scope: scope)
+    }
+
+    private func writeSavedTokens(_ tokens: GoogleTokens, scope: RecoveryScope) throws {
+        try secrets.set(JSONEncoder().encode(tokens), account: scope == .account ? "google-tokens" : "google-folder-tokens")
+    }
+
+    private struct TokenResponse: Decodable {
+        let access_token: String
+        let refresh_token: String?
+        let expires_in: Double
+    }
+    private struct TokenEndpointFailure: LocalizedError {
+        let requiresReauthorization: Bool
+        let temporary: Bool
+        let clientRejected: Bool
+        private struct Response: Decodable { let error: String }
+        init(statusCode: Int, body: Data) {
+            let code = (try? JSONDecoder().decode(Response.self, from: body))?.error
+            // Invalid/revoked refresh grants require user consent; a temporary
+            // outage or OAuth client-configuration failure is not a revoked grant.
+            clientRejected = code == "invalid_client" || code == "unauthorized_client"
+            requiresReauthorization = code == "invalid_grant" || code == "invalid_token" || (statusCode == 401 && !clientRejected)
+            temporary = statusCode == 429 || (500...599).contains(statusCode) || code == "temporarily_unavailable"
+        }
+        var errorDescription: String? {
+            if temporary { return L10n.tr("Google временно не принимает запросы. Повторите синхронизацию позже.") }
+            if clientRejected { return L10n.tr("OAuth-клиент Google отклонён. Нужна проверка конфигурации приложения разработчиком.") }
+            return L10n.tr("Google не подтвердил доступ. Подключите аккаунт заново.")
+        }
+    }
+    private func exchange(_ parameters: [String: String]) async throws -> TokenResponse {
+        var form = URLComponents()
+        form.queryItems = parameters.map { URLQueryItem(name: $0.key, value: $0.value) }
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = form.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
+        request.timeoutInterval = 30
+        let (data, response) = try await http.data(for:request,maximumBytes:64000,sameOriginOnly:true)
+        guard let http = response as? HTTPURLResponse else {
+            throw LentaError.message(L10n.tr("Google не подтвердил доступ. Подключите аккаунт заново."))
+        }
+        guard http.statusCode == 200 else { throw TokenEndpointFailure(statusCode: http.statusCode, body: data) }
+        guard data.count <= 64000 else { throw HistoryError.oversizedRecord }
+        let result = try JSONDecoder().decode(TokenResponse.self, from: data)
+        guard !result.access_token.isEmpty, result.access_token.utf8.count <= 16384,
+              result.refresh_token.map({ !$0.isEmpty && $0.utf8.count <= 16384 }) ?? true,
+              result.expires_in.isFinite, result.expires_in > 0, result.expires_in <= 31536000 else { throw HistoryError.corruptRecord }
+        return result
+    }
+}
+
+@MainActor private final class LoopbackReceiver {
+    private let expectedState: String
+    private(set) var pickedIDs: [String] = []
+    private var listener: NWListener?
+    private var ready: CheckedContinuation<String, Error>?
+    private var waiting: CheckedContinuation<String, Error>?
+    private var result: Result<String, Error>?
+    private var timeout: Task<Void, Never>?
+    private var port: UInt16 = 0
+    init(expectedState: String) { self.expectedState = expectedState }
+
+    func start() async throws -> String {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        self.listener = listener
+        listener.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    guard let port = listener.port?.rawValue else { return }
+                    self.port = port
+                    self.ready?.resume(returning: "http://127.0.0.1:\(port)/callback"); self.ready = nil
+                case .failed:
+                    self.ready?.resume(throwing: LentaError.message(L10n.tr("Не удалось открыть локальный вход Google."))); self.ready = nil
+                    self.finish(.failure(LentaError.message(L10n.tr("Локальный вход Google прерван."))))
+                default: break
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            Task { @MainActor in self?.read(connection, buffer: Data()) }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            ready = continuation
+            listener.start(queue: .main)
+            timeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.cancel()
+            }
+        }
+    }
+
+    func code() async throws -> String {
+        if let result { return try result.get() }
+        return try await withCheckedThrowingContinuation { waiting = $0 }
+    }
+    func cancel() {
+        ready?.resume(throwing: LentaError.message(L10n.tr("Вход отменён или истекло время ожидания."))); ready = nil
+        finish(.failure(LentaError.message(L10n.tr("Вход отменён или истекло время ожидания."))))
+        timeout?.cancel(); listener?.cancel(); listener = nil
+    }
+    private func finish(_ result: Result<String, Error>) {
+        guard self.result == nil else { return }
+        self.result = result
+        waiting?.resume(with: result); waiting = nil
+        timeout?.cancel()
+    }
+    private func read(_ connection: NWConnection, buffer: Data) {
+        if buffer.isEmpty { connection.start(queue: .main) }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
+            Task { @MainActor in
+                guard let self else { connection.cancel(); return }
+                let bytes = buffer + (data ?? Data())
+                guard bytes.count <= 16384 else { connection.cancel(); return }
+                let text = String(decoding: bytes, as: UTF8.self)
+                guard text.contains("\r\n\r\n") else {
+                    if !done && error == nil { self.read(connection, buffer: bytes) } else { connection.cancel() }
+                    return
+                }
+                do {
+                    switch try OAuthCallback.parse(text, port: self.port, expectedState: self.expectedState) {
+                    case .code(let code):
+                        if let ids = try? OAuthCallback.pickedFileIDs(text, port: self.port, expectedState: self.expectedState) { self.pickedIDs = ids }
+                        self.finish(.success(code)); self.reply(connection, ok: true)
+                    case .denied:
+                        self.finish(.failure(LentaError.message(L10n.tr("Google-вход отменён."))))
+                        self.reply(connection, ok: false)
+                    }
+                } catch { self.reply(connection, ok: false) }
+
+            }
+        }
+    }
+    private func reply(_ connection: NWConnection, ok: Bool) {
+        let body = ok ? L10n.tr("Lenta: вход завершён. Можно закрыть эту вкладку.") : L10n.tr("Lenta: вход отменён или запрос недействителен.")
+        let response = "HTTP/1.1 \(ok ? "200 OK" : "400 Bad Request")\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
+}

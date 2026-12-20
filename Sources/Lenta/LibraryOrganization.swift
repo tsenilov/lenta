@@ -1,0 +1,270 @@
+import AppKit
+import LentaCore
+import SwiftUI
+
+extension SmartCollection {
+    var destination: String { "device:@smart/" + id.uuidString }
+}
+
+extension AppModel {
+    static let inbox = "device:@inbox"
+    var smartCollections: [SmartCollection] { collectionCatalog.organization?.smartCollections ?? [] }
+    func smartCollection(in destination: String, catalog: CollectionCatalog? = nil) -> SmartCollection? {
+        let prefix = "device:@smart/"
+        guard destination.hasPrefix(prefix), let id = UUID(uuidString: String(destination.dropFirst(prefix.count))) else { return nil }
+        return (catalog ?? collectionCatalog).organization?.smartCollection(id: id)
+    }
+    var selectedRule: SmartCollection? {
+        smartCollection(in: section)
+    }
+    var activeRule: SmartCollection? { selectedRule }
+    func saveRule(_ rule: SmartCollection) throws {
+        guard rule.valid else { throw LentaError.message(L10n.tr("Укажите название и хотя бы одно условие поиска.")) }
+        guard !collections.contains(rule.name),
+              !smartCollections.contains(where: { $0.id != rule.id && $0.name == rule.name }) else {
+            throw LentaError.message(L10n.tr("Коллекция с таким названием уже существует."))
+        }
+        try updateOrganization(.save(rule))
+        openSection(rule.destination)
+    }
+    func removeRule(_ rule: SmartCollection) throws {
+        try updateOrganization(.remove(rule.id))
+    }
+    func isPinned(_ id: UUID) -> Bool { collectionCatalog.organization?.isPinned(id) == true }
+    func setPinned(_ id: UUID, _ enabled: Bool) throws {
+        guard let clip = replica.clips[id], !clip.deleted, clip.content != nil else { throw HistoryError.invalidOperation }
+        try updateOrganization(.pin(id, enabled))
+    }
+
+    var inboxClips: [Clip] {
+        let deliveries = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
+        var seen = Set<UUID>()
+        return deliveries.compactMap { item in
+            guard !dismissedDeliveries.contains(item.id), let clip = replica.clips[item.clip], !clip.deleted,
+                  clip.content != nil, seen.insert(clip.id).inserted else { return nil }
+            return clip
+        }
+    }
+
+    func sendCard(_ id: UUID, to target: String) throws {
+        guard canUseGoogleDrive, otherDevices.contains(where: { $0.id == target }),
+              let clip = replica.clips[id], !clip.deleted, clip.content != nil else { throw HistoryError.invalidOperation }
+        try updateOrganization(.send(id, target))
+    }
+    func renameCard(_ id: UUID, to input: String) throws {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count <= 120, !name.contains(where: \.isNewline) else {
+            throw LentaError.message(L10n.tr("Название должно помещаться в одну строку до 120 символов."))
+        }
+        guard let clip = replica.clips[id], !clip.deleted, clip.content != nil else { throw HistoryError.invalidOperation }
+        if name != (clip.title?.value ?? "") { requestChange(.title(name), clip: id) }
+    }
+}
+
+/// A draft never changes the shelf's search or selection. Naming the draft
+/// doesn't invalidate the scan, and the snapshot is taken only after debounce.
+struct SmartMatchPreview: Equatable, Sendable {
+    let query: String
+    let filter: ClipFilter
+    private let revision: Int
+    private let indexReset: Int
+    private let minute: Int
+
+    @MainActor init(_ rule: SmartCollection, model: AppModel, now: Date = Date()) {
+        query = rule.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        filter = rule.filter
+        revision = model.revision
+        indexReset = query.isEmpty ? 0 : model.indexResetRevision
+        minute = filter.period == .all ? 0 : Int(now.timeIntervalSince1970 / 60)
+    }
+
+    struct Result: Sendable {
+        var count = 0
+        var pending = Set<UUID>()
+
+        mutating func include(_ id: UUID, entry: LocalTextIndex.Entry?, clip: Clip?, query: String) {
+            guard pending.remove(id) != nil, let entry, let clip, !clip.deleted,
+                  entry.fingerprint == clip.content?.value.fingerprint else { return }
+            if entry.text.localizedStandardContains(query) { count += 1 }
+        }
+    }
+
+    // Nonisolated async work inherits SwiftUI task cancellation. No sorting,
+    // visible-section projection, or decoded clipboard data on the main actor.
+    func scan(_ records: [UUID: Clip], recognized: [UUID: LocalTextIndex.Entry],
+              unindexed: Set<UUID>, now: Date = Date()) async throws -> Result {
+        let search = AppModel.TextSearch(query: query, recognized: recognized)
+        var result = Result()
+        for clip in records.values {
+            try Task.checkCancellation()
+            guard !clip.deleted, filter.matches(clip, now: now) else { continue }
+            if query.isEmpty || search.matches(clip) { result.count += 1 }
+            else if unindexed.contains(clip.id) { result.pending.insert(clip.id) }
+        }
+        return result
+    }
+}
+
+private struct SmartMatchLabel: View {
+    @ObservedObject var model: AppModel
+    let rule: SmartCollection
+    @State private var completed: SmartMatchPreview?
+    @State private var result = SmartMatchPreview.Result()
+    @State private var indexedDuringScan = Set<UUID>()
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let input = SmartMatchPreview(rule, model: model, now: context.date)
+            HStack(spacing: 4) {
+                Text(L10n.tr("Совпадений: {0}", arguments: [completed == input ? String(result.count) : "…"]))
+                    .monospacedDigit().lineLimit(1).accessibilityIdentifier("lenta.smart.matches")
+                if completed == input && !result.pending.isEmpty {
+                    Image(systemName: "text.viewfinder")
+                        .accessibilityLabel(L10n.tr("Поиск по изображениям пока неполон"))
+                        .help(L10n.tr("Поиск по изображениям пока неполон"))
+                }
+            }.font(.callout).foregroundStyle(.secondary)
+            .onReceive(model.textIndex.indexed) { id in
+                guard !input.query.isEmpty else { return }
+                if completed == input { include(id, in: input) }
+                else { indexedDuringScan.insert(id) }
+            }
+            .task(id: input) {
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                    indexedDuringScan.removeAll()
+                    let index = model.textIndex
+                    let useOCR = !input.query.isEmpty && index.enabled
+                    let snapshot = try await input.scan(model.replica.clips, recognized: useOCR ? index.entries : [:],
+                                                        unindexed: useOCR ? index.unindexedImageIDs : [])
+                    guard !Task.isCancelled, input == SmartMatchPreview(rule, model: model) else { return }
+                    result = snapshot
+                    for id in indexedDuringScan { include(id, in: input) }
+                    indexedDuringScan.removeAll()
+                    completed = input
+                } catch { return }
+            }
+        }
+    }
+
+    private func include(_ id: UUID, in input: SmartMatchPreview) {
+        result.include(id, entry: model.textIndex.entries[id], clip: model.replica.clips[id], query: input.query)
+    }
+}
+
+/// Uses the same filters as the library. Edits stay here until Save.
+struct SmartCollectionEditor: View {
+    @ObservedObject var model: AppModel
+    @State var draft: SmartCollection
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var naming: Bool
+    @State private var error = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label(L10n.tr("Умная коллекция"), systemImage: "folder.badge.gearshape")
+                .font(.title3.weight(.semibold))
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+                GridRow {
+                    Text(L10n.tr("Название"))
+                    TextField(L10n.tr("Название"), text: $draft.name).focused($naming)
+                }
+                GridRow {
+                    Text(L10n.tr("Поиск"))
+                    TextField(L10n.tr("Поиск везде"), text: $draft.query)
+                }
+                GridRow {
+                    Text(L10n.tr("Тип"))
+                    Picker(L10n.tr("Тип"), selection: $draft.filter.type) { FilterTypes() }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GridRow {
+                    Text(L10n.tr("Приложение"))
+                    Picker(L10n.tr("Приложение"), selection: $draft.filter.source) {
+                        Text(L10n.tr("Все приложения")).tag("")
+                        ForEach(model.filterSources, id: \.id) { Text($0.name).tag($0.id) }
+                        if !draft.filter.source.isEmpty && model.library.sources[draft.filter.source] == nil {
+                            Text(draft.filter.source).tag(draft.filter.source)
+                        }
+                    }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GridRow {
+                    Text(L10n.tr("Скопировано"))
+                    Picker(L10n.tr("Скопировано"), selection: $draft.filter.period) { FilterPeriods() }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }.textFieldStyle(.roundedBorder).pickerStyle(.menu)
+            Text(L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.orange) }
+            HStack {
+                SmartMatchLabel(model: model, rule: draft)
+                Spacer()
+                Button(L10n.tr("Отмена")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("Сохранить")) {
+                    do { try model.saveRule(draft); dismiss() }
+                    catch { self.error = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(!draft.valid)
+            }
+        }.frame(width: 380).padding(22).onAppear { naming = true }
+    }
+}
+
+struct FilterTypes: View {
+    var body: some View {
+        Text(L10n.tr("Все типы")).tag(ContentFilter.all)
+        Text(L10n.tr("Текст")).tag(ContentFilter.text)
+        Text(L10n.tr("Изображения")).tag(ContentFilter.images)
+        Text("PDF").tag(ContentFilter.files)
+        Text(L10n.tr("Ссылки")).tag(ContentFilter.links)
+        Text(L10n.tr("Код")).tag(ContentFilter.code)
+    }
+}
+struct FilterPeriods: View {
+    var body: some View {
+        Text(L10n.tr("За всё время")).tag(TimeFilter.all)
+        Text(L10n.tr("За сутки")).tag(TimeFilter.day)
+        Text(L10n.tr("За неделю")).tag(TimeFilter.week)
+        Text(L10n.tr("За месяц")).tag(TimeFilter.month)
+    }
+}
+
+struct SmartDestinations: View {
+    @ObservedObject var model: AppModel
+    var compact = false
+
+    var body: some View {
+        ForEach(model.smartCollections) { rule in
+            SidebarDestination(model: model, title: rule.name, icon: "folder.badge.gearshape", color: .teal,
+                               count: nil, sectionID: rule.destination, acceptsDrop: false, iconsOnly: compact)
+                .contextMenu {
+                    Button(L10n.tr("Изменить условия…")) { model.editingRule = rule }
+                    Button(L10n.tr("Удалить коллекцию…"), role: .destructive) {
+                        let alert = NSAlert()
+                        alert.messageText = L10n.tr("Удалить коллекцию «{0}»?", arguments: [rule.name])
+                        alert.informativeText = L10n.tr("Карточки останутся в истории.")
+                        alert.addButton(withTitle: L10n.tr("Отмена"))
+                        alert.addButton(withTitle: L10n.tr("Удалить"))
+                        if alert.runModal() == .alertSecondButtonReturn {
+                            do { try model.removeRule(rule) } catch { model.error = error.localizedDescription }
+                        }
+                    }
+                }
+        }
+    }
+}
+
+struct InboxDestination: View {
+    @ObservedObject var model: AppModel
+    var compact = false
+    var body: some View {
+        let count = model.inboxClips.count
+        if count > 0 {
+            SidebarDestination(model: model, title: L10n.tr("Входящие"), icon: "tray.and.arrow.down", color: .teal,
+                               count: count, sectionID: AppModel.inbox, acceptsDrop: false, iconsOnly: compact)
+                .contextMenu {
+                    Button(L10n.tr("Убрать из входящих")) {
+                        do { try model.clearInbox() } catch { model.error = error.localizedDescription }
+                    }
+                }
+        }
+    }
+}
