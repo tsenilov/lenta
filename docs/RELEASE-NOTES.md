@@ -1,6 +1,6 @@
-Lenta 0.5.30 · build 50
+Lenta 0.5.31 · build 51
 
-• Check for updates directly from GitHub Releases. No GitHub account or token is required.
-• Choose Check for updates in Settings → Updates, or Check in the sidebar. When a new version is available, choose Update. Sparkle verifies the downloaded archive before Lenta installs it and restarts.
-• Automatic checks are on by default. Turn off Check automatically to check only when you choose.
-• Local clipboard history works offline. To sync with Google Drive, import your own Desktop app OAuth configuration in Settings → Sync.
+• Google Drive sync is easier to set up again. In the official release, open Settings → Sync, choose Sign in with Google and authorize access in your browser.
+• Existing Google connections with valid authorization keep working after the update. If access expires, sign in to the same account to restore it.
+• Local clipboard history works offline. If Google sign-in is unavailable in a local build, use the official release.
+• Public updates continue to work through GitHub Releases. Sparkle verifies the downloaded update archive before installation.

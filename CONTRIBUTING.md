@@ -50,6 +50,21 @@ local changes. To keep your own build, turn off **Check automatically** in
 **Settings → Updates** and rebuild from source when ready. Keep macOS
 protections enabled. See [Security](SECURITY.md) for verification details.
 
+### Google Drive in development builds
+
+The official release includes a Google OAuth Desktop app configuration at
+packaging time. For a build that supports Google sign-in, developers can supply
+the contents of their own Desktop app OAuth configuration in the
+`LENTA_GOOGLE_DESKTOP_CLIENT` environment variable when running the build
+script. Keep the configuration and all resulting account tokens out of source
+files, commits, diagnostics and the shared repository. Use the same client
+across your test Macs because Google Drive’s hidden app data is scoped to the
+OAuth client.
+
+A clean build without a client supports encrypted local history and offers
+the official release for Google sign-in. Existing connections can continue to
+use the client and authorization already saved locally.
+
 ## Choose checks for your change
 
 - **Paste and drag.** Run `sh scripts/verify-named-paste.sh` in a graphical

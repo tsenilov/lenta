@@ -56,8 +56,13 @@ with these requests. Sparkle system profile reporting is disabled.
 
 ## Optional Google Drive connection
 
-Lenta ships without a Google OAuth client. For sync, import your own
-[Desktop app configuration](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac).
+The official signed release includes a Google OAuth Desktop app configuration
+during packaging. The source repository contains no client configuration or user tokens.
+To enable sync, choose [Sign in with Google](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac)
+in Settings → Sync and authorize access in your browser. Google handles account
+authentication. The app stores the resulting access and refresh tokens in its
+encrypted local secrets store. Existing connections with valid authorization
+continue working after an update.
 
 | Action | What leaves your Mac |
 |---|---|

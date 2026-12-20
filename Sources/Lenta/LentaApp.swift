@@ -174,11 +174,13 @@ final class ClipboardPanel: NSPanel {
                       Data(base64Encoded: publicKey)?.count == 32,
                       Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == false,
                       Bundle.main.url(forResource: "GitHubUpdates", withExtension: "json") == nil,
-                      Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") == nil else {
+                      let desktopClient = Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json"),
+                      GoogleOAuth(loadSavedCredentials: false, bundledClientURL: desktopClient).configured,
+                      model.auth.configured else {
                     throw LentaError.message("Unexpected account or update configuration in the public build")
                 }
                 try model.updates.verifyPackagedConfiguration()
-                print("LENTA_INSTALLATION_OK: local storage, public GitHub updates and Sparkle signing configuration")
+                print("LENTA_INSTALLATION_OK: local storage, Google desktop sign-in, public GitHub updates and Sparkle signing configuration")
                 Darwin.exit(0)
             } catch {
                 fputs("LENTA_INSTALLATION_FAILED: \(error.localizedDescription)\n", stderr)
@@ -251,11 +253,11 @@ final class ClipboardPanel: NSPanel {
         panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
         panel.contentView = NSHostingView(rootView: ClipboardView(model: model,
             paste: { [weak self] in self?.paste($0, plain: $1) }, settings: { [weak self] in self?.settings() },
-            connectMac: { [weak self] in self?.showSettings(.sync) },
+            connectMac: { [weak self] in self?.openGoogleConnection() },
             synchronize: { [weak self] in
                 guard let self else { return }
                 if self.model.canUseGoogleDrive { Task { await self.model.synchronize() } }
-                else { self.showSettings(.sync) }
+                else { self.openGoogleConnection() }
             }, showUpdates: { [weak self] in self?.showSettings(.updates) }, sequencePaste: { [weak self] in self?.pasteNextInHistory() },
             pasteSeparated: { [weak self] ids, separator in
                 guard let self else { return }
@@ -591,7 +593,13 @@ final class ClipboardPanel: NSPanel {
     @objc func settings() { showSettings(.general) }
     @objc func googleDriveSettings() { showSettings(.sync) }
 
-    private func showSettings(_ page: PreferencesView.Page, showPasteOptions: Bool = false) {
+    private func openGoogleConnection() {
+        let start = model.auth.configured && !model.auth.connected && !model.auth.signingIn
+        showSettings(.sync, startGoogleSignIn: start)
+    }
+
+    private func showSettings(_ page: PreferencesView.Page, showPasteOptions: Bool = false,
+                              startGoogleSignIn: Bool = false) {
         pasteNotice.dismiss()
         pasteTask?.cancel(); panel.orderOut(nil)
         if settingsWindow == nil {
@@ -601,7 +609,7 @@ final class ClipboardPanel: NSPanel {
             window.minSize = NSSize(width: 600, height: 540)
             window.center(); settingsWindow = window
         }
-        let hosting = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page, showPasteOptions: showPasteOptions))
+        let hosting = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page, showPasteOptions: showPasteOptions, startGoogleSignIn: startGoogleSignIn))
         hosting.sizingOptions = []
         settingsWindow?.contentView = hosting
         NSApp.activate(ignoringOtherApps: true)
@@ -757,7 +765,8 @@ struct ClipboardView: View {
     private var driveActionTitle: String {
         if model.reconnectingGoogleDrive || model.auth.signingIn { return L10n.tr("Настройки Google Drive…") }
         if model.googleRecoveryRequired != nil { return L10n.tr("Восстановить доступ к Google Drive…") }
-        return model.auth.connected ? L10n.tr("Синхронизировать") : L10n.tr("Подключить Google Drive")
+        if model.auth.connected { return L10n.tr("Синхронизировать") }
+        return model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Настройки Google Drive…")
     }
     var body: some View {
         VStack(spacing: 0) {

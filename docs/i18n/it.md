@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>La cronologia degli appunti a portata di mano</strong><br>macOS 14+ · 0.5.30 (50) · GPLv3</p>
+<p align="center"><strong>La cronologia degli appunti a portata di mano</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <strong>Italiano</strong> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -20,9 +20,9 @@ Confronta i temi in anteprima. La prima volta che apri Lenta dalla cartella Appl
 
 ## Privacy
 
-Metti in pausa la registrazione o escludi l’app di origine dal menu di una scheda per le copie successive. All’inizio non ci sono esclusioni. La cronologia locale è cifrata e funziona senza account. Se attivi la sincronizzazione cifrata tra i tuoi Mac, vengono sincronizzati anche i termini di ricerca delle regole salvate. Per sincronizzare con Google Drive serve una configurazione Google OAuth personale.
+Metti in pausa la registrazione o escludi l’app di origine dal menu di una scheda per le copie successive. All’inizio non ci sono esclusioni. La cronologia locale è cifrata e funziona senza account. Se attivi la sincronizzazione cifrata tra i tuoi Mac, vengono sincronizzati anche i termini di ricerca delle regole salvate. Nella versione ufficiale firmata, apri le impostazioni di sincronizzazione, scegli **Accedi con Google** e autorizza l’accesso nel browser. Le connessioni esistenti con autorizzazione valida continuano a funzionare. Se la tua build locale non consente l’accesso, scarica la versione ufficiale qui sotto.
 
-## [Scarica Lenta per macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/Lenta-0.5.30-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/SHA256SUMS)
+## [Scarica Lenta per macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
 
 Estrai il file ZIP e sposta `Lenta.app` in Applicazioni. Se macOS blocca l’apertura, lascia attive le protezioni e compila l’app dai sorgenti.
 

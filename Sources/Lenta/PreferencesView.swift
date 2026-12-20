@@ -1,7 +1,6 @@
 import LentaCore
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct PreferencesView: View {
     @Environment(\.colorScheme) private var scheme
@@ -13,10 +12,10 @@ struct PreferencesView: View {
     @ObservedObject var auth: GoogleOAuth
     @State var page: Page = .general
     var showPasteOptions = false
+    @State var startGoogleSignIn = false
     @State private var deviceNameDraft = ""
     @State private var message = ""
     @State private var isError = false
-    @State private var showGoogleSetup = false
     @State private var showingStorage = false
     @State private var confirmCleanup = false
     @State private var keyboardError: (action: ShortcutAction, message: String)?
@@ -67,11 +66,15 @@ struct PreferencesView: View {
         .tint(model.theme == .system ? nil : style.accent)
         .environment(\.settingsTheme, model.theme)
         .environment(\.locale, L10n.locale)
-        .onAppear { deviceNameDraft = model.deviceName }
+        .onAppear {
+            deviceNameDraft = model.deviceName
+            guard startGoogleSignIn else { return }
+            startGoogleSignIn = false
+            if page == .sync, auth.configured, !auth.connected { connectGoogle() }
+        }
         .onReceive(model.shortcuts.objectWillChange) { model.objectWillChange.send() }
         .onReceive(model.$error) { error in if let error { feedback(error, error: true) } }
         .sheet(isPresented: $showingStorage) { StorageManagementView(model: model) }
-        .sheet(isPresented: $showGoogleSetup) { googleSetup }
     }
 
     private var sidebar: some View {
@@ -323,15 +326,12 @@ struct PreferencesView: View {
                     .buttonStyle(.borderedProminent).disabled(googleBusy)
             }
         } else if auth.configured {
-            Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Подключить Google Drive…")) }
+            Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
         } else {
-            Divider()
-            caption(L10n.tr("Первое подключение требует OAuth-конфигурацию Google Desktop."))
-            PreferenceActions {
-                Button(L10n.tr("Загрузить JSON…")) { importGoogleConfiguration() }.buttonStyle(.borderedProminent).disabled(googleBusy)
-                Button(L10n.tr("Как настроить подключение?")) { showGoogleSetup = true }
-            }
+            Link(L10n.tr("Для входа через Google установите официальную версию Ленты."),
+                 destination: URL(string: "https://github.com/tsenilov/lenta-macos/releases/latest")!)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -417,7 +417,7 @@ struct PreferencesView: View {
                 }
                 Text(model.status).font(.caption).textSelection(.enabled)
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
-            } else if !auth.signingIn && !model.reconnectingGoogleDrive {
+            } else if auth.configured && !auth.signingIn && !model.reconnectingGoogleDrive {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.tr("Имя этого Mac")).font(.callout).foregroundStyle(.secondary)
                     deviceName
@@ -490,21 +490,6 @@ struct PreferencesView: View {
         OCRPreferencesView(index: model.textIndex, schedule: { model.textIndex.schedule(model.library.visible) })
     }
 
-    private var googleSetup: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(L10n.tr("Подключение Google Drive")).font(.title2.weight(.semibold))
-            Text(L10n.tr("Первое подключение требует OAuth-конфигурацию Google Desktop.")).fixedSize(horizontal: false, vertical: true)
-            Text(L10n.tr("1. В Google Cloud создайте проект и включите Google Drive API.\n2. Настройте Google Auth Platform и добавьте свой аккаунт в Test users.\n3. Создайте OAuth client типа Desktop app и скачайте JSON.\n4. Загрузите JSON здесь, затем нажмите «Подключить Google Drive»."))
-                .font(.callout).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Link(L10n.tr("Открыть Google Cloud"), destination: URL(string: "https://console.cloud.google.com/auth/clients")!)
-                Spacer()
-                Button(L10n.tr("Закрыть")) { showGoogleSetup = false }
-                Button(L10n.tr("Загрузить JSON…")) { importGoogleConfiguration() }.buttonStyle(.borderedProminent)
-            }
-        }.padding(24).frame(width: 520)
-    }
-
     private func pageIcon(_ page: Page) -> String {
         switch page { case .general: return "slider.horizontal.3"; case .sync: return "arrow.triangle.2.circlepath"; case .privacy: return "hand.raised"; case .mouse: return "computermouse"; case .keyboard: return "keyboard"; case .data: return "externaldrive"; case .updates: return "arrow.down.circle" }
     }
@@ -550,9 +535,8 @@ struct PreferencesView: View {
     }
 
     private func reconnectGoogle() {
-        guard !googleBusy, !model.temporaryStorage else { return }
+        guard auth.configured, !googleBusy, !model.temporaryStorage else { return }
         page = .sync
-        guard auth.configured else { showGoogleSetup = true; return }
         message = ""
         Task {
             do {
@@ -568,8 +552,7 @@ struct PreferencesView: View {
     }
 
     private func connectGoogle(selectFolder: Bool = false) {
-        guard !googleBusy, !model.temporaryStorage else { return }
-        guard auth.configured else { showGoogleSetup = true; return }
+        guard auth.configured, !googleBusy, !model.temporaryStorage else { return }
         do { try model.saveDeviceName(deviceNameDraft) }
         catch { feedback(error.localizedDescription, error: true); return }
         message = ""
@@ -586,17 +569,6 @@ struct PreferencesView: View {
                 } else { feedback(L10n.tr("Google Drive подключён.")); await model.synchronize() }
             }
             catch { feedback(error.localizedDescription, error: true) }
-        }
-    }
-    private func importGoogleConfiguration() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false; panel.message = L10n.tr("JSON OAuth-клиента Google типа Desktop app")
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in
-                do { try auth.configure(from: url); showGoogleSetup = false; feedback(L10n.tr("Конфигурация загружена. Нажмите «Подключить Google Drive».")) }
-                catch { showGoogleSetup = false; feedback(error.localizedDescription, error: true) }
-            }
         }
     }
     private func feedback(_ value: String, error: Bool = false) { message = value; isError = error }

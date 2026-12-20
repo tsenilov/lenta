@@ -1,6 +1,9 @@
 # Screenshots and video tours
 
-**Lenta 0.5.30 · build 50**
+**Lenta 0.5.31 · build 51**
+
+The Google sign-in screenshots show 0.5.31 (build 51). The other screenshots,
+20 localized shelf previews and both video tours are from 0.5.30 (build 50).
 
 Both tours show native views from isolated test windows. The fixtures use a
 temporary library, a private pasteboard and synthetic examples. The video
@@ -11,6 +14,8 @@ wheel settings and keyboard shortcuts. No desktop or audio is recorded.
 |---|---|
 | [![English preview](media/en/screencast-preview.gif)](media/en/lenta-screencast.mp4) | [![Русское превью](media/ru/screencast-preview.gif)](media/ru/lenta-screencast.mp4) |
 | [MP4](media/en/lenta-screencast.mp4) · [Manifest](media/en/screencast-manifest.json) | [MP4](media/ru/lenta-screencast.mp4) · [Манифест](media/ru/screencast-manifest.json) |
+
+[Sync settings](media/en/sync.png) · [Синхронизация](media/ru/sync.png)
 
 [Update settings](media/en/updates.png) · [Настройки обновлений](media/ru/updates.png)
 

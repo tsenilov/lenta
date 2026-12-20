@@ -19,7 +19,8 @@ final class NativeAccessibilityTests: XCTestCase {
         model.change(.insert(content), clip: UUID())
         let en = L10n.language == .en
         let recordingLabel = model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")
-        let syncLabel = model.auth.connected ? L10n.tr("Синхронизировать") : L10n.tr("Подключить Google Drive")
+        let syncLabel = model.auth.connected ? L10n.tr("Синхронизировать")
+            : model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Настройки Google Drive…")
         let shelf = ClipboardView(model: model, paste: { _,_ in }, settings: {}, connectMac: {}, synchronize: {})
         try await inspect(shelf, name: "panel", helper: helper, expecting: [
             ("AXGroup", "Проверка VoiceOver / AX fixture"),
@@ -49,7 +50,16 @@ final class NativeAccessibilityTests: XCTestCase {
         ])
         let sync = PreferencesView(model: model, auth: model.auth, page: .sync)
         try await inspect(sync, name: "sync", helper: helper, expecting: [
-            ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac"))
+            ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
+            ("AXLink|AXButton", L10n.tr("Для входа через Google установите официальную версию Ленты."))
+        ])
+        let auth = try bundledGoogleAuth(in: root) { _ in
+            XCTFail("Opening settings alone must not start Google sign-in")
+            return false
+        }
+        let ready = PreferencesView(model: model, auth: auth, page: .sync)
+        try await inspect(ready, name: "sync-ready", helper: helper, expecting: [
+            ("AXButton", L10n.tr("Войти через Google"))
         ])
         let updates = UpdatePreferencesView(updater: model.updates)
         try await inspect(updates, name: "updates", helper: helper, expecting: [
@@ -65,6 +75,43 @@ final class NativeAccessibilityTests: XCTestCase {
         try await inspect(updates, name: "ready", helper: helper, expecting: [
             ("AXButton", en ? "Update" : "Обновить")
         ])
+    }
+
+    @MainActor func testExplicitGoogleSignInFromPanelOpensBrowserOnce() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let previousName = UserDefaults.standard.object(forKey: "deviceName")
+        defer {
+            UserDefaults.standard.set(previousName, forKey: "deviceName")
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "panel-sign-in")
+        model.deviceName = "Test Mac"
+        let opened = expectation(description: "Google sign-in started from the panel")
+        opened.assertForOverFulfill = true
+        let auth = try bundledGoogleAuth(in: root) { url in
+            XCTAssertEqual(url.host, "accounts.google.com")
+            opened.fulfill()
+            return false
+        }
+        let view = PreferencesView(model: model, auth: auth, page: .sync, startGoogleSignIn: true)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: view)
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        await fulfillment(of: [opened], timeout: 5)
+        XCTAssertFalse(auth.connected)
+        XCTAssertFalse(auth.signingIn)
+    }
+
+    @MainActor private func bundledGoogleAuth(in root: URL,
+                                             openBrowser: @escaping @MainActor (URL) -> Bool) throws -> GoogleOAuth {
+        let clientURL = root.appendingPathComponent("GoogleOAuth.json")
+        try Data(#"{"installed":{"client_id":"test.apps.googleusercontent.com"}}"#.utf8).write(to: clientURL)
+        return GoogleOAuth(loadSavedCredentials: false, bundledClientURL: clientURL, openBrowser: openBrowser)
     }
 
     @MainActor private func inspect<V: View>(_ view: V, name: String, helper: String,

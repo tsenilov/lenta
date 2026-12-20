@@ -36,7 +36,7 @@ struct SidebarStatusView: View {
             }.buttonStyle(.plain).foregroundStyle(.secondary)
                 .accessibilityLabel(syncLabel)
                 .accessibilityValue(sync.accessibilityValue)
-                .help(sync.help)
+                .help(sync == .local && model.auth.configured ? syncLabel : sync.help)
             if !updates.channelEnabled {
                 Label("Lenta " + updates.currentVersion, systemImage: "desktopcomputer")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -102,7 +102,8 @@ struct SidebarStatusView: View {
         if let scope = model.googleRecoveryRequired {
             return scope == .account ? L10n.tr("Требуется повторный вход") : L10n.tr("Требуется доступ к папке")
         }
-        return model.auth.connected ? "Google Drive" : L10n.tr("Локально")
+        if model.auth.connected || model.auth.signingIn { return "Google Drive" }
+        return model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Локально")
     }
 }
 

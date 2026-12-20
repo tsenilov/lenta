@@ -140,6 +140,28 @@ final class LocalizedMediaTests: XCTestCase {
                           size: NSSize(width: 1130, height: 330), dark: false)
     }
 
+    @MainActor func testGoogleSignInPreview() async throws {
+        guard [.en, .ru].contains(L10n.language) else { return }
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        model.deviceName = "MacBook"
+        let client = root.appendingPathComponent("GoogleOAuth.json")
+        try Data(#"{"installed":{"client_id":"test.apps.googleusercontent.com"}}"#.utf8).write(to: client)
+        let auth = GoogleOAuth(loadSavedCredentials: false, bundledClientURL: client, openBrowser: { _ in
+            XCTFail("Opening the preview must not start sign-in")
+            return false
+        })
+        XCTAssertTrue(auth.configured)
+        let view = PreferencesView(model: model, auth: auth, page: .sync)
+        let output = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("dist/qa")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try await capture(view, to: output.appendingPathComponent("media-" + L10n.language.rawValue + "-sync.png"),
+                          size: NSSize(width: 760, height: 710), dark: false)
+    }
+
     @MainActor private func capture<V:View>(_ root: V, to url: URL, size:NSSize, dark:Bool) async throws {
         let host = NSHostingView(rootView:root.environment(\.locale,L10n.locale)); host.sizingOptions = []
         host.frame = NSRect(origin:.zero,size:size)

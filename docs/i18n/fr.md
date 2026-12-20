@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Le presse-papiers de votre Mac garde le fil</strong><br>macOS 14+ · 0.5.30 (50) · GPLv3</p>
+<p align="center"><strong>Le presse-papiers de votre Mac garde le fil</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <strong>Français</strong> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -20,9 +20,9 @@ Comparez les thèmes grâce à l’aperçu. Au premier lancement depuis le dossi
 
 ## Confidentialité
 
-Suspendez l’enregistrement ou excluez l’application d’origine depuis le menu d’une fiche pour les prochaines copies. Aucune application n’est exclue par défaut. L’historique local est chiffré et fonctionne sans compte. Si vous activez la synchronisation chiffrée entre vos Mac, elle inclut les termes de recherche des règles enregistrées. La synchronisation avec Google Drive nécessite votre propre configuration Google OAuth.
+Suspendez l’enregistrement ou excluez l’application d’origine depuis le menu d’une fiche pour les prochaines copies. Aucune application n’est exclue par défaut. L’historique local est chiffré et fonctionne sans compte. Si vous activez la synchronisation chiffrée entre vos Mac, elle inclut les termes de recherche des règles enregistrées. Dans la version officielle signée, ouvrez les réglages de synchronisation, choisissez **Se connecter avec Google** et autorisez l’accès dans le navigateur. Les connexions existantes dont l’autorisation est valide continuent de fonctionner. Si votre version compilée localement ne permet pas la connexion, téléchargez la version officielle ci-dessous.
 
-## [Télécharger Lenta pour macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/Lenta-0.5.30-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/SHA256SUMS)
+## [Télécharger Lenta pour macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
 
 Décompressez l’archive ZIP et placez `Lenta.app` dans Applications. Si macOS bloque l’ouverture, laissez les protections activées et compilez l’app à partir du code source.
 

@@ -55,6 +55,64 @@ final class GoogleDisconnectTests: XCTestCase {
     private let unrelated = "unrelated-setting"
     private let originalID = "test-account"
 
+    @MainActor func testFreshSignInAndLegacyReconnectOpenGoogleWithPKCE() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"{"installed":{"client_id":"bundle.apps.googleusercontent.com","client_secret":"fixture"}}"#.utf8).write(to: url)
+        let (legacy, signedIn) = try fixture()
+        try signedIn.disconnect()
+
+        for (store, expectedClient) in [(GoogleDisconnectStore([:]), "bundle"), (legacy, "fixture")] {
+            var opened: URL?
+            let auth = GoogleOAuth(bundledClientURL: url, secrets: store, session: offlineSession()) {
+                opened = $0
+                return false // Stop before opening a browser or exchanging credentials.
+            }
+            XCTAssertTrue(auth.configured)
+            XCTAssertFalse(auth.connected)
+            do { try await auth.signIn(); XCTFail("Browser stub should stop sign-in") }
+            catch { XCTAssertEqual(error.localizedDescription, L10n.tr("Не удалось открыть браузер.")) }
+            let target = try XCTUnwrap(opened)
+            XCTAssertEqual(target.scheme, "https")
+            XCTAssertEqual(target.host, "accounts.google.com")
+            XCTAssertEqual(target.path, "/o/oauth2/v2/auth")
+            let items = try XCTUnwrap(URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems)
+            func value(_ key: String) -> String? { items.first { $0.name == key }?.value }
+            XCTAssertEqual(value("client_id"), expectedClient + ".apps.googleusercontent.com")
+            XCTAssertEqual(value("response_type"), "code")
+            XCTAssertEqual(value("scope"), GoogleOAuth.scope)
+            XCTAssertEqual(value("access_type"), "offline")
+            XCTAssertEqual(value("code_challenge_method"), "S256")
+            XCTAssertEqual(value("code_challenge")?.count, 43)
+            XCTAssertEqual(value("state")?.count, 43)
+            XCTAssertNil(value("client_secret"))
+            XCTAssertNil(value("code_verifier"))
+            let redirect = try XCTUnwrap(value("redirect_uri").flatMap { URL(string: $0) })
+            XCTAssertEqual(redirect.scheme, "http")
+            XCTAssertEqual(redirect.host, "127.0.0.1")
+            XCTAssertNotNil(redirect.port)
+            XCTAssertEqual(redirect.path, "/callback")
+            XCTAssertFalse(auth.signingIn)
+            XCTAssertNil(store.records[account])
+        }
+        XCTAssertNotNil(legacy.records[marker])
+        assertPreservedSettings(legacy)
+    }
+
+    @MainActor func testUnreadableLegacyClientCannotPairExistingGrantsWithTheBundle() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(#"{"installed":{"client_id":"bundle.apps.googleusercontent.com"}}"#.utf8).write(to: url)
+        let (store, _) = try fixture()
+        store.failures = [.get("google-client")]
+        let auth = GoogleOAuth(bundledClientURL: url, secrets: store, session: offlineSession())
+        XCTAssertFalse(auth.configured)
+        XCTAssertFalse(auth.connected)
+        XCTAssertFalse(auth.hasFolderAccess)
+        XCTAssertNotNil(store.records[account])
+        XCTAssertNotNil(store.records[folder])
+    }
+
     @MainActor func testPartialDisconnectLeavesLocalHistoryAndClearsStaleSyncState() async throws {
         for failure in [GoogleDisconnectStore.Operation.remove(account), .remove(folder), .set(marker)] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

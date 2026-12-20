@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Only the packaging step needs the optional developer-supplied desktop client.
+desktop_client="${LENTA_GOOGLE_DESKTOP_CLIENT:-}"
+unset LENTA_GOOGLE_DESKTOP_CLIENT
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "Lenta requires macOS and Xcode. This host cannot build AppKit."
   exit 1
@@ -177,6 +180,10 @@ if info.get("SUPublicEDKey") != Path("Config/update-public-key.txt").read_text()
 if any(p.name.lower() in {"googleoauth.json", "githubupdates.json"} for p in app.rglob("*")):
     raise SystemExit("Unexpected bundled credentials in local build.")
 PYLOCAL
+if [[ -n "$desktop_client" ]]; then
+  LENTA_GOOGLE_DESKTOP_CLIENT="$desktop_client" python3 -I -B scripts/package-google-client.py "$app_dir"
+fi
+unset desktop_client
 bash scripts/sign-app.sh "$app_dir"
 # Preserve executable modes and app metadata inside a distributable ZIP.
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$PWD/dist/Lenta-${version}-macOS.zip"

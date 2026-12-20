@@ -15,6 +15,46 @@ private final class OAuthTestHTTP: URLProtocol {
     override func stopLoading() {}
 }
 final class OAuthSecurityTests: XCTestCase {
+    @MainActor func testLegacyAccountAndFolderRefreshWithTheirOriginalClient() async throws {
+        for hasPersonalClient in [false, true] {
+            let store = MemorySecretStore()
+            if hasPersonalClient {
+                let client = GoogleClient(client_id: "personal.apps.googleusercontent.com", client_secret: "legacy")
+                try store.set(JSONEncoder().encode(client), account: "google-client")
+            }
+            let folder = GoogleTokens(accessToken: "folder", refreshToken: "folder-refresh", expiresAt: .distantPast)
+            try store.set(JSONEncoder().encode(folder), account: "google-folder-tokens")
+            let oauth = try auth(store, expires: .distantPast)
+            XCTAssertTrue(oauth.connected)
+            XCTAssertTrue(oauth.hasFolderAccess)
+            var forms: [Set<String>] = []
+            OAuthTestHTTP.reply = { request in
+                XCTAssertEqual(request.url?.absoluteString, "https://oauth2.googleapis.com/token")
+                var data = request.httpBody ?? Data()
+                if let stream = request.httpBodyStream, data.isEmpty {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 1024)
+                    while true {
+                        let count = stream.read(&buffer, maxLength: buffer.count)
+                        guard count > 0 else { break }
+                        data.append(buffer, count: count)
+                    }
+                }
+                forms.append(Set(String(decoding: data, as: UTF8.self).components(separatedBy: "&")))
+                return (200, Data(#"{"access_token":"fresh","expires_in":3600}"#.utf8))
+            }
+            _ = try await oauth.accessToken()
+            _ = try await oauth.folderAccessToken()
+            let client: Set<String> = hasPersonalClient
+                ? ["client_id=personal.apps.googleusercontent.com", "client_secret=legacy"]
+                : ["client_id=test.apps.googleusercontent.com"]
+            XCTAssertEqual(forms, ["test-refresh", "folder-refresh"].map {
+                client.union(["refresh_token=" + $0, "grant_type=refresh_token"])
+            })
+        }
+    }
+
     @MainActor func testOversizedTokenAndAccountResponsesDoNotChangeSavedCredentials() async throws {
         let store = MemorySecretStore(), oauth = try auth(store, expires: .distantPast)
         let before = try store.get("google-tokens")

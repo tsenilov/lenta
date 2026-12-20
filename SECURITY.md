@@ -23,8 +23,13 @@ an Apple Developer ID signature or Apple notarization. Local builds use an
 ad hoc code signature by default. Keep macOS protections enabled. Stop if
 signature verification fails.
 
-The app ships without Google OAuth credentials. Review the
-[privacy guide](PRIVACY.md) for network requests, local storage and Drive sync.
+The official signed app includes its Google OAuth Desktop app configuration
+at packaging time. Client configuration and account tokens are kept out of the
+source repository. Google sign-in uses the system browser and the OAuth
+authorization-code flow with PKCE and a state check on the local callback.
+Account tokens are stored in the encrypted local secrets store. A source build
+without a configured client offers the official release for Google sign-in.
+Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
 
 ## Trust boundaries
 

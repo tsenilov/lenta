@@ -419,15 +419,15 @@ final class NativeTests: XCTestCase {
         let auth = GoogleOAuth(loadSavedCredentials: false)
         XCTAssertFalse(auth.configured); XCTAssertFalse(auth.connected)
         do { try await auth.signIn(); XCTFail("Expected configuration error") }
-        catch { XCTAssertTrue(error.localizedDescription.contains("конфигурацию")) }
+        catch { XCTAssertEqual(error.localizedDescription, L10n.tr("Для входа через Google установите официальную версию Ленты.")) }
         XCTAssertFalse(auth.signingIn)
     }
-    @MainActor func testInvalidGoogleConfigurationDoesNotChangeState() throws {
+    @MainActor func testBundledWebClientDoesNotEnableGoogleSignIn() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: url) }
         try Data("{\"web\":{\"client_id\":\"invalid\"}}".utf8).write(to: url)
-        let auth = GoogleOAuth(loadSavedCredentials: false)
-        XCTAssertThrowsError(try auth.configure(from: url)); XCTAssertFalse(auth.configured); XCTAssertFalse(auth.signingIn)
+        let auth = GoogleOAuth(loadSavedCredentials: false, bundledClientURL: url)
+        XCTAssertFalse(auth.configured); XCTAssertFalse(auth.signingIn)
     }
     @MainActor func testNativeWheelReversePreservesFractionalFieldsAndOtherFlags() throws {
         let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: 3, wheel2: -2, wheel3: 0))

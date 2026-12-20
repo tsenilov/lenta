@@ -2,13 +2,13 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.30 · build 50**
+**Lenta 0.5.31 · build 51**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
 ## 1. Start with local history
 
-1. On macOS 14 or later, download the [app ZIP](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/Lenta-0.5.30-macOS.zip) and [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/SHA256SUMS). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
+1. On macOS 14 or later, download the [app ZIP](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) and [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
 2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS blocks launch, keep its protections enabled and [build from reviewed source](../CONTRIBUTING.md#build-the-app).
 3. Choose **Start recording**. Copy a test sentence, press **⌃⌘V**, select the card and press **Return**. If prompted, finish with **⌘V**.
 
@@ -258,12 +258,15 @@ Manual deletion from the shelf keeps an encrypted copy on this Mac for seven day
 
 ## 10. Connect Google Drive and another Mac
 
-Sync requires your own Google OAuth configuration. Lenta ships without one.
+Google Drive sync is optional. The official release supports direct Google sign-in.
 
-1. Create a project in [Google Cloud](https://console.cloud.google.com/auth/clients) and enable the Google Drive API.
-2. Set up the consent screen in Google Auth Platform. In testing mode, add your account under **Test users**.
-3. Create a **Desktop app** OAuth client and download the JSON file. Keep this file private.
-4. In **Settings → Sync**, choose **Import JSON…**, select the file and choose **Connect Google Drive…**. Use the same project and account on each Mac.
+1. Open **Settings → Sync** and give your Mac a recognizable name.
+2. Choose **Sign in with Google**.
+3. Select your Google account in the browser, authorize access and return to Lenta. Use the same account on each Mac.
+
+![Sync settings with Google sign-in](media/en/sync.png)
+
+When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.31). Local history stays available offline.
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Clearing the inbox keeps the original cards. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
@@ -392,10 +395,11 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 |---|---|
 | Card copies but does not paste | Check Accessibility, focus the target app, release shortcut keys; try manual ⌘V |
 | A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
+| Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.31). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |
 | Google 403 | Status alone does not reveal the reason. Record app version and the visible message; do not assume reconnecting solves it |
 | permission/scope denial | Recheck folder access; reselect the same folder or renew the requested consent as directed |
-| rate/storage/API/Workspace restriction | Follow the specific remedy; a rate limit needs time, storage needs available capacity, disabled API needs project configuration, Workspace policy needs its administrator |
+| rate/storage/API/Workspace restriction | Follow the specific remedy; a rate limit needs time, storage needs available capacity, and Workspace policy needs its administrator. Report persistent API errors to the maintainer |
 | Restore says the history changed | Pause recording and retry after sync finishes |
 | No picture from an HTML copy | The source may have supplied URLs without image bytes; Lenta does not fetch them automatically |
 

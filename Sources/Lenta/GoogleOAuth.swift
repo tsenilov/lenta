@@ -27,7 +27,7 @@ struct GoogleTokens: Codable {
     enum RecoveryScope: Equatable { case account, folder }
     @Published var connected = false
     @Published var signingIn = false
-    @Published private(set) var configured = false
+    var configured: Bool { client != nil }
     @Published private(set) var accountRecoveryRequired = false
     @Published private(set) var folderRecoveryRequired = false
     var recoveryRequired: RecoveryScope? {
@@ -36,7 +36,8 @@ struct GoogleTokens: Codable {
         return nil
     }
     private var secrets: any SecretStore
-    private var client: GoogleClient?
+    private let client: GoogleClient?
+    private let openBrowser: @MainActor (URL) -> Bool
     private var tokens: GoogleTokens?
     private var folderTokens: GoogleTokens?
     private var folderRefreshTask: Task<String, Error>?
@@ -52,49 +53,47 @@ struct GoogleTokens: Codable {
     static let scope = "https://www.googleapis.com/auth/drive.appdata"
     private static let signOutMarker = "google-signed-out"
 
-    init(loadSavedCredentials: Bool = true, bundledClientURL: URL? = nil, secrets: (any SecretStore)? = nil, session: URLSession = .shared) {
-        self.secrets = secrets ?? MemorySecretStore(); self.http = BoundedHTTP(configuration:session.configuration)
-        if let url = bundledClientURL ?? (loadSavedCredentials ? Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") : nil),
-           let data = try? BoundedFile.read(url,maximumBytes:64000), let file = try? JSONDecoder().decode(GoogleClient.File.self, from: data),
-           file.installed.client_id.hasSuffix(".apps.googleusercontent.com") {
-            client = file.installed; configured = true
-        }
+    init(loadSavedCredentials: Bool = true, bundledClientURL: URL? = nil, secrets: (any SecretStore)? = nil,
+         session: URLSession = .shared, openBrowser: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+        let store = secrets ?? MemorySecretStore()
+        self.secrets = store
+        self.http = BoundedHTTP(configuration: session.configuration)
+        self.openBrowser = openBrowser
+        let url = bundledClientURL ?? (loadSavedCredentials ? Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") : nil)
+        client = try? Self.loadClient(from: loadSavedCredentials ? store : nil, bundledURL: url)
         guard loadSavedCredentials else { return }
-        // No token or client contents are logged or shown in the UI.
-        if client == nil, let data = try? self.secrets.get("google-client") { client = try? JSONDecoder().decode(GoogleClient.self, from: data) }
-        configured = client != nil
         do {
             if try self.secrets.get(Self.signOutMarker) != nil {
                 try? removeSavedGrants()
                 return
             }
         } catch { return }
+        guard configured else { return }
         if let data = try? self.secrets.get("google-tokens") { tokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
         if let data = try? self.secrets.get("google-folder-tokens") { folderTokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
-        connected = client != nil && tokens != nil
+        connected = tokens != nil
         accountRecoveryRequired = connected && tokens?.requiresReauthorization == true
         folderRecoveryRequired = connected && folderTokens?.requiresReauthorization == true
     }
 
     func useSecretStore(_ store: any SecretStore) { secrets = store; accountChecked = false }
 
-    func configure(from url: URL) throws {
-        guard !signingIn else { throw LentaError.message(L10n.tr("Сначала отмените текущий вход.")) }
-        let file: GoogleClient.File
-        do { file = try JSONDecoder().decode(GoogleClient.File.self, from: BoundedFile.read(url,maximumBytes:64000)) }
-        catch { throw LentaError.message(L10n.tr("Нужен JSON OAuth-клиента типа Desktop app, скачанный из Google Cloud. Этот файл не подходит.")) }
-        guard file.installed.client_id.hasSuffix(".apps.googleusercontent.com") else {
-            throw LentaError.message(L10n.tr("Выберите JSON OAuth-клиента типа Desktop app."))
-        }
-        guard !connected else { throw LentaError.message(L10n.tr("Сначала отключите текущий Google-аккаунт.")) }
-        try secrets.set(JSONEncoder().encode(file.installed), account: "google-client")
-        client = file.installed
-        configured = true
+    private static func loadClient(from store: (any SecretStore)?, bundledURL: URL?) throws -> GoogleClient? {
+        // Refresh tokens and Drive app data belong to the original OAuth client.
+        // Fall back to the bundle only when there is no saved client, never on a read error.
+        let candidate: GoogleClient
+        if let data = try store?.get("google-client") {
+            candidate = try JSONDecoder().decode(GoogleClient.self, from: data)
+        } else if let bundledURL {
+            let data = try BoundedFile.read(bundledURL, maximumBytes: 64000)
+            candidate = try JSONDecoder().decode(GoogleClient.File.self, from: data).installed
+        } else { return nil }
+        return candidate.client_id.hasSuffix(".apps.googleusercontent.com") ? candidate : nil
     }
 
     @discardableResult private func authorize(folder: Bool, expectedFolder: String? = nil) async throws -> [String] {
         guard !signingIn else { throw LentaError.message(L10n.tr("Вход уже выполняется.")) }
-        guard let client else { throw LentaError.message(L10n.tr("Сначала загрузите конфигурацию Google OAuth Desktop.")) }
+        guard let client else { throw LentaError.message(L10n.tr("Для входа через Google установите официальную версию Ленты.")) }
         // Invalidate a prior refresh before beginning a new grant. A late
         // result must never overwrite credentials acquired in this sign-in.
         cancelSignIn()
@@ -120,7 +119,7 @@ struct GoogleTokens: Codable {
                 URLQueryItem(name: "include_granted_scopes", value: "false")]
         }
         if let expectedFolder, folder { components.queryItems?.append(URLQueryItem(name: "file_ids", value: expectedFolder)) }
-        guard let url = components.url, NSWorkspace.shared.open(url) else {
+        guard let url = components.url, openBrowser(url) else {
             throw LentaError.message(L10n.tr("Не удалось открыть браузер."))
         }
         let code = try await receiver.code()

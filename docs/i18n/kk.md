@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Алмасу буферінің тарихы әрдайым қолыңызда</strong><br>macOS 14+ · 0.5.30 (50) · GPLv3</p>
+<p align="center"><strong>Алмасу буферінің тарихы әрдайым қолыңызда</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <strong>Қазақша</strong></p>
 
@@ -20,9 +20,9 @@
 
 ## Құпиялылық
 
-Жазуды кідіртуге немесе карточка мәзірінен дерек көшірілген қолданбаны ерекшеліктер тізіміне қосуға болады. Осыдан кейін сол қолданбадан көшірілген деректер жазылмайды. Бастапқыда тізім бос. Жергілікті тарих шифрланады және оны тіркелгісіз пайдалануға болады. Mac компьютерлері арасында шифрланған синхрондауды қоссаңыз, сақталған ережелердегі іздеу сөздері де синхрондалады. Google Drive арқылы синхрондау үшін жеке Google OAuth конфигурациясы қажет.
+Жазуды кідіртуге немесе карточка мәзірінен дерек көшірілген қолданбаны ерекшеліктер тізіміне қосуға болады. Осыдан кейін сол қолданбадан көшірілген деректер жазылмайды. Бастапқыда тізім бос. Жергілікті тарих шифрланады және оны тіркелгісіз пайдалануға болады. Mac компьютерлері арасында шифрланған синхрондауды қоссаңыз, сақталған ережелердегі іздеу сөздері де синхрондалады. Қолтаңбасы бар ресми нұсқада синхрондау баптауларын ашып, **Google арқылы кіру** пәрменін таңдаңыз да, браузерде рұқсат беріңіз. Рұқсаты жарамды бұрыннан қосылған тіркелгілер жұмысын жалғастырады. Жергілікті жинақта кіру мүмкіндігі болмаса, төмендегі ресми нұсқаны жүктеп алыңыз.
 
-## [macOS үшін Lenta қолданбасын жүктеп алу](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/Lenta-0.5.30-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.30/SHA256SUMS)
+## [macOS үшін Lenta қолданбасын жүктеп алу](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
 
 ZIP архивін ашып, `Lenta.app` файлын «Қолданбалар» қалтасына жылжытыңыз. macOS іске қосуға тыйым салса, қорғанысты өшірмей, қолданбаны бастапқы кодтан құрастырыңыз.
 
