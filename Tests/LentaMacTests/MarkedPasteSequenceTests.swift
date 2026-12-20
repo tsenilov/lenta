@@ -88,7 +88,25 @@ final class MarkedPasteSequenceTests: XCTestCase {
             XCTAssertEqual(sent, board.changeCount)
             board.clearContents()
             XCTAssertNotEqual(sent, board.changeCount)
-            XCTAssertEqual(model.prepareNextSequenceEntry(), entry)
+            XCTAssertNil(model.sequenceSelectionID)
+        }
+    }
+
+    @MainActor func testInternalCopyDoesNotHideExternalChangeBetweenCapturePolls() async throws {
+        try await withSelection { model, board, _ in
+            model.startMarkedSequence()
+            let card = try XCTUnwrap(model.nextSequenceClip)
+            XCTAssertTrue(model.copy(card))
+            XCTAssertNotNil(model.sequenceSelectionID)
+            let previous = Set(model.replica.clips.keys)
+            board.clearContents()
+            XCTAssertTrue(board.setString("Ignored", forType: .string))
+            XCTAssertTrue(board.setString("1", forType: .init("org.nspasteboard.ConcealedType")))
+            XCTAssertTrue(model.copy(card))
+            XCTAssertNil(model.sequenceSelectionID)
+            XCTAssertEqual(model.sequenceRemaining, 0)
+            model.capture(sourceApplication: nil)
+            XCTAssertEqual(Set(model.replica.clips.keys), previous)
         }
     }
 

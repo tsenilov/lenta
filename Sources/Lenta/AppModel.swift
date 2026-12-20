@@ -2046,9 +2046,15 @@ import UniformTypeIdentifiers
         if clips.count == 1, clips.first?.content?.value.fingerprint == CardTextTools.transientFingerprint {
             items.first?.setString("1", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         }
-        if let expectedChangeCount, pb.changeCount != expectedChangeCount {
+        let currentVersion = pb.changeCount
+        if let expectedChangeCount, currentVersion != expectedChangeCount {
             status = L10n.tr("Буфер изменился до вставки. Повторите команду.")
             return nil
+        }
+        // A manual copy can overtake the capture timer. Do not mask an intervening
+        // external change by adopting the version of our own new write.
+        if sequenceSelectionID != nil, currentVersion != selectionPasteboardVersion {
+            restartPasteSequence()
         }
         pb.clearContents()
         guard pb.writeObjects(items) else { error = L10n.tr("Не удалось записать содержимое в буфер обмена."); return nil }
