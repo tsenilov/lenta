@@ -1,45 +1,57 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Le presse-papiers de votre Mac garde le fil</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <strong>Français</strong> · <a href="../LANGUAGES.md">Autres langues</a></p>
+<p align="center"><strong>Recherchez dans l’historique du presse-papiers</strong><br>Retrouvez et collez les textes, liens, images et PDF que vous avez copiés. Lenta fonctionne hors ligne, sans compte.</p>
 
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <strong>Français</strong> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
+<p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Télécharger pour Mac</strong></a> · <a href="#installation">Installation</a> · <a href="https://tsenilov.github.io/lenta/">Site web</a> · <a href="../USER-GUIDE.md">Guide en anglais</a></p>
 
-Un lien copié hier, une phrase à citer, une image à envoyer… Lenta réunit textes, liens, images et PDF sous forme de fiches en bas de l’écran.
+<p align="center">Gratuit · macOS 14 ou version ultérieure · Apple Silicon et Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.35">0.5.35</a> · <a href="../../LICENSE">GPLv3</a></p>
 
-Choisissez <strong>Démarrer l’enregistrement</strong> et copiez un élément. Ouvrez le panneau avec <kbd>⌃⌘V</kbd>. La barre d’espace affiche un aperçu et <kbd>⌘1–9</kbd> permet de coller l’une des neuf premières fiches. Sans autorisation d’accessibilité, terminez avec <kbd>⌘V</kbd>.
+[![Lenta en action. Recherche dans l’historique, regroupement des billets de train et collage d’une fiche](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
-[![Lenta · Le presse-papiers de votre Mac garde le fil](../media/guides/fr.png)](../media/guides/fr.png)
+<p align="center"><a href="https://tsenilov.github.io/lenta/#demo">Démo en anglais · 20 s</a> · <a href="../media/en/lenta-screencast.mp4">Visite guidée en anglais · 67 s</a> · <a href="../media/guides/fr.png">Capture en français</a></p>
 
-[Mode sombre](../media/en/panel-dark.png) · [Barre compacte](../media/en/panel-compact.png) · [Réglages](../media/en/settings.png) · [Vidéo (EN)](https://tsenilov.github.io/lenta/#demo) · [Vidéo (RU)](https://tsenilov.github.io/lenta/ru.html#demo)
+## Installation
 
-## Retrouver les liens de la semaine
+1. Téléchargez l’archive ZIP et le fichier `SHA256SUMS` de la [même version](https://github.com/tsenilov/lenta/releases/latest). Dans Terminal, placez-vous dans leur dossier et exécutez `shasum -a 256 -c SHA256SUMS`. Continuez uniquement si la mention `OK` apparaît à côté du nom de l’archive.
+2. Décompressez l’archive, placez `Lenta.app` dans le dossier Applications, ouvrez l’app et choisissez **Démarrer l’enregistrement**.
+3. Pour le collage automatique, autorisez Lenta dans **Accessibilité**. Sans cette autorisation, sélectionnez une fiche puis appuyez sur <kbd>⌘V</kbd>.
 
-Enregistrez les filtres « liens » et « sept derniers jours » dans une **collection intelligente**. Elle se met à jour au fil des jours. Consultez le nombre de résultats et affinez votre recherche dans la collection sans modifier ses règles.
+> [!IMPORTANT]
+> **Premier lancement.** Cette version n’a ni signature Apple Developer ID ni notarisation par Apple. Si macOS ne peut pas vérifier l’identité du développeur, vérifiez le fichier et assurez-vous que sa source est fiable. Après avoir essayé d’ouvrir Lenta, allez dans **Réglages Système → Confidentialité et sécurité** et choisissez **Ouvrir quand même** si cette option est proposée pour Lenta. Si macOS signale un logiciel malveillant ou une app endommagée, arrêtez l’installation. [Guide d’Apple](https://support.apple.com/fr-fr/102445).
 
-Comparez les thèmes grâce à l’aperçu. Au premier lancement depuis le dossier Applications, Lenta active l’ouverture à la connexion. Vous pouvez la désactiver sur chaque Mac.
+Pour mettre Lenta à jour, ouvrez **Réglages → Mises à jour**, puis cliquez sur **Rechercher des mises à jour** et **Mettre à jour**. Sparkle vérifie la signature de la mise à jour. Aucun compte GitHub n’est nécessaire.
 
-## Confidentialité
+## Premiers pas
 
-Suspendez l’enregistrement ou excluez l’application d’origine depuis le menu d’une fiche pour les prochaines copies. Aucune application n’est exclue par défaut. L’historique local est chiffré et fonctionne sans compte. Si vous activez la synchronisation chiffrée entre vos Mac, elle inclut les termes de recherche des règles enregistrées. Dans la version officielle signée, ouvrez les réglages de synchronisation, choisissez **Se connecter avec Google** et autorisez l’accès dans le navigateur. Les connexions existantes dont l’autorisation est valide continuent de fonctionner. Si votre version compilée localement ne permet pas la connexion, téléchargez la version officielle ci-dessous.
+Vous avez copié autre chose à la place d’un lien dont vous avez encore besoin ? Appuyez sur <kbd>⌃⌘V</kbd>, saisissez une partie de l’adresse et appuyez sur <kbd>Retour</kbd> pour coller le lien.
 
-Dans chaque dossier Google Drive sélectionné manuellement, comparez les codes de jumelage et approuvez l’échange de clés sur les deux Mac. Les anciennes versions peuvent distribuer les clés automatiquement. Les aperçus proviennent de la version 0.5.35. Les dossiers partagés nécessitent aussi une confirmation de confiance. Dans le stockage masqué par défaut, l’échange est automatique.
+| Action | Raccourci par défaut |
+| --- | --- |
+| Ouvrir Lenta | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>V</kbd> |
+| Sélectionner une fiche | <kbd>←</kbd> <kbd>→</kbd> |
+| Afficher le contenu complet | <kbd>Espace</kbd> |
+| Coller la sélection | <kbd>Retour</kbd> |
+| Coller l’une des neuf premières fiches | <kbd>⌘</kbd> <kbd>1–9</kbd> |
 
-## [Télécharger Lenta pour macOS](https://github.com/tsenilov/lenta/releases/latest)
+## Collections intelligentes
 
-Décompressez l’archive ZIP et placez `Lenta.app` dans Applications. Si macOS bloque l’ouverture, laissez les protections activées et compilez l’app à partir du code source.
+Créez une collection intelligente « Billets » avec le mot-clé « billet ». Lenta rassemble les fiches correspondantes et ajoute les nouvelles au fil de vos copies. Dans cette collection, recherchez « Porto » pour retrouver les billets qui concernent cette ville.
 
-Lenta recherche automatiquement les nouvelles versions sur GitHub sans jeton. Pour installer une mise à jour, cliquez sur **Mettre à jour**.
+[![Trois billets de train dans une collection intelligente](../media/en/porto-tickets.png)](../media/en/porto-tickets.png)
 
-**Réglages → Mises à jour** · Rechercher des mises à jour · Vérifier automatiquement
+Pour conserver une fiche lors du nettoyage automatique, épinglez-la, ajoutez-la aux favoris ou déplacez-la dans une collection classique.
 
-## Installation à partir du code source
+[Mode clair](../media/en/porto-history.png) · [Mode sombre](../media/en/porto-dark.png) · [Thèmes](../media/en/themes.png) · [Réglages](../media/en/settings.png) · [Synchronisation](../media/en/sync.png)
 
-Sur un Mac avec puce Apple, Xcode et Python 3, ouvrez une session graphique dédiée et lancez cette commande à la racine du projet.
+## Confidentialité et synchronisation
 
-```sh
-bash scripts/build-app.sh
-```
+- **Sur ce Mac.** Lenta chiffre votre historique et le conserve sur votre Mac. Vous pouvez suspendre l’enregistrement depuis la barre des menus.
+- **Exclusions.** Aucune app n’est exclue par défaut. Un mot de passe copié en texte brut peut figurer dans l’historique. Choisissez les apps à exclure dans **Réglages → Confidentialité**.
+- **Sur plusieurs Mac.** La [synchronisation via Google Drive](../USER-GUIDE.md#10-connect-google-drive-and-another-mac) est facultative. Lenta chiffre l’historique avant de l’envoyer. Pour configurer chaque Mac séparément, désactivez **Réglages communs à tous les Mac** dans **Réglages → Synchronisation** avant de vous connecter.
 
-Déplacez `dist/Lenta.app` dans `/Applications`, puis ouvrez l’application.
+## Ressources
 
-[Guide (EN)](../USER-GUIDE.md) · [Guide (RU)](../USER-GUIDE.ru.md) · [Installation à partir du code source (EN)](../../CONTRIBUTING.md#build-and-test) · [Confidentialité (EN)](../../PRIVACY.md) · [Sécurité (EN)](../../SECURITY.md) · [GPLv3](../../LICENSE)
+[Confidentialité](../../PRIVACY.md) · [Compilation à partir du code source](../../CONTRIBUTING.md#build-and-test) · [Langues](../LOCALIZATION.md) · [Captures et vidéos](../MEDIA.md)
+
+[Notes de version](../RELEASE-NOTES.md) · [Sécurité](../../SECURITY.md) · [Contribuer](../../CONTRIBUTING.md) · [Licence](../../LICENSE) · [Mentions relatives aux composants tiers](../../THIRD-PARTY.md)

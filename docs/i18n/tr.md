@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Tüm diller</a></p>
 <p align="center"><strong>Pano geçmişiniz elinizin altında</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <strong>Türkçe</strong> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
 Dün kopyaladığınız bağlantı, alıntı yapmak istediğiniz bir cümle ya da sonraki mesajınıza ekleyeceğiniz bir fotoğraf. Lenta, kopyaladığınız metinleri, bağlantıları, görselleri ve PDF’leri ekranın altında kartlar hâlinde gösterir.
 
@@ -22,9 +21,11 @@ Temaları önizlemede karşılaştırın. Lenta’yı Uygulamalar klasöründen 
 
 Kaydı duraklatabilir veya kart menüsünden kaynak uygulamayı hariç tutarak bundan sonraki kopyaların kaydedilmesini önleyebilirsiniz. Başlangıçta hiçbir uygulama hariç tutulmaz. Yerel geçmiş şifrelidir ve hesap gerektirmez. Mac’leriniz arasında şifreli eşzamanlamayı açarsanız kayıtlı kurallardaki arama terimleri de eşzamanlanır. İmzalı resmî sürümde eşzamanlama ayarlarını açın, **Google ile oturum aç** seçeneğini belirleyin ve tarayıcıda erişim izni verin. Yetkisi hâlâ geçerli olan mevcut bağlantılar çalışmaya devam eder. Yerel derlemede oturum açma kullanılamıyorsa aşağıdaki resmî sürümü indirin.
 
-Elle seçilen tüm Google Drive klasörlerinde eşleştirme kodlarını karşılaştır ve her iki Mac’te anahtar alışverişini onayla. Eski sürümler anahtarları otomatik olarak verebilir. Önizlemeler 0.5.35 sürümüne aittir. Paylaşılan klasörler için ayrıca güven onayı gerekir. Varsayılan gizli depolamada anahtar alışverişi otomatiktir.
+Elle seçilen tüm Google Drive klasörlerinde eşleştirme kodlarını karşılaştır ve her iki Mac’te anahtar alışverişini onayla. Eski sürümler anahtarları otomatik olarak verebilir. Önizlemeler 0.5.34 sürümüne aittir. Paylaşılan klasörler için ayrıca güven onayı gerekir. Varsayılan gizli depolamada anahtar alışverişi otomatiktir.
 
 ## [macOS için Lenta’yı indir](https://github.com/tsenilov/lenta/releases/latest)
+
+ZIP ve `SHA256SUMS` dosyalarını aynı sürümden indirin. Terminal’de iki dosyanın bulunduğu klasörde `shasum -a 256 -c SHA256SUMS` komutunu çalıştırın. Yalnızca sonuç `OK` ise devam edin.
 
 ZIP dosyasını açın ve `Lenta.app` dosyasını Uygulamalar klasörüne taşıyın. macOS uygulamanın açılmasını engellerse korumayı açık tutun ve uygulamayı kaynak koddan derleyin.
 

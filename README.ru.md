@@ -1,18 +1,17 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/ru.html"><img src="Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="README.md" lang="en">English</a> · <strong>Русский</strong> · <a href="docs/i18n/zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="docs/i18n/hi.md" lang="hi">हिन्दी</a> · <a href="docs/i18n/es.md" lang="es">Español</a> · <a href="docs/i18n/ar.md" lang="ar">العربية</a> · <a href="docs/i18n/fr.md" lang="fr">Français</a> · <a href="docs/LANGUAGES.md">Все языки</a></p>
 <p align="center"><strong>История буфера обмена с поиском</strong><br>Находите и вставляйте тексты, ссылки, изображения и PDF. Работает офлайн без регистрации.</p>
 
-<p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Скачать для Mac</strong></a> · <a href="#установка">Установка</a> · <a href="https://tsenilov.github.io/lenta/ru.html">Сайт</a> · <a href="docs/USER-GUIDE.ru.md">Руководство</a> · <a href="README.md" lang="en">English</a></p>
+<p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Скачать для Mac</strong></a> · <a href="#установка">Установка</a> · <a href="https://tsenilov.github.io/lenta/ru.html">Сайт</a> · <a href="docs/USER-GUIDE.ru.md">Руководство</a></p>
 
 <p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.35">0.5.35</a> · <a href="LICENSE">GPLv3</a></p>
 
-[![Лента в работе. Поиск ссылки, коллекция билетов и тёмная тема](docs/media/ru/porto.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
+[![Как открыть историю, найти билет и вставить его в заметку](docs/media/ru/flow.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
 
 <p align="center"><a href="https://tsenilov.github.io/lenta/ru.html#demo">Смотреть видео · 20 с</a>　·　<a href="docs/media/ru/lenta-screencast.mp4">Обзор настроек · 67 с</a>　·　<a href="docs/MEDIA.md">Все снимки</a></p>
 
 ## Установка
-
-> Установлена 0.5.34 или более ранняя версия? Один раз скачайте [новый выпуск](https://github.com/tsenilov/lenta/releases/latest), закройте Ленту и замените приложение в «Программах». Не удаляйте папку с данными. Дальше обновляйтесь из настроек.
 
 1. Скачайте ZIP и `SHA256SUMS` из [одного выпуска](https://github.com/tsenilov/lenta/releases/latest). Откройте Терминал в папке с обоими файлами и выполните `shasum -a 256 -c SHA256SUMS`. Продолжайте только при результате `OK`.
 2. Распакуйте архив и перенесите `Lenta.app` в «Программы». Откройте приложение и нажмите **Начать запись**.
@@ -56,7 +55,3 @@
 [Приватность](PRIVACY.md) · [Сборка из исходников](CONTRIBUTING.md#build-and-test) · [Языки](docs/LOCALIZATION.md)
 
 [Изменения](docs/RELEASE-NOTES.ru.md) · [Безопасность](SECURITY.md) · [Участие в разработке](CONTRIBUTING.md) · [Лицензия](LICENSE) · [Компоненты](THIRD-PARTY.md)
-
----
-
-<p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/i18n/de.md">Deutsch</a> · <a href="docs/i18n/fr.md">Français</a> · <a href="docs/i18n/es.md">Español</a> · <a href="docs/i18n/it.md">Italiano</a> · <a href="docs/i18n/pt-BR.md">Português (Brasil)</a> · <a href="docs/i18n/ja.md">日本語</a> · <a href="docs/i18n/ko.md">한국어</a> · <a href="docs/i18n/zh-Hans.md">简体中文</a> · <a href="docs/i18n/pl.md">Polski</a> · <a href="docs/i18n/nl.md">Nederlands</a> · <a href="docs/i18n/zh-Hant.md">繁體中文</a> · <a href="docs/i18n/tr.md">Türkçe</a> · <a href="docs/i18n/id.md">Bahasa Indonesia</a> · <a href="docs/i18n/vi.md">Tiếng Việt</a> · <a href="docs/i18n/hi.md">हिन्दी</a> · <a href="docs/i18n/cs.md">Čeština</a> · <a href="docs/i18n/sv.md">Svenska</a> · <a href="docs/i18n/da.md">Dansk</a> · <a href="docs/i18n/nb.md">Norsk (bokmål)</a> · <a href="docs/i18n/kk.md">Қазақша</a></p>

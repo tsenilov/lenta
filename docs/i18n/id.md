@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Semua bahasa</a></p>
 <p align="center"><strong>Riwayat papan klip dalam jangkauan</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <strong>Bahasa Indonesia</strong> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
 Tautan kemarin, kalimat yang ingin Anda kutip, atau gambar untuk pesan berikutnya. Lenta menampilkan teks, tautan, gambar, dan PDF yang Anda salin sebagai deretan kartu di bagian bawah layar.
 
@@ -22,9 +21,11 @@ Bandingkan tema melalui pratinjau. Saat pertama kali dibuka dari folder Aplikasi
 
 Jeda perekaman atau kecualikan aplikasi asal melalui menu kartu agar salinan berikutnya dari aplikasi itu tidak direkam. Awalnya, tidak ada aplikasi yang dikecualikan. Riwayat lokal terenkripsi dan dapat digunakan tanpa akun. Jika Anda mengaktifkan sinkronisasi terenkripsi antar-Mac, kata pencarian dalam aturan tersimpan juga ikut disinkronkan. Pada versi resmi yang ditandatangani, buka pengaturan sinkronisasi, pilih **Login dengan Google**, lalu izinkan akses di browser. Koneksi yang sudah memiliki otorisasi valid tetap berfungsi. Jika opsi masuk tidak tersedia pada versi yang Anda kompilasi sendiri, unduh versi resmi di bawah ini.
 
-Dalam setiap folder Google Drive yang dipilih secara manual, cocokkan kode pemasangan dan setujui pertukaran kunci di kedua Mac. Versi lama dapat memberikan kunci secara otomatis. Pratinjau berasal dari versi 0.5.35. Folder bersama juga memerlukan konfirmasi kepercayaan. Pertukaran berlangsung otomatis di penyimpanan tersembunyi bawaan.
+Dalam setiap folder Google Drive yang dipilih secara manual, cocokkan kode pemasangan dan setujui pertukaran kunci di kedua Mac. Versi lama dapat memberikan kunci secara otomatis. Pratinjau berasal dari versi 0.5.34. Folder bersama juga memerlukan konfirmasi kepercayaan. Pertukaran berlangsung otomatis di penyimpanan tersembunyi bawaan.
 
 ## [Unduh Lenta untuk macOS](https://github.com/tsenilov/lenta/releases/latest)
+
+Unduh ZIP dan `SHA256SUMS` dari rilis yang sama. Jalankan `shasum -a 256 -c SHA256SUMS` di Terminal dalam folder yang berisi kedua file. Lanjutkan hanya jika hasilnya `OK`.
 
 Ekstrak ZIP dan pindahkan `Lenta.app` ke folder Aplikasi. Jika macOS memblokir aplikasi, biarkan perlindungan tetap aktif dan kompilasi aplikasi dari kode sumber.
 

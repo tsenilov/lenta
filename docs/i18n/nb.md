@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Alle språk</a></p>
 <p align="center"><strong>Utklippstavlens historikk rett ved hånden</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <strong>Norsk (bokmål)</strong> · <a href="kk.md">Қазақша</a></p>
 
 Lenken fra i går, en setning du vil sitere, eller bildet til den neste meldingen. Lenta viser kopiert tekst, lenker, bilder og PDF-filer som kort nederst på skjermen.
 
@@ -22,9 +21,11 @@ Forhåndsvis temaene før du velger. Første gang du åpner Lenta fra Programmer
 
 Sett registreringen på pause eller bruk kortmenyen til å utelate kildeappen fra fremtidig registrering. I utgangspunktet er ingen apper utelatt. Den lokale historikken er kryptert og fungerer uten konto. Hvis du slår på kryptert synkronisering mellom Macene dine, følger også søkeordene i de lagrede reglene med. I den offisielle signerte utgaven åpner du synkroniseringsinnstillingene, velger **Logg på med Google** og gir tilgang i nettleseren. Eksisterende tilkoblinger med gyldig autorisasjon fortsetter å fungere. Hvis pålogging er utilgjengelig i den lokale byggversjonen, kan du laste ned den offisielle utgaven nedenfor.
 
-I alle manuelt valgte Google Drive-mapper må du sammenligne paringskodene og godkjenne nøkkelutvekslingen på begge Mac-ene. Eldre versjoner kan utstede nøkler automatisk. Forhåndsvisningene er fra versjon 0.5.35. Delte mapper krever også bekreftelse av tillit. I den skjulte standardlagringen skjer utvekslingen automatisk.
+I alle manuelt valgte Google Drive-mapper må du sammenligne paringskodene og godkjenne nøkkelutvekslingen på begge Mac-ene. Eldre versjoner kan utstede nøkler automatisk. Forhåndsvisningene er fra versjon 0.5.34. Delte mapper krever også bekreftelse av tillit. I den skjulte standardlagringen skjer utvekslingen automatisk.
 
 ## [Last ned Lenta for macOS](https://github.com/tsenilov/lenta/releases/latest)
+
+Last ned ZIP-filen og `SHA256SUMS` fra samme utgivelse. Kjør `shasum -a 256 -c SHA256SUMS` i Terminal i mappen med begge filene. Fortsett bare hvis resultatet er `OK`.
 
 Pakk ut ZIP-filen og flytt `Lenta.app` til Programmer. Hvis macOS blokkerer oppstarten, lar du beskyttelsen være på og bygger appen fra kildekoden.
 

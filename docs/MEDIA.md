@@ -1,10 +1,10 @@
 # Screenshots and video tours
 
-**Lenta 0.5.34 · build 54**
+**Lenta 0.5.35 · build 55**
 
-All screenshots, 20 localized shelf previews and both video tours show 0.5.34 (build 54).
+The two 20-second demos show 0.5.35. The screenshot gallery, localized shelf previews and 67-second tours were captured in 0.5.34.
 
-Both tours show native views from isolated test windows. The fixtures use a
+The longer tours show native views from isolated test windows. The fixtures use a
 temporary library, a private pasteboard and synthetic examples. The video
 steps through ten stills, including smart collections, theme samples, app exclusions,
 wheel settings and keyboard shortcuts. No desktop or audio is recorded.
@@ -18,16 +18,18 @@ wheel settings and keyboard shortcuts. No desktop or audio is recorded.
 
 [Update settings](media/en/updates.png) · [Настройки обновлений](media/ru/updates.png)
 
-## A weekend in Porto
+## A trip to Porto
 
-The [English demo](https://tsenilov.github.io/lenta/#demo) and [Russian demo](https://tsenilov.github.io/lenta/ru.html#demo) use isolated native windows from 0.5.34 with a fictional itinerary. The pointer, captions and illustrated background are added for the tour. Both silent 20-second videos have 480 frames at 1680 × 864. The two README animations use the same timeline at 1050 × 540 and 24 frames per second. The website respects reduced motion and browser autoplay settings.
+The [English demo](https://tsenilov.github.io/lenta/#demo) and [Russian demo](https://tsenilov.github.io/lenta/ru.html#demo) show how to preview an image, save a favorite, find a train ticket in a smart collection and paste it with ⌘2. They also show link search and themes. The Lenta windows use isolated test data from 0.5.35. The trip, destination note, pointer and motion graphics are staged for the demo.
+
+The site serves silent 1680 × 864 video at 30 fps and respects reduced motion and data saving settings. The README uses a looping WebP at 1050 × 540 and 24 fps.
 
 | English | Русский |
 |---|---|
 | [History](media/en/porto-history.png) | [История](media/ru/porto-history.png) |
 | [Smart collection](media/en/porto-tickets.png) | [Умная коллекция](media/ru/porto-tickets.png) |
 | [Dark mode](media/en/porto-dark.png) | [Тёмная тема](media/ru/porto-dark.png) |
-| [Animated preview](media/en/porto.webp) | [Анимированное превью](media/ru/porto.webp) |
+| [Animated preview](media/en/flow.webp) | [Анимированное превью](media/ru/flow.webp) |
 
 ## Reproduce the original 67-second tours
 

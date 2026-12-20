@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Todos os idiomas</a></p>
 <p align="center"><strong>Seu histórico da área de transferência, sempre à mão</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <strong>Português (Brasil)</strong> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
 O link de ontem, uma frase para citar ou uma imagem para a próxima mensagem. O Lenta organiza textos, links, imagens e PDFs copiados em cartões na parte de baixo da tela.
 
@@ -22,9 +21,11 @@ Veja uma prévia dos temas antes de escolher. Ao abrir o Lenta pela primeira vez
 
 Pause a gravação ou use o menu de um cartão para excluir o app de origem das próximas gravações. Por padrão, nenhum app fica de fora. O histórico local é criptografado e funciona sem conta. A sincronização criptografada entre seus Macs é opcional e inclui os termos de busca das regras salvas. Na versão oficial assinada, abra os ajustes de sincronização, escolha **Fazer login com o Google** e autorize o acesso no navegador. As conexões já existentes com autorização válida continuam funcionando. Se o login não estiver disponível na sua versão compilada localmente, baixe a versão oficial abaixo.
 
-Em todas as pastas do Google Drive selecionadas manualmente, confira os códigos de emparelhamento e aprove a troca de chaves nos dois Macs. Versões anteriores podem fornecer as chaves automaticamente. As prévias são da versão 0.5.35. Pastas compartilhadas também exigem a confirmação de confiança. No armazenamento oculto padrão, a troca é automática.
+Em todas as pastas do Google Drive selecionadas manualmente, confira os códigos de emparelhamento e aprove a troca de chaves nos dois Macs. Versões anteriores podem fornecer as chaves automaticamente. As prévias são da versão 0.5.34. Pastas compartilhadas também exigem a confirmação de confiança. No armazenamento oculto padrão, a troca é automática.
 
 ## [Baixar o Lenta para macOS](https://github.com/tsenilov/lenta/releases/latest)
+
+Baixe o ZIP e o arquivo `SHA256SUMS` da mesma versão. No Terminal, abra a pasta com os dois arquivos e execute `shasum -a 256 -c SHA256SUMS`. Só prossiga se o resultado for `OK`.
 
 Descompacte o ZIP e mova `Lenta.app` para Aplicativos. Se o macOS bloquear a abertura, mantenha as proteções ativas e compile o app a partir do código-fonte.
 

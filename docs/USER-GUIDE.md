@@ -6,8 +6,6 @@
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
-The [screenshots](MEDIA.md) show 0.5.34. If you have 0.5.34 or earlier, [install the latest ZIP once](../README.md#install) to switch to the new update channel.
-
 ## 1. Start with local history
 
 1. On macOS 14 or later, download the app ZIP and SHA256SUMS from the [latest published release](https://github.com/tsenilov/lenta/releases/latest). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
@@ -114,8 +112,6 @@ Live Text in the image preview stops when you turn it off or close the window. A
 ## 5. Favorites, collections and ordering
 
 Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** keeps a card at the start of History across connected Macs. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
-
-Until all Macs run 0.5.26 or later, mark important cards as favorites. Earlier versions ignore pins during cleanup and do not maintain the local Trash.
 
 ### Smart collections
 

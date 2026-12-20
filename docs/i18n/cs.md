@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Všechny jazyky</a></p>
 <p align="center"><strong>Historie schránky vždy po ruce</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <strong>Čeština</strong> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
 Včerejší odkaz, věta k citování nebo obrázek do další zprávy. Lenta zobrazuje zkopírované texty, odkazy, obrázky a soubory PDF na kartách u dolního okraje obrazovky.
 
@@ -22,9 +21,11 @@ Před výběrem si motivy prohlédněte v náhledu. Při prvním otevření ze s
 
 Záznam můžete pozastavit nebo v nabídce karty vyloučit zdrojovou aplikaci z dalšího zaznamenávání. Ve výchozím stavu není vyloučena žádná aplikace. Místní historie je šifrovaná a funguje bez účtu. Pokud zapnete šifrovanou synchronizaci mezi Macy, přenesou se i hledané výrazy z uložených pravidel. V oficiální podepsané verzi otevřete nastavení synchronizace, zvolte **Přihlásit se přes Google** a potvrďte přístup v prohlížeči. Stávající připojení s platným oprávněním zůstávají funkční. Pokud místní sestavení neumožňuje přihlášení, stáhněte si oficiální verzi níže.
 
-V každé ručně vybrané složce Disku Google ověřte párovací kódy a schvalte výměnu klíčů na obou Macích. Starší verze mohou klíče vydávat automaticky. Náhledy pocházejí z verze 0.5.35. Sdílené složky navíc vyžadují potvrzení důvěry. Ve výchozím skrytém úložišti je výměna automatická.
+V každé ručně vybrané složce Disku Google ověřte párovací kódy a schvalte výměnu klíčů na obou Macích. Starší verze mohou klíče vydávat automaticky. Náhledy pocházejí z verze 0.5.34. Sdílené složky navíc vyžadují potvrzení důvěry. Ve výchozím skrytém úložišti je výměna automatická.
 
 ## [Stáhnout Lentu pro macOS](https://github.com/tsenilov/lenta/releases/latest)
+
+Stáhněte ZIP a `SHA256SUMS` ze stejného vydání. Ve složce s oběma soubory spusťte v Terminálu `shasum -a 256 -c SHA256SUMS`. Pokračujte pouze při výsledku `OK`.
 
 Rozbalte ZIP a přesuňte `Lenta.app` do složky Aplikace. Pokud macOS spuštění zablokuje, ponechte ochranu zapnutou a sestavte aplikaci ze zdrojového kódu.
 

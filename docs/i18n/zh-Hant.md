@@ -1,8 +1,7 @@
-<p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
+<p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">所有語言</a></p>
 <p align="center"><strong>隨時找回剪貼簿裡的內容</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
-
-<p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <strong>繁體中文</strong> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
 昨天的連結、想引用的一句話、準備傳給朋友的照片。Lenta 會將拷貝過的文字、連結、圖片和 PDF 整理成一張張卡片，排列在螢幕下方。
 
@@ -22,9 +21,11 @@
 
 你可以暫停記錄，或從卡片選單排除來源 App，之後從該 App 拷貝的內容就不會再被記錄。預設不排除任何 App。本機歷史記錄經過加密，不用帳號也能使用。如果開啟 Mac 之間的加密同步功能，已儲存規則中的搜尋字詞也會同步。在官方簽署版本中，開啟同步設定，選擇**使用 Google 登入**，然後在瀏覽器中授予存取權。現有連線的授權只要仍然有效，就可以繼續使用。如果本機建置的版本無法登入，請下載下方的官方版本。
 
-在所有手動選取的 Google Drive 資料夾中，請核對配對代碼，並在兩台 Mac 上核准金鑰交換。舊版可能會自動發放金鑰。預覽來自 0.5.35 版。 共用資料夾還需要確認信任。預設的隱藏儲存空間中會自動交換金鑰。
+在所有手動選取的 Google Drive 資料夾中，請核對配對代碼，並在兩台 Mac 上核准金鑰交換。舊版可能會自動發放金鑰。預覽來自 0.5.34 版。 共用資料夾還需要確認信任。預設的隱藏儲存空間中會自動交換金鑰。
 
 ## [下載 macOS 版 Lenta](https://github.com/tsenilov/lenta/releases/latest)
+
+從同一個版本下載 ZIP 和 `SHA256SUMS`。在「終端機」切換到存放這兩個檔案的資料夾，執行 `shasum -a 256 -c SHA256SUMS`。只有在結果為 `OK` 時才繼續。
 
 解壓縮 ZIP 檔案，將 `Lenta.app` 移到「應用程式」檔案夾。如果 macOS 阻止開啟，請保持系統防護功能開啟，並從原始碼建置應用程式。
 
