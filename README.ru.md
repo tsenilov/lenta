@@ -6,7 +6,7 @@
 
 <p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.35">0.5.35</a> · <a href="LICENSE">GPLv3</a></p>
 
-[![Лента в работе. Поиск ссылки, коллекция билетов и тёмная тема](docs/media/ru/porto.gif)](https://tsenilov.github.io/lenta/ru.html#demo)
+[![Лента в работе. Поиск ссылки, коллекция билетов и тёмная тема](docs/media/ru/porto.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
 
 <p align="center"><a href="https://tsenilov.github.io/lenta/ru.html#demo">Смотреть видео · 20 с</a>　·　<a href="docs/media/ru/lenta-screencast.mp4">Обзор настроек · 67 с</a>　·　<a href="docs/MEDIA.md">Все снимки</a></p>
 

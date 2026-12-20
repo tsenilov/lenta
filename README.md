@@ -6,7 +6,7 @@
 
 <p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.35">0.5.35</a> · <a href="LICENSE">GPLv3</a></p>
 
-[![Lenta in action. Search for a link, filter train tickets and switch to dark mode](docs/media/en/porto.gif)](https://tsenilov.github.io/lenta/#demo)
+[![Lenta in action. Search for a link, filter train tickets and switch to dark mode](docs/media/en/porto.webp)](https://tsenilov.github.io/lenta/#demo)
 
 <p align="center"><a href="https://tsenilov.github.io/lenta/#demo">Watch the demo · 20s</a>　·　<a href="docs/media/en/lenta-screencast.mp4">Full tour · 67s</a>　·　<a href="docs/MEDIA.md">Screenshots</a></p>
 
