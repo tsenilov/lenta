@@ -70,6 +70,31 @@ final class LibraryOrganizationTests: XCTestCase {
         }
     }
 
+    @MainActor func testAdvancedPreviewAndSavedRuleAgreeAfterChangingCombination() async throws {
+        try await fixture { model, _, _ in
+            let a = add("https://sub.example.org/rail", to: model, source: "A")
+            let b = add("https://example.org/rail", to: model, source: "B")
+            let other = add("https://notexample.org/rail", to: model, source: "A")
+            let third = add("https://example.org/rail3", to: model, source: "C")
+            add("https://ads.example.org/rail", to: model, source: "A")
+            add("https://example.org/rail4", to: model, source: "D")
+            add("https://example.org/bus", to: model, source: "B")
+            var rule = SmartCollection(name: "Travel", query: "rail", filter: ClipFilter())
+            rule.conditions.sources = ["A", "B"]
+            rule.conditions.excludedSources = ["D"]
+            rule.conditions.domains = "Example.ORG, example.net"
+            rule.conditions.excludedDomains = "ads.example.org"
+            for any in [false, true] {
+                rule.conditions.any = any
+                let matches = any ? [a, b, other, third] : [a, b]
+                let preview = try await SmartMatchPreview(rule, model: model).scan(model.replica.clips, recognized: [:], unindexed: [])
+                XCTAssertEqual(preview.count, matches.count)
+                try model.saveRule(rule)
+                XCTAssertEqual(Set(model.clips.map(\.id)), Set(matches))
+            }
+        }
+    }
+
     @MainActor func testLinksAcrossBrowsersAndOptionalSourceFilter() async throws {
         try await fixture { model, _, board in
             let browsers = [("Browser A", "org.example.browser.a"), ("Browser B", "org.example.browser.b"),
@@ -330,7 +355,12 @@ final class LibraryOrganizationTests: XCTestCase {
             try model.createCollection(L10n.language == .ru ? "Проекты" : "Projects", select: false)
             let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
             try await render(panel, name: "smart", width: 1120, height: 384)
-            try await render(SmartCollectionEditor(model: model, draft: rule), name: "editor", width: 424, height: 330)
+            try await render(SmartCollectionEditor(model: model, draft: rule), name: "editor", width: 424, height: 352)
+            var advanced = rule
+            advanced.conditions.domains = "example.org"
+            advanced.conditions.excludedDomains = "ads.example.org"
+            advanced.conditions.sources = ["Browser A", "Browser B"]
+            try await render(SmartCollectionEditor(model: model, draft: advanced), name: "editor-expanded", width: 424, height: 488)
             try await render(StorageManagementView(model: model), name: "space", width: 640, height: 500)
             try await render(QuickSearchView(model: model, index: model.textIndex, selection: QuickSelection(), paste: { _ in }),
                              name: "quick", width: 620, height: 372)

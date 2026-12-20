@@ -39,33 +39,8 @@ enum CardText {
 
     static let clipboardToken = "{{clipboard}}"
     static func render(_ template: String, date: String, time: String, clipboard: String?,
-                       limit: Int = OperationCodec.maximumTextBytes) -> String? {
-        // Scan only the template. Never interpret placeholders inside clipboard data.
-        var rest = template[...]
-        var result = ""
-        while let start = rest.firstIndex(of: "{") {
-            result += rest[..<start]
-            rest = rest[start...]
-            let value: String
-            if rest.hasPrefix("{{date}}") {
-                value = date
-                rest = rest.dropFirst(8)
-            } else if rest.hasPrefix("{{time}}") {
-                value = time
-                rest = rest.dropFirst(8)
-            } else if rest.hasPrefix(clipboardToken) {
-                guard let clipboard else { return nil }
-                value = clipboard
-                rest = rest.dropFirst(clipboardToken.count)
-            } else {
-                value = "{"
-                rest = rest.dropFirst()
-            }
-            guard value.utf8.count <= limit - result.utf8.count else { return nil }
-            result += value
-        }
-        guard rest.utf8.count <= limit - result.utf8.count else { return nil }
-        return result + rest
+                       values: [String: String] = [:], limit: Int = OperationCodec.maximumTextBytes) -> String? {
+        CardTemplate.render(template, date: date, time: time, clipboard: clipboard, values: values, limit: limit)
     }
 
     @MainActor static func readText(_ board: NSPasteboard, expectedChangeCount: Int? = nil) -> String? {
@@ -105,6 +80,13 @@ struct CardTextTools: View {
     var body: some View {
         if let content = clip.content?.value, content.supportsPlainText {
             Button(L10n.tr("Редактировать копию…")) { edit(content.plainText) }
+            if let action = CardDestination.detect(content) {
+                Button(action.label) {
+                    guard let current = model.replica.clips[clip.id], !current.deleted,
+                          current.content?.stamp == clip.content?.stamp else { return }
+                    if !action.open() { model.error = L10n.tr("Не удалось открыть приложение.") }
+                }
+            }
             if let link = CleanLink.from(content) {
                 Button(L10n.tr("Вставить чистую ссылку")) { deliver(link) }
             }
@@ -122,7 +104,7 @@ struct CardTextTools: View {
                 action(L10n.tr("Убрать повторяющиеся строки"), .unique)
                 action(L10n.tr("Отсортировать строки"), .sorted)
             }
-            if ["{{date}}", "{{time}}", CardText.clipboardToken].contains(where: content.plainText.contains) {
+            if CardTemplate.hasToken(content.plainText) {
                 Button(L10n.tr("Вставить как шаблон…")) { expand(content.plainText) }
             }
         }
@@ -151,6 +133,12 @@ struct CardTextTools: View {
     }
 
     private func expand(_ text: String) {
+        let names = CardTemplate.fields(in: text)
+        guard names.count <= CardTemplate.maximumFields else {
+            model.error = L10n.tr("В шаблоне может быть до 8 разных полей.")
+            return
+        }
+        guard let values = CardTemplate.prompt(names) else { return }
         var clipboard: String?
         var confirmedVersion: Int?
         if text.contains(CardText.clipboardToken) {
@@ -172,7 +160,7 @@ struct CardTextTools: View {
         }
         let now = Date()
         guard let result = CardText.render(text, date: now.formatted(date: .numeric, time: .omitted),
-                                          time: now.formatted(date: .omitted, time: .shortened), clipboard: clipboard) else {
+                                          time: now.formatted(date: .omitted, time: .shortened), clipboard: clipboard, values: values) else {
             model.error = L10n.tr("Нужен непустой текст до 2 МБ.")
             return
         }
@@ -186,7 +174,7 @@ struct CardTextTools: View {
     private func edit(_ text: String) {
         let alert = NSAlert()
         alert.messageText = L10n.tr("Новая текстовая карточка")
-        alert.informativeText = L10n.tr("Оригинал останется без изменений. Для шаблона используйте {{date}}, {{time}} и {{clipboard}}.")
+        alert.informativeText = L10n.tr("Оригинал останется без изменений. Для шаблона используйте {{имя}}, {{date}}, {{time}} или {{clipboard}}.")
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 400, height: 170)
         scroll.borderType = .bezelBorder

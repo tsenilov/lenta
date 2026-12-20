@@ -181,3 +181,82 @@ actor LocalTrash {
         return try PropertyListDecoder().decode(TrashItem.self, from: cipher.open(header))
     }
 }
+
+extension LibraryOrganization {
+    var duplicateProtections: Set<UUID> { deliveredIDs.union(pinnedIDs) }
+}
+
+extension HistoryStorage {
+    struct DuplicateGroup: Identifiable, Sendable {
+        struct Record: Sendable {
+            let id: UUID
+            let content: Stamp
+            let touched: Stamp?
+            let title: Stamp?
+            let favorite: Stamp?
+            let collection: Stamp?
+
+            init?(_ clip: Clip) {
+                guard !clip.deleted, let stamp = clip.content?.stamp else { return nil }
+                id = clip.id
+                content = stamp
+                touched = clip.touched?.stamp
+                title = clip.title?.stamp
+                favorite = clip.favorite?.stamp
+                collection = clip.collection?.stamp
+            }
+
+            func matches(_ clip: Clip) -> Bool {
+                !clip.deleted && clip.id == id && clip.content?.stamp == content && clip.touched?.stamp == touched &&
+                    clip.title?.stamp == title && clip.favorite?.stamp == favorite && clip.collection?.stamp == collection
+            }
+        }
+
+        let keeper: Record
+        let copies: [Record]
+        let count: Int
+        var id: UUID { keeper.id }
+
+        private init(keeper: Record, copies: [Record], count: Int) {
+            self.keeper = keeper
+            self.copies = copies
+            self.count = count
+        }
+
+        private static func identical(_ a: Clip, _ b: Clip) -> Bool {
+            guard let x = a.content?.value, let y = b.content?.value else { return false }
+            return x.kind == y.kind && x.fingerprint == y.fingerprint && x.text.utf8.elementsEqual(y.text.utf8) &&
+                x.fileName == y.fileName && x.unresolvedImages == y.unresolvedImages &&
+                x.representations == y.representations && x.rtfd == y.rtfd && x.additionalItems == y.additionalItems
+        }
+
+        /// Hashes only narrow the search. Skip ambiguous buckets rather than
+        /// coalescing cards with different attachments, file names or formats.
+        static func scan(_ history: [Clip], device: String, protectedIDs: Set<UUID>) async throws -> [Self] {
+            var buckets = [String: [Clip]]()
+            for clip in history {
+                try Task.checkCancellation()
+                guard !clip.deleted, clip.content?.stamp.device == device,
+                      let key = clip.content?.value.fingerprint, !key.isEmpty else { continue }
+                buckets[key, default: []].append(clip)
+            }
+            var result = [Self]()
+            func protected(_ clip: Clip) -> Bool {
+                !HistoryStorage.eligible(clip, device: device, pinned: protectedIDs.contains) || !(clip.title?.value.isEmpty ?? true)
+            }
+            for group in buckets.values where group.count > 1 {
+                try Task.checkCancellation()
+                let ordered = group.sorted {
+                    if protected($0) != protected($1) { return protected($0) }
+                    if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
+                    return $0.id.uuidString < $1.id.uuidString
+                }
+                guard let first = ordered.first, let keeper = Record(first),
+                      ordered.dropFirst().allSatisfy({ identical(first, $0) }) else { continue }
+                let copies = ordered.dropFirst().compactMap { protected($0) ? nil : Record($0) }
+                result.append(Self(keeper: keeper, copies: copies, count: group.count))
+            }
+            return result.sorted { $0.count == $1.count ? $0.id.uuidString < $1.id.uuidString : $0.count > $1.count }
+        }
+    }
+}

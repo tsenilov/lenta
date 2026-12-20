@@ -15,9 +15,10 @@ public struct SmartCollection: Identifiable, Codable, Equatable, Sendable {
     }
 
     public var valid: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 256 &&
-        !name.contains(where: \.isNewline) && query.utf8.count <= 1024 && filter.source.utf8.count <= 512 &&
-        (filter.active || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let criteria = smartFilter
+        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 256 &&
+        !name.contains(where: \.isNewline) && query.utf8.count <= 1024 && criteria.valid &&
+        (criteria.active || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
 
@@ -47,6 +48,10 @@ public struct LibraryOrganization: Codable, Equatable, Sendable {
     public var pinnedIDs: [UUID] {
         pins.filter { $0.value.value }.sorted { $0.value.stamp > $1.value.stamp }.map(\.key)
     }
+    public var deliveredIDs: Set<UUID> {
+        Set(outgoing.values.lazy.flatMap { $0.value.map(\.clip) })
+    }
+
     public func deliveries(to target: String) -> [CardDelivery] {
         outgoing.values.sorted { $0.stamp > $1.stamp }.flatMap { $0.value.filter { $0.target == target } }
     }

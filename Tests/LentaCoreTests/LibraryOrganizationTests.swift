@@ -64,3 +64,55 @@ final class LibraryOrganizationMergeTests: XCTestCase {
         XCTAssertEqual(a, original)
     }
 }
+
+extension LibraryOrganizationMergeTests {
+    func testAdvancedConditionsSurviveLegacyRoundTripAndMerge() throws {
+        struct LegacyRule: Codable {
+            let id: UUID
+            let name: String
+            let query: String
+            let filter: ClipFilter
+        }
+        var rule = SmartCollection(name: "Sites", query: "", filter: ClipFilter())
+        rule.filter.source = "org.browser"
+        XCTAssertEqual(rule.conditions.sources, ["org.browser"])
+        rule.conditions.sources.append("org.reader")
+        rule.conditions.domains = "example.org"
+        XCTAssertTrue(rule.valid)
+        let legacy = try JSONDecoder().decode(LegacyRule.self, from: JSONEncoder().encode(rule))
+        let restored = try JSONDecoder().decode(SmartCollection.self, from: JSONEncoder().encode(legacy))
+        var local = CollectionCatalog(), remote = CollectionCatalog()
+        try local.organize(.save(rule), device: "a")
+        try remote.organize(.save(restored), device: "a")
+        try local.merge(remote)
+        XCTAssertEqual(local.organization?.smartCollections, [rule])
+        XCTAssertEqual(restored.conditions.sources, ["org.browser", "org.reader"])
+    }
+
+    func testDomainChecksActualURLAndExclusionOnlyRules() throws {
+        var replica = Replica(device: "a")
+        let id = UUID()
+        replica.make(.insert(ClipContent(kind: .link, text: "Title", source: "Browser", deviceName: "Mac",
+            fingerprint: "address", representations: ["public.url": Data("https://sub.example.org/path".utf8)],
+            sourceBundleID: "org.browser")), clipID: id)
+        let clip = try XCTUnwrap(replica.clips[id])
+        var rule = SmartCollection(name: "Sites", query: "", filter: ClipFilter())
+        rule.conditions.any = true
+        XCTAssertFalse(rule.valid)
+        rule.conditions.excludedDomains = "example.org"
+        XCTAssertTrue(rule.valid)
+        XCTAssertFalse(rule.smartFilter.matches(clip))
+        let edited = UUID()
+        replica.make(.insert(ClipContent(kind: .text, text: "https://sub.example.org/edited", source: "Editor",
+            deviceName: "Mac", fingerprint: "edited")), clipID: edited)
+        XCTAssertFalse(rule.smartFilter.matches(try XCTUnwrap(replica.clips[edited])))
+        rule.conditions.excludedDomains = "other.org"
+        XCTAssertTrue(rule.smartFilter.matches(clip))
+        rule.conditions.excludedSources = ["org.browser"]
+        XCTAssertFalse(rule.smartFilter.matches(clip))
+        for value in ["https://example.org", "foo..org", "a@b", String(repeating: "abc.org,", count: 100)] {
+            rule.conditions.domains = value
+            XCTAssertFalse(rule.valid)
+        }
+    }
+}

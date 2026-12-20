@@ -57,8 +57,10 @@ import UniformTypeIdentifiers
     @Published var orderCollectionsByName = UserDefaults.standard.bool(forKey: "collections.byName") {
         didSet { UserDefaults.standard.set(orderCollectionsByName, forKey: "collections.byName") }
     }
+    private(set) var catalogRevision = 0
     @Published private(set) var collectionCatalog = CollectionCatalog() {
         didSet {
+            catalogRevision += 1
             // Pins can change without a journal revision.
             cleanHistory = nil
             guard let previous = smartCollection(in: section, catalog: oldValue), previous != selectedRule else { return }
@@ -260,13 +262,14 @@ import UniformTypeIdentifiers
             self.trashRevision += 1
         }
     }
-    @discardableResult private func moveToTrash(_ id: UUID, session: HistorySession, preservingSaved: Bool) async throws -> Bool {
-        guard let clip = session.replica.clips[id], !clip.deleted, clip.content != nil,
+    @discardableResult private func moveToTrash(_ id: UUID, session: HistorySession, preservingSaved: Bool,
+                                                       stillValid: () -> Bool = { true }) async throws -> Bool {
+        guard stillValid(), let clip = session.replica.clips[id], !clip.deleted, clip.content != nil,
               !preservingSaved || canClean(clip) else { return false }
         if temporaryStorage {
             // The temporary session never writes clipboard contents to disk.
             return try await session.purgeAsync(id, preservingSaved: preservingSaved, lastUsedBefore: nil) {
-                self.temporaryStorage && self.session === session
+                self.temporaryStorage && self.session === session && stillValid()
             }
         }
         let pinned = isPinned(id)
@@ -275,7 +278,7 @@ import UniformTypeIdentifiers
             // Validate after acquiring the writer. A concurrent sync may have
             // changed metadata while the encrypted recovery copy was written.
             guard try await session.purgeAsync(id, preservingSaved: preservingSaved, lastUsedBefore: nil, isCurrent: {
-                guard self.session === session, let latest = session.replica.clips[id], !latest.deleted,
+                guard self.session === session, stillValid(), let latest = session.replica.clips[id], !latest.deleted,
                       latest.content?.stamp == clip.content?.stamp, latest.favorite?.stamp == clip.favorite?.stamp,
                       latest.collection?.stamp == clip.collection?.stamp, latest.title?.stamp == clip.title?.stamp,
                       latest.touched?.stamp == clip.touched?.stamp, self.isPinned(id) == pinned else { return false }
@@ -292,6 +295,32 @@ import UniformTypeIdentifiers
             throw error
         }
     }
+    func mergeDuplicates(_ group: HistoryStorage.DuplicateGroup) {
+        guard let session, !temporaryStorage else { return }
+        enqueueEdit { [weak self] in
+            guard let self else { return }
+            var checkedRevision = self.catalogRevision
+            var sent = self.collectionCatalog.organization?.deliveredIDs ?? []
+            for copy in group.copies {
+                // Check both identities again after waiting for the journal writer.
+                // Sync, rename or pin may have changed either side since confirmation.
+                _ = try await self.moveToTrash(copy.id, session: session, preservingSaved: true) {
+                    guard self.session === session, !self.temporaryStorage, copy.id != group.id,
+                          let keeper = session.replica.clips[group.id], group.keeper.matches(keeper),
+                          let candidate = session.replica.clips[copy.id], copy.matches(candidate),
+                          self.canClean(candidate), candidate.title?.value.isEmpty ?? true else { return false }
+                    // The background scan verified the bytes. A new payload
+                    // always changes the content stamp checked above.
+                    if checkedRevision != self.catalogRevision {
+                        checkedRevision = self.catalogRevision
+                        sent = self.collectionCatalog.organization?.deliveredIDs ?? []
+                    }
+                    return !sent.contains(copy.id)
+                }
+            }
+        }
+    }
+
     func eraseStorageSelection(_ ids: Set<UUID>) {
         guard let session, !temporaryStorage else { return }
         let confirmed = ids.filter { session.replica.clips[$0].map(canClean) == true }
@@ -1276,7 +1305,7 @@ import UniformTypeIdentifiers
     private var hasTimeFilter: Bool { filter.period != .all || (selectedRule?.filter.period ?? .all) != .all }
     var incompleteImageSearchNotice: String? {
         guard hasTextSearch, !textIndex.unindexedImageIDs.isEmpty else { return nil }
-        let savedFilter = selectedRule?.filter
+        let savedFilter = selectedRule?.smartFilter
         if filter.active || savedFilter?.active == true {
             let now = Date()
             let records = replica.clips
@@ -1321,7 +1350,7 @@ import UniformTypeIdentifiers
             matches = library.visible.filter(search.matches)
             textMatches = matches
         }
-        let savedFilter = selectedRule?.filter
+        let savedFilter = selectedRule?.smartFilter
         var result = matches
         if filter.active || savedFilter?.active == true {
             result = matches.filter { filter.matches($0, now: now) && savedFilter?.matches($0, now: now) != false }

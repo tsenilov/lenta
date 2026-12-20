@@ -4,7 +4,9 @@ import LentaCore
 struct StorageManagementView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var showTrash: Bool
+    private enum Section { case history, duplicates, trash }
+    @State private var section: Section
+    @State private var groups: [HistoryStorage.DuplicateGroup]?
     @State private var selected = Set<UUID>()
     @State private var listing = HistoryStorage.Listing([])
     @State private var items = [TrashItem]()
@@ -13,13 +15,16 @@ struct StorageManagementView: View {
 
     init(model: AppModel, showTrash: Bool = false) {
         self.model = model
-        _showTrash = State(initialValue: showTrash)
+        _section = State(initialValue: showTrash ? .trash : .history)
     }
 
     private enum Action {
-        case erase(Set<UUID>), discard([TrashItem]), limit(Int)
+        case erase(Set<UUID>), discard([TrashItem]), limit(Int), merge(HistoryStorage.DuplicateGroup)
         var message: String {
             switch self {
+            case .merge(let group):
+                return L10n.tr("В корзину на этом Mac переместятся копии ({0}). Удаление синхронизируется.",
+                               arguments: [String(group.copies.count)])
             case .erase(let ids):
                 return L10n.tr("Карточки исчезнут со всех устройств без корзины. Выбрано: {0}.", arguments: [String(ids.count)])
             case .discard(let items):
@@ -29,6 +34,7 @@ struct StorageManagementView: View {
             }
         }
         var label: String {
+            if case .merge = self { return L10n.tr("Объединить") }
             if case .limit = self { return L10n.tr("Включить лимит") }
             return L10n.tr("Удалить навсегда")
         }
@@ -41,14 +47,19 @@ struct StorageManagementView: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Picker("", selection: $showTrash) {
-                    Text(L10n.tr("Место на диске")).tag(false)
-                    Text(L10n.tr("Корзина")).tag(true)
+                Picker("", selection: $section) {
+                    Text(L10n.tr("Место на диске")).tag(Section.history)
+                    Text(L10n.tr("Дубликаты")).tag(Section.duplicates)
+                    Text(L10n.tr("Корзина")).tag(Section.trash)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
                 Button(L10n.tr("Закрыть")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            if showTrash { trash } else { history }
+            switch section {
+            case .history: history
+            case .duplicates: duplicates
+            case .trash: trash
+            }
             if let error = model.error {
                 ErrorBanner(message: error, pasteboard: model.pasteboard) { model.error = nil }
             }
@@ -58,6 +69,7 @@ struct StorageManagementView: View {
             Button(L10n.tr("Отмена"), role: .cancel) {}
             Button(action.label, role: .destructive) {
                 switch action {
+                case .merge(let group): model.mergeDuplicates(group)
                 case .erase(let ids): model.eraseStorageSelection(ids); selected = []
                 case .discard(let records): model.discardTrash(records)
                 case .limit(let size): model.setHistoryLimit(size)
@@ -153,6 +165,48 @@ struct StorageManagementView: View {
                 Text(size(row.bytes)).monospacedDigit().frame(minWidth: 75, alignment: .trailing)
             }
         }
+    }
+
+    private struct ScanID: Equatable {
+        let revision: Int
+        let catalog: Int
+    }
+
+    private var duplicates: some View {
+        let scan = ScanID(revision: model.revision, catalog: model.catalogRevision)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.tr("Защищённые карточки сохранятся."))
+                .font(.callout).foregroundStyle(.secondary)
+            List(groups ?? []) { group in
+                if let clip = model.replica.clips[group.id], !clip.deleted, let content = clip.content?.value {
+                    HStack(spacing: 12) {
+                        Button { preview = clip } label: {
+                            HStack {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                Text(verbatim: CardTextPreview(clip).accessibleName(content.kind)).lineLimit(1)
+                            }
+                        }.buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
+                        Spacer()
+                        Text("×\(group.count)").monospacedDigit().foregroundStyle(.secondary)
+                        Button(L10n.tr("Объединить")) { confirmation = .merge(group) }
+                            .buttonStyle(.borderless)
+                            .disabled(group.copies.isEmpty || model.temporaryStorage)
+                    }
+                }
+            }.overlay {
+                if groups == nil { ProgressView().controlSize(.small) }
+                else if groups?.isEmpty == true { Text(L10n.tr("Дубликатов нет")).foregroundStyle(.secondary) }
+            }
+        }.task(id: scan) {
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                let result = try await HistoryStorage.DuplicateGroup.scan(
+                    model.library.devices[model.deviceID] ?? [], device: model.deviceID,
+                    protectedIDs: model.collectionCatalog.organization?.duplicateProtections ?? []
+                )
+                if !Task.isCancelled { groups = result }
+            } catch is CancellationError {} catch { model.error = error.localizedDescription }
+        }.onDisappear { groups = nil }
     }
 
     private var trash: some View {

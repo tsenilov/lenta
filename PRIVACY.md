@@ -18,7 +18,12 @@ Frequently pasted uses encrypted local counters for up to 256 card IDs in
 order of use. These counters contain no clipboard text, timestamps or target
 app names. They do not sync. Right-click the section to reset the counts.
 Quick Preview search, syntax highlighting and link cleanup run on your Mac.
-Lenta does not open links to remove tracking parameters.
+Lenta does not open links to remove tracking parameters. Contact and address
+recognition runs locally. Choosing an action hands the email address to your
+mail app, the confirmed number to your calling app, or the street address to
+the Maps service. Lenta does not send a message on your behalf.
+Template values are used for that paste only. The resulting text goes to
+the clipboard and the destination app. Other clipboard tools can read it.
 
 You can pause recording, exclude apps, set retention or clear history. Automatic
 retention preserves favorites, pinned cards and cards in regular collections. Deletion does not promise

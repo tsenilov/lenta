@@ -11,6 +11,10 @@ import LentaCore
     @Published private(set) var index = 0
     @Published private(set) var matches: [NSRange] = []
     @Published private(set) var hasMore = false
+    @Published private(set) var replacing = false
+    @Published var replacement = "" { didSet { replacementError = nil } }
+    @Published private(set) var replacementError: String?
+    private var snapshot: String?
     private var search: Task<Void, Never>?
     private var invalidated = false
     private static let highlightLimit = 500
@@ -27,19 +31,24 @@ import LentaCore
         search = nil
     }
 
-    func show() {
+    func show(replacing: Bool = false) {
+        self.replacing = replacing
         visible = true
         focusRequest += 1
     }
 
     func close() {
         visible = false
+        replacing = false
+        replacement = ""
         query = ""
         editor.window?.makeFirstResponder(editor)
     }
 
-    func refresh(scroll: Bool = true) {
+    func refresh(scroll: Bool = true, startingAt location: Int = 0) {
         search?.cancel()
+        snapshot = nil
+        replacementError = nil
         guard !invalidated else { return }
         if hasMore { hasMore = false }
         if !matches.isEmpty {
@@ -58,11 +67,13 @@ import LentaCore
             let found = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, let self, !found.isEmpty,
                   editor.string.utf8.elementsEqual(text.utf8) else { return }
+            snapshot = text
             hasMore = found.count > Self.matchLimit
             matches = hasMore ? Array(found.prefix(Self.matchLimit)) : found
             for range in found.prefix(Self.highlightLimit) { paint(range, current: false) }
-            paint(found[0], current: true)
-            if scroll { editor.scrollRangeToVisible(found[0]) }
+            index = matches.firstIndex { $0.location >= location } ?? 0
+            paint(matches[index], current: true)
+            if scroll { editor.scrollRangeToVisible(matches[index]) }
         }
     }
 
@@ -80,6 +91,44 @@ import LentaCore
             position = NSMaxRange(range)
         }
         return result
+    }
+
+    func replace(all: Bool) {
+        guard replacing, !invalidated, !editor.hasMarkedText(), editor.isEditable,
+              matches.indices.contains(index), !all || !hasMore,
+              let snapshot, editor.string.utf8.elementsEqual(snapshot.utf8) else { return }
+        let targets = all ? matches : [matches[index]]
+        let source = snapshot as NSString
+        // Bound the expansion before building the result, even for thousands of matches.
+        guard replacement.utf8.count <= OperationCodec.maximumTextBytes / targets.count else {
+            replacementError = L10n.tr("Нужен непустой текст до 2 МБ.")
+            return
+        }
+        var result = ""
+        var start = 0
+        for range in targets {
+            result += source.substring(with: NSRange(location: start, length: range.location - start))
+            result += replacement
+            start = NSMaxRange(range)
+        }
+        result += source.substring(from: start)
+        guard CardText.valid(result) else {
+            replacementError = L10n.tr("Нужен непустой текст до 2 МБ.")
+            return
+        }
+        // A single native edit gives Replace All one undo step. Collapse any old
+        // selection so the paste action delivers the complete draft.
+        let next = all ? 0 : matches[index].location + replacement.utf16.count
+        let range = all ? editor.fullRange : matches[index]
+        let inserted = all ? result : replacement
+        editor.window?.makeFirstResponder(editor)
+        editor.breakUndoCoalescing()
+        guard editor.shouldChangeText(in: range, replacementString: inserted) else { return }
+        editor.replaceCharacters(in: range, with: inserted)
+        editor.didChangeText()
+        editor.breakUndoCoalescing()
+        editor.setSelectedRange(NSRange(location: next, length: 0))
+        refresh(startingAt: next)
     }
 
     func step(backwards: Bool) {
@@ -107,7 +156,9 @@ struct PreviewFindBar: View {
     var body: some View {
         if find.visible {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Button { find.show(replacing: !find.replacing) } label: {
+                    Image(systemName: find.replacing ? "chevron.down" : "chevron.right")
+                }.accessibilityLabel(L10n.tr("Поиск и замена")).help(L10n.tr("Поиск и замена") + " (⌥⌘F)")
                 TextField(L10n.tr("Поиск…"), text: $find.query)
                     .textFieldStyle(.plain).focused($focused)
                     .onSubmit { find.step(backwards: false) }
@@ -123,6 +174,20 @@ struct PreviewFindBar: View {
                     .accessibilityLabel(L10n.tr("Закрыть")).help(L10n.tr("Закрыть") + " (Esc)")
             }
             .buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 9)
+            if find.replacing {
+                HStack(spacing: 10) {
+                    TextField(L10n.tr("Заменить на…"), text: $find.replacement)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { find.replace(all: false) }
+                    Button(L10n.tr("Заменить")) { find.replace(all: false) }.disabled(find.matches.isEmpty)
+                    Button(L10n.tr("Заменить все")) { find.replace(all: true) }
+                        .disabled(find.hasMore || find.matches.isEmpty)
+                }
+                .controlSize(.small).padding(.horizontal, 18).padding(.bottom, 8)
+                if let message = find.replacementError ?? (find.hasMore ? L10n.tr("Слишком много совпадений. Уточните поиск.") : nil) {
+                    Text(message).font(.caption).foregroundStyle(.secondary).padding(.bottom, 6)
+                }
+            }
             Divider()
         }
     }

@@ -65,14 +65,14 @@ extension AppModel {
 /// doesn't invalidate the scan, and the snapshot is taken only after debounce.
 struct SmartMatchPreview: Equatable, Sendable {
     let query: String
-    let filter: ClipFilter
+    let filter: SmartFilter
     private let revision: Int
     private let indexReset: Int
     private let minute: Int
 
     @MainActor init(_ rule: SmartCollection, model: AppModel, now: Date = Date()) {
         query = rule.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        filter = rule.filter
+        filter = rule.smartFilter
         revision = model.revision
         indexReset = query.isEmpty ? 0 : model.indexResetRevision
         minute = filter.period == .all ? 0 : Int(now.timeIntervalSince1970 / 60)
@@ -159,14 +159,63 @@ struct SmartCollectionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var naming: Bool
     @State private var error = ""
+    @State private var expanded = false
+
+    @State private var applicationList: Bool?
+
+    private func applicationMenu(excluding: Bool) -> some View {
+        let options = draft.conditions
+        let selected = excluding ? options.excludedSources : options.sources
+        let known = model.library.sources
+        let missing = selected.filter { known[$0] == nil }.map { (id: $0, name: $0) }
+        let empty = excluding ? L10n.tr("Нет") : L10n.tr("Все приложения")
+        let title = selected.first.map { selected.count == 1 ? (known[$0] ?? $0) :
+            L10n.tr("Выбрано: {0}", arguments: [String(selected.count)]) } ?? empty
+        let apps = model.filterSources + missing
+        return Button { applicationList = excluding } label: {
+            HStack {
+                Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+        }.popover(isPresented: Binding(get: { applicationList == excluding }, set: {
+            if !$0 { applicationList = nil }
+        })) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button(empty) {
+                    if excluding { draft.conditions.excludedSources = [] }
+                    else { draft.conditions.sources = [] }
+                }
+                .buttonStyle(.link)
+                if !apps.isEmpty { Divider() }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(apps, id: \.id) { app in
+                            Toggle(app.name, isOn: Binding(get: { selected.contains(app.id) }, set: { enabled in
+                                var next = draft.conditions
+                                next.sources.removeAll { $0 == app.id }
+                                next.excludedSources.removeAll { $0 == app.id }
+                                if enabled {
+                                    if excluding { next.excludedSources.append(app.id) }
+                                    else { next.sources.append(app.id) }
+                                }
+                                draft.conditions = next
+                            }))
+                        }
+                    }.toggleStyle(.checkbox)
+                }.frame(height: min(230, CGFloat(apps.count * 26)))
+            }.frame(width: 230, alignment: .leading).padding(12)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(L10n.tr("Умная коллекция"), systemImage: "folder.badge.gearshape")
                 .font(.title3.weight(.semibold))
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
-                    Text(L10n.tr("Название"))
+                    // Reserve the advanced label width so the fields stay put on disclosure.
+                    Text(L10n.tr("Название")).frame(minWidth: 125, alignment: .leading)
                     TextField(L10n.tr("Название"), text: $draft.name).focused($naming)
                 }
                 GridRow {
@@ -179,21 +228,53 @@ struct SmartCollectionEditor: View {
                 }
                 GridRow {
                     Text(L10n.tr("Приложение"))
-                    Picker(L10n.tr("Приложение"), selection: $draft.filter.source) {
-                        Text(L10n.tr("Все приложения")).tag("")
-                        ForEach(model.filterSources, id: \.id) { Text($0.name).tag($0.id) }
-                        if !draft.filter.source.isEmpty && model.library.sources[draft.filter.source] == nil {
-                            Text(draft.filter.source).tag(draft.filter.source)
-                        }
-                    }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+                    applicationMenu(excluding: false)
                 }
                 GridRow {
                     Text(L10n.tr("Скопировано"))
                     Picker(L10n.tr("Скопировано"), selection: $draft.filter.period) { FilterPeriods() }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
                 }
+                Button { expanded.toggle() } label: {
+                    Label {
+                        Text(L10n.tr("Дополнительно"))
+                    } icon: {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }.buttonStyle(.plain).accessibilityValue(expanded ? L10n.tr("Свернуть") : L10n.tr("Развернуть"))
+                if expanded {
+                    GridRow {
+                        Text(L10n.tr("Фильтры"))
+                        Picker(L10n.tr("Фильтры"), selection: $draft.conditions.any) {
+                            Text(L10n.tr("Все условия")).tag(false)
+                            Text(L10n.tr("Любое условие")).tag(true)
+                        }.labelsHidden().pickerStyle(.menu)
+                    }
+                    GridRow {
+                        Text(L10n.tr("Домены ссылок"))
+                        TextField("example.org, example.net", text: $draft.conditions.domains)
+                    }
+                    GridRow {
+                        Text(L10n.tr("Кроме доменов"))
+                        TextField("ads.example.org", text: $draft.conditions.excludedDomains)
+                    }
+                    GridRow {
+                        Text(L10n.tr("Кроме приложений"))
+                        applicationMenu(excluding: true)
+                    }
+                }
             }.textFieldStyle(.roundedBorder).pickerStyle(.menu)
-            Text(L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически."))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if expanded && draft.smartFilter.valid {
+                Text(L10n.tr("Домены через запятую, включая поддомены. Поиск и исключения действуют всегда."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !draft.smartFilter.valid {
+                Text(L10n.tr("Проверьте домены и длину списка условий.")).font(.callout).foregroundStyle(.orange)
+            }
+            if !expanded {
+                Text(L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.orange) }
             HStack {
                 SmartMatchLabel(model: model, rule: draft)
@@ -204,7 +285,12 @@ struct SmartCollectionEditor: View {
                     catch { self.error = error.localizedDescription }
                 }.keyboardShortcut(.defaultAction).disabled(!draft.valid)
             }
-        }.frame(width: 380).padding(22).onAppear { naming = true }
+        }.frame(width: 380).padding(22).onAppear {
+            naming = true
+            let conditions = draft.conditions
+            expanded = conditions.any || !conditions.domains.isEmpty || !conditions.excludedDomains.isEmpty ||
+                !conditions.excludedSources.isEmpty
+        }
     }
 }
 

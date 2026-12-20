@@ -110,6 +110,8 @@ and work with the entire card again.
 Press **⌘F** to highlight matches. Use **⌘G** and **⇧⌘G** to move between them.
 Escape closes the search bar first. Search preserves your selection. You can navigate the first 5,000 matches.
 
+Press **⌥⌘F** or expand the arrow in the search bar. Replace one match or all matches. Leave the replacement empty to delete the matched text. **⌘Z** undoes a bulk replacement in one step. Narrow your search if there are more than 5,000 matches. Edits stay in the preview and leave the original intact.
+
 Lenta automatically detects Swift, Python, JavaScript, TypeScript, SQL, JSON
 and Shell in short code snippets. Syntax colors appear only in the preview.
 
@@ -149,6 +151,10 @@ Right-click a card and choose **Rename…** to give it a searchable title of up 
 3. Check the match count at the bottom of the editor. It includes all loaded histories across devices, even if you opened the editor from Favorites.
 4. Open the collection and enter a narrower search, such as “Berlin” inside “Tickets”. The search field and temporary filters refine the results while keeping the saved rule intact. Clear the field or press Esc. If multiple cards are selected, the first Esc clears the selection.
 5. To change the rule, use the edit button near the result count or right-click the collection. Relative dates roll forward automatically.
+
+In the smart collection editor, select multiple source apps from **Application**. Open **Advanced** to enter comma-separated domains such as `example.org, example.net`. Subdomains match too. Exclude `ads.example.org` to skip advertising links. You can also exclude apps.
+
+Choose **All conditions** to require every filter, or **Any condition** to match just one. Search text and exclusions always apply. Earlier versions preserve advanced rules when syncing. Viewing their results requires 0.5.37 or later.
 
 Deleting the rule keeps the cards. Matching a smart collection does not prevent automatic cleanup. Pin, favorite or move a card into a regular collection to keep it. Rules, including their search text, sync with collections even on a Mac with independent settings.
 
@@ -193,6 +199,10 @@ Large histories are searched in the background. Wait for the results before usin
 Right-click a text card and open **Text**. **Edit a copy…** creates a new text card and preserves the original. **Transform and paste** changes case, trims whitespace, sorts lines or joins them.
 
 Use `{{date}}`, `{{time}}` or `{{clipboard}}` in a card and choose **Paste as template…**. Substituting clipboard text requires confirmation and replaces the clipboard with the result. Regular paste keeps the variables literal.
+
+For custom fields, try `Hello {{name}}, the total is {{amount}}.` Pasting as a template prompts for up to eight distinct values. Fill in repeated fields once. Your input leaves the template unchanged.
+
+If a card contains just an email address, phone number or street address, the **Text** menu offers a matching action. Choose it to compose a message, confirm a call or view a map. Detection happens on your Mac.
 
 Select multiple cards and choose Actions → Paste text with separator. Choose a new line, comma and space, tab, space, semicolon or custom separator. An empty separator joins the fragments directly. Cards follow the displayed order and keep internal line breaks. Escape clears a group selection first.
 
@@ -276,6 +286,8 @@ copies.
 ### Disk space and Trash
 
 Open **Settings → Data and backups → Disk space and Trash…**. The largest items appear first. Click a row to preview. The content sizes exclude overhead and are estimates of space you might reclaim.
+
+**Duplicates** groups exact copies in this Mac’s history. Preview a group and choose **Merge**. After confirmation, Lenta keeps the most recently used card or the protected copies. Favorites, pins, renamed cards, sent cards and cards in regular collections are protected. Other copies remain in local Trash for seven days. Deletions sync across devices.
 
 The optional 5, 10 or 20 GB limit removes least recently used regular cards on this Mac first. Favorites, pinned cards and cards in regular collections are protected. The default is unlimited.
 

@@ -247,8 +247,8 @@ private final class QuickPreviewWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let find, event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if modifiers == .command, event.keyCode == 3 {
-                find.show()
+            if event.keyCode == 3, modifiers == .command || modifiers == [.command, .option] {
+                find.show(replacing: modifiers.contains(.option))
                 return true
             }
             if find.visible, event.keyCode == 5, modifiers == .command || modifiers == [.command, .shift] {
