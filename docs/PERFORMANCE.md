@@ -14,6 +14,7 @@ work="$(mktemp -d)"
 xcrun swiftc -package-name Lenta -O -module-cache-path "$work/cache" Sources/LentaCore/*.swift scripts/benchmark-core.swift -o "$work/core"
 "$work/core" 10000
 "$work/core" 50000
+"$work/core" 50000 ru
 ```
 
 The executable and module cache stay in the temporary directory. Each run
@@ -26,7 +27,18 @@ prints a JSON object.
 | `snapshot_ms` | Time to construct the initial library snapshot |
 | `first_search_ms` | Time for the first query |
 | `search_p50_ms`, `search_p95_ms` | Median and 95th percentile of search times |
+| `corpus`, `locale` | Synthetic text language and system locale |
+| `full_scan_p50_ms` | Full title, source and content scan (24 queries) |
+| `indexed_cold_ms` | First indexed query including construction of the in-memory filter |
+| `indexed_new_p50_ms` | Median of the next 23 distinct queries |
+| `indexed_repeat_p50_ms` | Median of 24 repeated queries on the same snapshot |
 | `checksum` | Sum of result counts across queries |
+
+Each optimized search must return exactly the same ordered card IDs as the
+reference scan. Both corpora use repetitive, short strings. Real histories
+may have large, mixed-language or rich items requiring full comparisons.
+Short queries and unsupported locales can also bypass the trigram filter.
+The app discards the cache when history or recognized text changes.
 
 ## Compare revisions
 

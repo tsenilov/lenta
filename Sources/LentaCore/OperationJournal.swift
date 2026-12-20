@@ -225,27 +225,109 @@ protocol FullyEnumeratedJournal: OperationJournal {}
 
     /// Only used when opening a fresh journal, before any writer is attached.
     func initialRecords() async throws -> [HistoryOperation] {
-        let directory = directory, cipher = cipher
-        let result = try await Task.detached(priority: .userInitiated) {
-            try Self.read(directory: directory, cipher: cipher)
-        }.value
+        let result = try await Self.readInitial(directory: directory, cipher: cipher)
         aliasesByID = result.aliases
         return result.operations
     }
 
-    private nonisolated static func read(directory: URL, cipher: any EnvelopeCipher) throws
-        -> (operations: [HistoryOperation], aliases: [UUID: [URL]]) {
+    private struct Record: Sendable {
+        let url: URL
+        let name: String
+        let alias: URL?
+
+        init?(_ url: URL) {
+            let name = url.lastPathComponent
+            guard let id = OperationCodec.identity(from: name) else { return nil }
+            self.url = url
+            self.name = name
+            alias = name == OperationCodec.filename(id) ? nil : url
+        }
+
+        func decode(cipher: any EnvelopeCipher) throws -> HistoryOperation {
+            let bytes = try BoundedFile.readJournalRecord(url)
+            return try OperationCodec.decode(bytes, name: name, cipher: cipher)
+        }
+    }
+
+    private struct Load: Sendable {
+        var operations: [HistoryOperation] = []
         var aliases: [UUID: [URL]] = [:]
-        let operations = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .compactMap { url -> HistoryOperation? in
-                let name = url.lastPathComponent
-                guard let id = OperationCodec.identity(from: name) else { return nil }
-                let bytes = try BoundedFile.readJournalRecord(url)
-                let operation = try OperationCodec.decode(bytes, name: name, cipher: cipher)
-                if name != OperationCodec.filename(id) { aliases[id, default: []].append(url) }
-                return operation
+
+        mutating func append(_ operation: HistoryOperation, alias: URL?) {
+            operations.append(operation)
+            if let alias { aliases[operation.id, default: []].append(alias) }
+        }
+    }
+
+    private enum PartialRecord: Sendable {
+        case decoded(HistoryOperation, alias: URL?)
+        case deferred(Record)
+
+        init?(_ url: URL, cipher: any EnvelopeCipher) throws {
+            guard let record = Record(url) else { return nil }
+            let bytes: Data
+            do {
+                bytes = try BoundedFile.readJournalRecord(url, maximumBytes: 1_048_576)
+            } catch HistoryError.oversizedRecord {
+                self = .deferred(record)
+                return
             }
-        return (operations, aliases)
+            let operation = try OperationCodec.decode(bytes, name: record.name, cipher: cipher)
+            self = .decoded(operation, alias: record.alias)
+        }
+    }
+
+    private nonisolated static func readInitial(directory: URL, cipher: any EnvelopeCipher) async throws -> Load {
+        try Task.checkCancellation()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var result = Load()
+        result.operations.reserveCapacity(files.count)
+        // Group small files to amortize scheduling. Bound actual bytes read per worker
+        // even if a file grows, and decode larger attachments alone after all workers join.
+        let chunk = 64, batch = 4 * chunk
+        for start in stride(from: 0, to: files.count, by: batch) {
+            let end = min(start + batch, files.count)
+            let parts = try await withThrowingTaskGroup(of: (Int, [PartialRecord]).self) { group in
+                for offset in stride(from: start, to: end, by: chunk) {
+                    let urls = files[offset..<min(offset + chunk, end)]
+                    group.addTask {
+                        let records = try urls.compactMap { url -> PartialRecord? in
+                            try Task.checkCancellation()
+                            return try PartialRecord(url, cipher: cipher)
+                        }
+                        return (offset, records)
+                    }
+                }
+                var parts: [(Int, [PartialRecord])] = []
+                for try await part in group { parts.append(part) }
+                return parts
+            }
+            // Preserve directory order, including equal stamps and noncanonical aliases.
+            for (_, records) in parts.sorted(by: { $0.0 < $1.0 }) {
+                for record in records {
+                    try Task.checkCancellation()
+                    switch record {
+                    case .decoded(let operation, let alias):
+                        result.append(operation, alias: alias)
+                    case .deferred(let file):
+                        result.append(try file.decode(cipher: cipher), alias: file.alias)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private nonisolated static func read(directory: URL, cipher: any EnvelopeCipher) throws -> Load {
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var result = Load()
+        result.operations.reserveCapacity(files.count)
+        for url in files {
+            if let record = Record(url) {
+                result.append(try record.decode(cipher: cipher), alias: record.alias)
+            }
+        }
+        return result
     }
     public func discard(_ ids: Set<UUID>) throws {
         try Self.discardFiles(ids, in: directory, aliases: aliasesByID)

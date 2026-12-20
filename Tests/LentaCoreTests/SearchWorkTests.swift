@@ -53,3 +53,45 @@ final class SearchWorkTests: XCTestCase {
         XCTAssertFalse(content.containsText("missing"))
     }
 }
+
+extension SearchWorkTests {
+    func testBoundedSearchEvictsOldTermsAndSkipsOversizedKeys() throws {
+        var index = HistorySearchIndex()
+        var replica = Replica(device: "test")
+        replica.make(.insert(ClipContent(kind: .text, text: "0123", source: "fixture",
+                                         deviceName: "mac", fingerprint: "one")), clipID: UUID())
+        let visible = replica.visible
+        var checks = 0
+        func search(_ term: String) throws {
+            _ = try index.search(.ordered(visible), query: term, rule: "", recognized: { _ in nil }) {
+                checks += 1
+                return $0.content?.value.containsText(term) == true
+            }
+        }
+        for number in 0..<24 { try search(String(number)) }
+        try search("0")
+        XCTAssertEqual(checks, 24)
+        try search("24")
+        try search("1")
+        XCTAssertEqual(checks, 26)
+        try search("0")
+        XCTAssertEqual(checks, 26)
+        for _ in 0..<2 { try search(String(repeating: "я", count: 600)) }
+        XCTAssertEqual(checks, 28)
+    }
+
+    func testCancelledSearchCannotReturnCachedResults() async throws {
+        let task = Task {
+            var index = HistorySearchIndex()
+            _ = try index.search(.ordered([]), query: "term", rule: "",
+                                 recognized: { _ in nil }, matches: { _ in true })
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try index.search(.ordered([]), query: "term", rule: "",
+                                 recognized: { _ in nil }, matches: { _ in true })
+        }
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+}

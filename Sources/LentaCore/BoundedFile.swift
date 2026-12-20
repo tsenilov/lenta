@@ -6,8 +6,8 @@ import Darwin
 /// Bounds actual bytes as well as advertised size. Intended for regular local
 /// documents, not a sandbox against another process running as the same user.
 public enum BoundedFile {
-    static func readJournalRecord(_ url: URL) throws -> Data {
-        let maximumBytes = OperationCodec.maximumBytes
+    static func readJournalRecord(_ url: URL, maximumBytes: Int = OperationCodec.maximumBytes) throws -> Data {
+        guard (0...OperationCodec.maximumBytes).contains(maximumBytes) else { throw HistoryError.invalidOperation }
         #if canImport(Darwin)
         // A journal can contain thousands of small records. Read only the
         // type and length from the same descriptor used for the payload.

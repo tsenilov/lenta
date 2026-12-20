@@ -1264,12 +1264,9 @@ struct ClipCard: View {
     @State private var hovered = false
     @State private var previewImage: NSImage?
     private var kind: ClipKind { clip.content?.value.kind ?? .text }
-    private var cardAccessibilityLabel: String {
-        let title = clip.displayTitle
-        if !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
-        let text = clip.content?.value.text ?? ""
-        let line = text.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isNewline })
-        if !line.isEmpty { return String(line).trimmingCharacters(in: .whitespaces) }
+    @StateObject private var textCache = CardPreviewCache()
+    private func cardAccessibilityLabel(_ snippet: CardTextPreview) -> String {
+        if !snippet.label.isEmpty { return snippet.label }
         switch kind {
         case .image: return L10n.tr("Изображение")
         case .files: return "PDF"
@@ -1280,6 +1277,7 @@ struct ClipCard: View {
     private var color: Color { switch kind { case .link: return .blue; case .code: return .purple; case .image: return .pink; default: return .orange } }
     private var icon: String { switch kind { case .link: return "link"; case .code: return "chevron.left.forwardslash.chevron.right"; case .image: return "photo"; default: return "text.alignleft" } }
     var body: some View {
+        let snippet = textCache.preview(clip)
         VStack(alignment: .leading, spacing: cardWidth < 160 ? 8 : 12) {
             HStack(spacing: cardWidth < 160 ? 5 : 7) {
                 SourceAppIcon(content: clip.content?.value, fallback: icon, tint: color)
@@ -1311,17 +1309,17 @@ struct ClipCard: View {
                     .help(title)
                     .layoutPriority(1)
             }
-            if clip.content?.value.isComposite == true {
+            if snippet.composite {
                 VStack(alignment: .leading, spacing: 6) {
                     if let image = previewImage { Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 76).clipShape(RoundedRectangle(cornerRadius: 6)) }
-                    if let text = clip.content?.value.plainText, !text.isEmpty { Text(text).font(theme.typeface(13)).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading) }
+                    if !snippet.body.isEmpty { Text(snippet.body).font(theme.typeface(13)).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading) }
                     Spacer(minLength: 0)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if (kind == .image || kind == .files), let image = previewImage {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             } else {
-                Text(clip.content?.value.text ?? "")
+                Text(snippet.body)
                     .font(kind == .code ? .system(size: 12, design: .monospaced) : theme.typeface(14))
                     .lineSpacing(4).lineLimit(kind == .code ? 10 : 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -1349,6 +1347,6 @@ struct ClipCard: View {
                 let image = await ClipThumbnail.image(id:clip.id,content:content)
                 guard !Task.isCancelled else { return }; previewImage = image
             }
-            .accessibilityElement(children: .contain).accessibilityLabel(cardAccessibilityLabel)
+            .accessibilityElement(children: .contain).accessibilityLabel(cardAccessibilityLabel(snippet))
     }
 }

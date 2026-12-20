@@ -43,6 +43,9 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
     public private(set) var syncing = false
     // File handles let this session detect replacements even without revision metadata.
     private var remoteHandles: [UUID: RemoteObject] = [:]
+    // A successful reconciliation with no outstanding uploads or maintenance.
+    // Invalidate on every local commit, including imports and retention.
+    private var reconciledSnapshot: UUID?
     private var loadedRevisions = false
     private var revisionsChanged = false
 
@@ -107,10 +110,12 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
             if fingerprints[key]?.isEmpty == true { fingerprints.removeValue(forKey: key) }
         } else { fingerprints[key, default: []].insert(clip.id) }
     }
-    private func applyCommitted(_ operation: HistoryOperation) {
+    private func applyCommitted(_ operation: HistoryOperation, fromCloud: Bool = false) {
+        if !fromCloud { reconciledSnapshot = nil }
         let previous = replica.clips[operation.clipID]
         if let previous { index(previous, removing: true) }
         if case .purge(let ids) = operation.change {
+            reconciledSnapshot = nil
             for id in ids where !replica.purgedOperationIDs.contains(id) {
                 pendingCompactionIDs.insert(id)
                 if remoteHandles.removeValue(forKey: id)?.revision != nil { revisionsChanged = true }
@@ -261,7 +266,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         }
         if let background = journal as? any AsyncOperationJournal { try await background.appendAsync(operation) }
         else { try journal.append(operation) }
-        applyCommitted(operation)
+        applyCommitted(operation, fromCloud: true)
         try await compactAsync()
     }
     private let journal: any OperationJournal
@@ -279,13 +284,13 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         var replica = Replica(device: device)
         // Check identities before replay. A purge can hide an earlier operation
         // from the replica, but contradictory journal records must survive for recovery.
-        var operationsByID: [UUID: HistoryOperation] = [:]
-        for operation in loaded {
+        // The array already owns every payload. Only retain offsets for comparisons.
+        var indexByID = Dictionary<UUID, Int>(minimumCapacity: loaded.count)
+        for (index, operation) in loaded.enumerated() {
             try OperationCodec.validate(operation)
-            if let previous = operationsByID[operation.id], previous != operation {
+            if let previous = indexByID.updateValue(index, forKey: operation.id), loaded[previous] != operation {
                 throw HistoryError.identityCollision
             }
-            operationsByID[operation.id] = operation
         }
         for operation in loaded { replica.apply(operation) }
         var fingerprints: [String: Set<UUID>] = [:]
@@ -294,7 +299,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
             fingerprints[content.value.fingerprint, default: []].insert(clip.id)
         }
         let purged = replica.purgedOperationIDs
-        let cleanup = fullyEnumerated ? purged.intersection(operationsByID.keys) : purged
+        let cleanup = fullyEnumerated ? purged.intersection(indexByID.keys) : purged
         return Replay(replica: replica, fingerprints: fingerprints, cleanup: cleanup)
     }
 
@@ -427,14 +432,28 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         syncing = true
         defer { syncing = false }
         try await compactAsync()
-        let objects = try await provider.list()
-        if objects.contains(where: { $0.revision != nil }) {
-            let scope = transportCipher == nil ? "local" : (transport as? any RevisionScopedCipher)?.revisionKeyScope
+        var completedSnapshot: UUID?
+        defer { reconciledSnapshot = completedSnapshot }
+        let listing: JournalListing
+        if let incremental = provider as? any IncrementalSyncProvider {
+            listing = try await incremental.listJournal()
+        } else {
+            listing = JournalListing(objects: try await provider.list())
+        }
+        let objects = listing.objects
+        let scope = transportCipher == nil ? "local" : (transport as? any RevisionScopedCipher)?.revisionKeyScope
+        let compactJournal = objects.count >= SyncReport.compactionThreshold
+        // New register writes can only supersede older values. A purge can
+        // reset registers and is handled by the full upload/cleanup pass below.
+        let incremental = reconciledSnapshot != nil && listing.base == reconciledSnapshot &&
+            scope != nil && revisionKeyScope == scope && (!compactJournal || listing.changes.isEmpty)
+        let incoming = incremental ? listing.changes : objects
+        if !incremental, listing.snapshot != nil || objects.contains(where: { $0.revision != nil }) {
             await loadRevisions(scope: scope)
         }
         try Task.checkCancellation()
         var copiesByID: [UUID: [RemoteObject]] = [:]
-        for object in objects {
+        for object in incoming {
             try Task.checkCancellation()
             if let id = OperationCodec.identity(from: object.name) {
                 copiesByID[id, default: []].append(object)
@@ -444,12 +463,15 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         var downloaded = 0, uploaded = 0
         var firstReadError: (any Error)?
         // Validate all new incoming objects before sending anything with this key.
-        for object in objects {
+        for object in incoming {
             try Task.checkCancellation()
             guard let id = OperationCodec.identity(from: object.name),
                   remoteIDs.insert(id).inserted,
                   let copies = copiesByID.removeValue(forKey: id) else { continue }
-            if replica.purgedOperationIDs.contains(id) { continue }
+            if replica.purgedOperationIDs.contains(id) {
+                reconciledSnapshot = nil
+                continue
+            }
 
             var otherHandles: Set<String> = []
             let otherCopies = copies.dropFirst().filter { $0.id != object.id && otherHandles.insert($0.id).inserted }
@@ -498,11 +520,26 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         // Retention sees remote favorites and contributes purges to this upload snapshot.
         try await beforeUpload()
         try Task.checkCancellation()
+        if incremental {
+            if reconciledSnapshot != nil {
+                await saveRevisions()
+                try Task.checkCancellation()
+                if reconciledSnapshot != nil {
+                    completedSnapshot = listing.snapshot
+                    return SyncReport(downloaded: downloaded, uploaded: 0, pending: 0, journalCount: objects.count)
+                }
+            }
+            // A local commit during a download, retention or cache write, or a
+            // purge affecting older entries, requires the complete inventory.
+            for object in objects {
+                try Task.checkCancellation()
+                if let id = OperationCodec.identity(from: object.name) { remoteIDs.insert(id) }
+            }
+        }
         // Only this revision's purges will have their markers in the upload
         // snapshot below. A purge created during an awaited upload is pending;
         // it must not authorize cloud deletion before its marker is durable.
         let cleanupIDs = replica.purgedOperationIDs
-        let compactJournal = objects.count >= SyncReport.compactionThreshold
         var obsolete = Set<UUID>()
         var uploads: [HistoryOperation] = []
         for operation in replica.operations.values {
@@ -551,6 +588,10 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         var pending = 0
         for operation in replica.operations.values where !remoteIDs.contains(operation.id) && !superseded(operation) {
             pending += 1
+        }
+        if pending == 0, uploaded == 0, obsolete.isEmpty, journalCount == objects.count,
+           cleanupIDs == replica.purgedOperationIDs, scope != nil {
+            completedSnapshot = listing.snapshot
         }
         return SyncReport(downloaded: downloaded, uploaded: uploaded, pending: pending, journalCount: journalCount)
     }

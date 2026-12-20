@@ -1,0 +1,152 @@
+import Foundation
+
+/// One immutable history + OCR snapshot. The owner discards this value whenever
+/// either changes. No payloads, OCR strings or decoded representations are kept.
+package struct HistorySearchIndex: Sendable {
+    package init() {}
+
+    // One bit per hashed trigram. Collisions can only add candidates. Only
+    // consider contiguous runs of ASCII alphanumerics or Russian letters under English/Russian
+    // collation. Other scripts, combining marks, ignorable controls and
+    // alternate representations go to Foundation without negative filtering.
+    private struct Signature: Sendable {
+        var words = SIMD4<UInt64>(repeating: 0)
+
+        mutating func add(_ text: String) -> Bool {
+            guard text.utf8.count <= 16_384 else { return false }
+            var window: UInt32 = 0
+            for scalar in text.unicodeScalars {
+                let value = scalar.value
+                let byte: UInt32
+                switch value {
+                case 65...90, 97...122, 48...57: byte = value | 32
+                // Fold more aggressively than the final predicate so that both
+                // diacritic-sensitive and insensitive collations stay sound.
+                case 0x401, 0x451: byte = 0x85 // ё → е
+                case 0x419, 0x439: byte = 0x88 // й → и
+                case 0x410...0x44f: byte = 0x80 + ((value - 0x410) & 31)
+                case 32...126, 9, 10, 13, 0x2014:
+                    window = 0
+                    continue
+                default: return false
+                }
+                window = (window << 8 | byte) & 0x00ff_ffff
+                if window >= 0x10000 {
+                    let bit = Int((window &* 0x9e37_79b9) >> 24)
+                    words[bit >> 6] |= UInt64(1) << (bit & 63)
+                }
+            }
+            return true
+        }
+
+        static func required(_ query: String, _ rule: String) -> Signature? {
+            guard let language = Locale.current.language.languageCode?.identifier,
+                  language == "en" || language == "ru" else { return nil }
+            var signature = Signature()
+            guard signature.add(query), signature.add(rule),
+                  signature.words != SIMD4<UInt64>(repeating: 0) else { return nil }
+            return signature
+        }
+
+        static func record(_ clip: Clip, recognized: (Clip) -> String?) -> Signature {
+            var value = Signature()
+            guard let content = clip.content?.value, content.additionalItems?.isEmpty != false,
+                  content.representations["public.url"] == nil,
+                  value.add(content.text), value.add(content.source),
+                  value.add(clip.title?.value ?? ""), value.add(recognized(clip) ?? ""),
+                  content.representations["public.utf8-plain-text"].map({ $0.elementsEqual(content.text.utf8) }) ?? true
+            else { return Signature(words: .init(repeating: .max)) }
+            return value
+        }
+
+        func permits(_ required: Signature) -> Bool {
+            (words & required.words) == required.words
+        }
+    }
+
+    private struct Key: Equatable, Sendable {
+        let term, rule: [UInt8]
+        let locale: Locale
+
+        init?(_ query: String, _ rule: String) {
+            guard query.utf8.count <= 1024, rule.utf8.count <= 1024 else { return nil }
+            term = Array(query.utf8)
+            self.rule = Array(rule.utf8)
+            locale = .current
+        }
+    }
+
+    // A warm library holds only the visible array during a search. Capturing
+    // the whole journal would copy its dictionaries on the next clipboard write.
+    package enum Input: Sendable {
+        case ordered([Clip])
+        case cold(Replica)
+    }
+
+    private var signatures = [UUID: Signature]()
+    private var recent: [(key: Key, ids: [UUID], offsets: [Int]?)] = []
+
+    /// Called off the main actor. For a cold replica, keep sorting only hits.
+    package mutating func search(_ input: Input, query: String, rule: String,
+                                 recognized: (Clip) -> String?, matches: (Clip) -> Bool) throws -> [Clip] {
+        try Task.checkCancellation()
+        let key = Key(query, rule)
+        if let key, let position = recent.firstIndex(where: { $0.key == key }) {
+            var hit = recent.remove(at: position)
+            switch input {
+            case .cold(let replica):
+                recent.append(hit)
+                return try hit.ids.compactMap { id in
+                    try Task.checkCancellation()
+                    return replica.clips[id]
+                }
+            case .ordered(let clips):
+                if hit.offsets == nil {
+                    let ids = Set(hit.ids)
+                    hit.offsets = try clips.indices.filter { offset in
+                        try Task.checkCancellation()
+                        return ids.contains(clips[offset].id)
+                    }
+                }
+                recent.append(hit)
+                return try (hit.offsets ?? []).map { offset in
+                    try Task.checkCancellation()
+                    return clips[offset]
+                }
+            }
+        }
+
+        let required = Signature.required(query, rule)
+        func candidate(_ clip: Clip) throws -> Bool {
+            try Task.checkCancellation()
+            if let required {
+                if let signature = signatures[clip.id] {
+                    guard signature.permits(required) else { return false }
+                } else if signatures.count < 50_000 {
+                    let signature = Signature.record(clip, recognized: recognized)
+                    signatures[clip.id] = signature
+                    guard signature.permits(required) else { return false }
+                }
+            }
+            return matches(clip)
+        }
+        let result: [Clip]
+        var offsets: [Int]?
+        switch input {
+        case .cold(let replica):
+            result = try replica.visible(matching: candidate)
+        case .ordered(let clips):
+            let positions = try clips.indices.filter { try candidate(clips[$0]) }
+            result = positions.map { clips[$0] }
+            offsets = positions
+        }
+        try Task.checkCancellation()
+        if let key, result.count <= 50_000 {
+            while recent.count >= 24 || recent.reduce(result.count, { $0 + $1.ids.count }) > 200_000 {
+                recent.removeFirst()
+            }
+            recent.append((key, result.map(\.id), offsets))
+        }
+        return result
+    }
+}

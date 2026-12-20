@@ -299,9 +299,23 @@ import LentaCore
 
             saveBatch = nil
             let revision = removalRevision
-            let encoded: Result<Data, Error>
-            do { encoded = .success(try await encodeSnapshot(entries)) }
-            catch { encoded = .failure(error) }
+            // Local stores do the expensive work off the UI actor. No await
+            // separates final validation from the atomic file replacement.
+            let commit: Result<@MainActor () throws -> Void, Error>
+            do {
+                let data = try await encodeSnapshot(entries)
+                guard data.count <= 40_000_000 else { throw HistoryError.oversizedRecord }
+                guard saveID == id else { return }
+                if let local = store as? LocalSecretStore {
+                    let staged = try await local.stage(data, account: "ocr-index")
+                    commit = .success { [self] in
+                        try staged.publish()
+                        hasSavedSnapshot = true
+                    }
+                } else {
+                    commit = .success { [self] in try writeSnapshot(data) }
+                }
+            } catch { commit = .failure(error) }
 
             guard saveID == id else { return }
             if removalRevision != revision {
@@ -309,7 +323,7 @@ import LentaCore
                 saveBatch = SaveBatch(first: batch.first, last: saveBatch?.last ?? batch.last)
                 continue
             }
-            do { try writeSnapshot(encoded.get()) }
+            do { try commit.get()() }
             catch is CancellationError {}
             catch { status = L10n.tr("Не удалось сохранить OCR-индекс. История сохранена.") }
         }

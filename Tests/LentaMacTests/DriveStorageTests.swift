@@ -990,3 +990,62 @@ private final class DriveHTTP: URLProtocol {
     }
     override func stopLoading() {}
 }
+
+extension DriveStorageTests {
+    @MainActor func testJournalDeltaKeepsOnlyFinalChangesAndInvalidatesAmbiguousGroups() async throws {
+        let provider = settingsProvider()
+        let original = ["id": "a", "name": OperationCodec.filename(UUID()), "version": "1"]
+        let added = ["id": "b", "name": OperationCodec.filename(UUID()), "version": "2"]
+        var duplicate = original
+        duplicate["id"] = "copy"
+        var responses: [[[String: Any]]] = [
+            [["fileId": "b", "file": added], ["fileId": "b", "removed": true], ["fileId": "b", "file": added]],
+            [],
+            [["fileId": "copy", "file": duplicate]],
+            [],
+            [["fileId": "copy", "removed": true]],
+            [],
+            [["fileId": "a", "removed": true]]
+        ]
+        DriveHTTP.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            switch url.lastPathComponent {
+            case "startPageToken": return (200, Data(#"{"startPageToken":"start"}"#.utf8))
+            case "files": return (200, try JSONSerialization.data(withJSONObject: ["files": [original]]))
+            default:
+                XCTAssertEqual(url.lastPathComponent, "changes")
+                let changes = try XCTUnwrap(responses.first)
+                responses.removeFirst()
+                return (200, try JSONSerialization.data(withJSONObject: [
+                    "changes": changes, "newStartPageToken": "token-\(responses.count)"
+                ]))
+            }
+        }
+        defer { DriveHTTP.handler = nil }
+        _ = try await provider.list()
+        try provider.didPrepareKeys(peers: [])
+        let initial = try await provider.listJournal()
+        let delta = try await provider.listJournal()
+        XCTAssertNotNil(initial.snapshot)
+        XCTAssertEqual(delta.base, initial.snapshot)
+        XCTAssertEqual(delta.changes.map(\.id), ["b"])
+        XCTAssertEqual(initial.objects.count, 1)
+        XCTAssertEqual(delta.objects.count, 2)
+        let idle = try await provider.listJournal()
+        XCTAssertEqual(idle.base, delta.snapshot)
+        XCTAssertTrue(idle.changes.isEmpty)
+        let copies = try await provider.listJournal()
+        XCTAssertNil(copies.base)
+        XCTAssertEqual(copies.objects.count, 3)
+        let repeated = try await provider.listJournal()
+        XCTAssertNil(repeated.base)
+        let resolved = try await provider.listJournal()
+        XCTAssertNil(resolved.base)
+        let stable = try await provider.listJournal()
+        XCTAssertEqual(stable.base, resolved.snapshot)
+        let removed = try await provider.listJournal()
+        XCTAssertNil(removed.base)
+        XCTAssertEqual(removed.objects.map(\.id), ["b"])
+        XCTAssertTrue(responses.isEmpty)
+    }
+}

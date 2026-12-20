@@ -364,7 +364,14 @@ import UniformTypeIdentifiers
     @Published var error: String? { didSet { showingSyncError = false } }
     @Published var fatalError: String?
     @Published var syncing = false
-    @Published private(set) var revision = 0 { didSet { cachedSearch = nil; scheduleOCRUpdate(); if hasTextSearch { refreshTextSearch(historyChanged: true) } } }
+    @Published private(set) var revision = 0 {
+        didSet {
+            historySearchIndex = HistorySearchIndex()
+            cachedSearch = nil
+            scheduleOCRUpdate()
+            if hasTextSearch { refreshTextSearch(historyChanged: true) }
+        }
+    }
     private var ocrScheduleTask: Task<Void,Never>?
     private func scheduleOCRUpdate() {
         guard textIndex.enabled, ocrScheduleTask == nil else { return }
@@ -382,22 +389,24 @@ import UniformTypeIdentifiers
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
 
-    private enum SearchRecords: Sendable {
-        case indexed([Clip])
-        case replica(Replica)
-    }
+    private var historySearchIndex = HistorySearchIndex()
+
     struct TextSearch: Sendable {
         let query: String
         let recognized: [UUID: LocalTextIndex.Entry]
         var ruleQuery = ""
+
+        func recognizedText(_ clip: Clip) -> String? {
+            guard let entry = recognized[clip.id], entry.fingerprint == clip.content?.value.fingerprint else { return nil }
+            return entry.text
+        }
 
         func matches(_ clip: Clip) -> Bool {
             guard let content = clip.content?.value else { return false }
             func contains(_ term: String) -> Bool {
                 if term.isEmpty || clip.title?.value.localizedStandardContains(term) == true ||
                     content.source.localizedStandardContains(term) || content.containsText(term) { return true }
-                guard let entry = recognized[clip.id], entry.fingerprint == content.fingerprint else { return false }
-                return entry.text.localizedStandardContains(term)
+                return recognizedText(clip)?.localizedStandardContains(term) == true
             }
             return contains(ruleQuery) && contains(query)
         }
@@ -420,7 +429,13 @@ import UniformTypeIdentifiers
         for clip in replica.clips.values where !clip.deleted {
             guard let content = clip.content?.value else { continue }
             budget -= content.text.utf8.count + (content.representations["public.utf8-plain-text"]?.count ?? 0)
+            budget -= content.representations["public.url"]?.count ?? 0
+            budget -= content.source.utf8.count + (clip.title?.value.utf8.count ?? 0)
+            if textIndex.enabled, let entry = textIndex.entries[clip.id], entry.fingerprint == content.fingerprint {
+                budget -= entry.text.utf8.count
+            }
             for item in content.additionalItems ?? [] {
+                budget -= item.representations["public.url"]?.count ?? 0
                 budget -= (item.text?.utf8.count ?? 0) + (item.representations["public.utf8-plain-text"]?.count ?? 0)
             }
             if budget <= 0 { return true }
@@ -447,40 +462,33 @@ import UniformTypeIdentifiers
         if !searching { searching = true }
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
-            guard let (search, records, revision) = await self?.searchInputs(generation: generation) else { return }
-            let predicate: (Clip) throws -> Bool = { clip in
-                try Task.checkCancellation()
-                return search.matches(clip)
-            }
+            guard let (search, input, revision, snapshot) = await self?.searchInputs(generation: generation) else { return }
             do {
-                let matches: [Clip]
-                switch records {
-                case .indexed(let clips): matches = try clips.filter(predicate)
-                case .replica(let replica): matches = try replica.visible(matching: predicate)
-                }
+                var index = snapshot
+                let matches = try index.search(input, query: search.query, rule: search.ruleQuery,
+                                               recognized: search.recognizedText, matches: search.matches)
                 try Task.checkCancellation()
-                await self?.finishTextSearch(matches, generation: generation, snapshotRevision: revision)
+                await self?.finishTextSearch(matches, generation: generation, snapshotRevision: revision, index: index)
             } catch { return }
         }
     }
 
     // Taking the snapshot after debounce avoids copying the replica on each intervening write.
-    private func searchInputs(generation: UUID) -> (TextSearch, SearchRecords, Int)? {
+    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex)? {
         guard generation == searchGeneration else { return nil }
         // Earlier OCR completions are already part of this snapshot.
         imagesIndexedDuringSearch.removeAll()
-        let records: SearchRecords
-        if let cachedLibrary { records = .indexed(cachedLibrary.visible) }
-        else { records = .replica(replica) }
-        return (currentTextSearch, records, revision)
+        let input = cachedLibrary.map { HistorySearchIndex.Input.ordered($0.visible) } ?? .cold(replica)
+        return (currentTextSearch, input, revision, historySearchIndex)
     }
 
-    private func finishTextSearch(_ matches: [Clip], generation: UUID, snapshotRevision: Int) {
+    private func finishTextSearch(_ matches: [Clip], generation: UUID, snapshotRevision: Int, index: HistorySearchIndex) {
         guard searchGeneration == generation else { return }
         textMatches = matches
         // A touched card may have moved. Never insert into the old order
         // using a new timestamp. The follow-up scan includes the new index.
         if snapshotRevision == revision {
+            if imagesIndexedDuringSearch.isEmpty { historySearchIndex = index }
             for id in imagesIndexedDuringSearch { includeRecognizedImage(id) }
         }
         imagesIndexedDuringSearch.removeAll()
@@ -540,6 +548,7 @@ import UniformTypeIdentifiers
 
     private(set) var indexResetRevision = 0
     private func indexChanged(_ change: LocalTextIndex.Change) {
+        historySearchIndex = HistorySearchIndex()
         switch change {
         case .reset:
             indexResetRevision += 1

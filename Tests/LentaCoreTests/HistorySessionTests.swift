@@ -1356,3 +1356,90 @@ private struct JournalRaceCipher: EnvelopeCipher {
     }
 
 }
+
+@MainActor private final class IncrementalMemoryProvider: IncrementalSyncProvider, RemovableSyncProvider {
+    let displayName = "Incremental fixture"
+    let store = MemoryProvider()
+    private var snapshot: UUID?
+    private var objects: [RemoteObject] = []
+    private var changes: [RemoteObject] = []
+
+    func append(_ operation: HistoryOperation) throws {
+        let name = OperationCodec.filename(operation.id)
+        let object = RemoteObject(id: name, name: name, revision: "1")
+        store.values[name] = try OperationCodec.encode(operation, cipher: TestCipher())
+        objects.append(object)
+        changes.append(object)
+    }
+
+    func list() async throws -> [RemoteObject] { try await listJournal().objects }
+    func listJournal() async throws -> JournalListing {
+        let base = snapshot
+        snapshot = UUID()
+        defer { changes = [] }
+        return JournalListing(objects: objects, snapshot: snapshot, base: base, changes: changes)
+    }
+    func download(_ object: RemoteObject) async throws -> Data { try await store.download(object) }
+    func upload(name: String, ciphertext: Data) async throws {
+        try await store.upload(name: name, ciphertext: ciphertext)
+        objects.append(RemoteObject(id: name, name: name, revision: "1"))
+        snapshot = nil
+    }
+    func delete(_ object: RemoteObject) async throws {
+        try await store.delete(object)
+        objects.removeAll { $0 == object }
+        snapshot = nil
+    }
+}
+
+extension HistorySessionTests {
+    func testIncrementalPollRecoversAfterSkippedSnapshotReadFailureAndKeyRotation() async throws {
+        let session = try HistorySession(device: "local", journal: MemoryJournal(), cipher: TestCipher())
+        let provider = IncrementalMemoryProvider()
+        var peer = Replica(device: "peer")
+        try provider.append(peer.make(.title("first"), clipID: UUID()))
+        _ = try await session.synchronize(with: provider)
+        try provider.append(peer.make(.title("skipped"), clipID: UUID()))
+        _ = try await provider.list()
+        let recovered = try await session.synchronize(with: provider)
+        XCTAssertEqual(recovered.downloaded, 1)
+        try provider.append(peer.make(.title("retry"), clipID: UUID()))
+        provider.store.failure = HistoryError.corruptRecord
+        do { _ = try await session.synchronize(with: provider); XCTFail("Read failure ignored") }
+        catch HistoryError.corruptRecord {}
+        provider.store.failure = nil
+        let retried = try await session.synchronize(with: provider)
+        XCTAssertEqual(retried.downloaded, 1)
+        XCTAssertEqual(retried.journalCount, 3)
+        do {
+            _ = try await session.synchronize(with: provider, transportCipher: TestCipher(marker: Data([1])))
+            XCTFail("Old key scope reused")
+        } catch HistoryError.corruptRecord {}
+        XCTAssertEqual(provider.store.uploads, 0)
+    }
+
+    func testIncrementalPollIncludesRetentionWritesAndRemotePurges() async throws {
+        let session = try HistorySession(device: "local", journal: MemoryJournal(), cipher: TestCipher())
+        let provider = IncrementalMemoryProvider()
+        var peer = Replica(device: "peer")
+        let clip = UUID()
+        let title = peer.make(.title("title"), clipID: clip)
+        try provider.append(title)
+        _ = try await session.synchronize(with: provider)
+        try provider.append(peer.make(.favorite(true), clipID: clip))
+        let changed = try await session.synchronize(with: provider)
+        XCTAssertEqual(changed.downloaded, 1)
+        XCTAssertEqual(changed.journalCount, 2)
+        try provider.append(peer.make(.purge([title.id]), clipID: clip))
+        let purge = try await session.synchronize(with: provider)
+        XCTAssertEqual(purge.journalCount, 2)
+        XCTAssertNil(provider.store.values[OperationCodec.filename(title.id)])
+        _ = try await session.synchronize(with: provider)
+        let idle = try await session.synchronize(with: provider) {
+            try session.change(.title("during idle poll"), clipID: UUID())
+        }
+        XCTAssertEqual(idle.uploaded, 1)
+        XCTAssertEqual(idle.pending, 0)
+        XCTAssertEqual(idle.journalCount, 3)
+    }
+}

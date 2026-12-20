@@ -42,7 +42,7 @@ struct SettingsSyncKey: Comparable {
     func writeSettingsSync(name: String, ciphertext: Data, isEnabled: @escaping @MainActor () -> Bool) async throws
 }
 
-@MainActor final class GoogleDriveProvider: AutomaticSyncProvider, RemovableSyncProvider, SettingsBackupTransport, SettingsSyncTransport, MigrationTransport, ArchiveCloudTransport {
+@MainActor final class GoogleDriveProvider: AutomaticSyncProvider, IncrementalSyncProvider, RemovableSyncProvider, SettingsBackupTransport, SettingsSyncTransport, MigrationTransport, ArchiveCloudTransport {
     let displayName = "Google Drive"
     private let auth: GoogleOAuth
     let location: DriveLocation
@@ -55,6 +55,10 @@ struct SettingsSyncKey: Comparable {
         var id: String; var name: String; var description: String?; var modifiedTime: String?
         var version: String?; var sha256Checksum: String?
         var parents: [String]?; var trashed: Bool?
+        var validVersion: String? {
+            guard let version, let number = Int64(version), number > 0, String(number) == version else { return nil }
+            return version
+        }
     }
     // Each provider has one immutable location. Never reuse decoded operations or
     // a previous comparison result: HistorySession opens every copy with its current cipher.
@@ -102,11 +106,23 @@ struct SettingsSyncKey: Comparable {
         let nextPageToken: String?
         let newStartPageToken: String?
     }
-    private struct JournalIndex {
+    // The changes feed is staged separately. Apply it in place only after
+    // validating the last page, so a single edit need not copy both inventories.
+    private final class JournalIndex {
+        var snapshot = UUID()
+        var positions: [UUID: Int] = [:]
+        var hasUnversioned = false
         var cursor: String
         var files: [String: DriveFile]
-        var objects: [RemoteObject]
-        let checked: ContinuousClock.Instant
+        var objects: [RemoteObject] = []
+        let checked = ContinuousClock.now
+
+        init(cursor: String, files: [DriveFile]) {
+            self.cursor = cursor
+            self.files = Dictionary(uniqueKeysWithValues: files.lazy.map { ($0.id, $0) })
+        }
+
+        var unique: Bool { positions.count == objects.count }
     }
     private var journalIndex: JournalIndex?
     private var cacheGeneration: UUID?
@@ -141,8 +157,7 @@ struct SettingsSyncKey: Comparable {
     }
 
     private func remoteObject(_ file: DriveFile) -> RemoteObject {
-        let version = file.version.flatMap { value -> String? in
-            guard let number = Int64(value), number > 0, String(number) == value else { return nil }
+        let version = file.validVersion.map { value -> String in
             // Without a verified account and a content hash, never reuse the
             // comparison across launches, even for an identical file handle.
             let scope = file.sha256Checksum?.utf8.count == 64 ? accountScope : nil
@@ -178,14 +193,17 @@ struct SettingsSyncKey: Comparable {
 
     // Stage all pages and publish the cursor and inventory together. A lost
     // page, an expired cursor or a malformed removal must never imply deletion.
-    private func changes(since previous: JournalIndex) async throws -> JournalIndex {
-        var index = previous
-        var seen = Set<String>(), changed = false
+    private func changes(since index: JournalIndex) async throws -> JournalListing {
+        let base = index.snapshot
+        var cursor = index.cursor
+        var seen = Set<String>()
+        var updates: [String: DriveFile] = [:]
+        var removals = Set<String>()
         while true {
-            guard !index.cursor.isEmpty, index.cursor.utf8.count <= 4096,
-                  seen.count < 30000, seen.insert(index.cursor).inserted else { throw HistoryError.invalidOperation }
+            guard !cursor.isEmpty, cursor.utf8.count <= 4096,
+                  seen.count < 30000, seen.insert(cursor).inserted else { throw HistoryError.invalidOperation }
             let query = ["spaces": location.folderID == nil ? "appDataFolder" : "drive",
-                         "pageToken": index.cursor, "pageSize": "1000", "includeRemoved": "true",
+                         "pageToken": cursor, "pageSize": "1000", "includeRemoved": "true",
                          "fields": "nextPageToken,newStartPageToken,changes(removed,fileId,file(\(Self.journalFields),trashed,parents))"]
             let page = try JSONDecoder().decode(ChangePage.self, from: await request(path: "changes", query: query))
             for change in page.changes {
@@ -194,24 +212,60 @@ struct SettingsSyncKey: Comparable {
                     guard let file = change.file, file.id == id else { throw HistoryError.invalidOperation }
                     let inFolder = location.folderID.map { file.parents?.contains($0) == true } ?? true
                     if inFolder, file.trashed != true, OperationCodec.identity(from: file.name) != nil {
-                        index.files[id] = file
-                        changed = true
+                        updates[id] = file
+                        removals.remove(id)
                         continue
                     }
                 }
-                if index.files[id] != nil { index.files.removeValue(forKey: id); changed = true }
+                updates.removeValue(forKey: id)
+                if index.files[id] != nil { removals.insert(id) }
             }
-            if let next = page.nextPageToken { index.cursor = next; continue }
+            if let next = page.nextPageToken { cursor = next; continue }
             guard let cursor = page.newStartPageToken, !cursor.isEmpty, cursor.utf8.count <= 4096 else {
                 throw HistoryError.invalidOperation
             }
+            try Task.checkCancellation()
+            guard cacheGeneration == auth.generation, journalIndex === index, base == index.snapshot else {
+                throw CancellationError()
+            }
             index.cursor = cursor
-            if changed { index.objects = prepareJournal(Array(index.files.values)) }
-            return index
+            index.snapshot = UUID()
+            if removals.isEmpty && updates.isEmpty {
+                return JournalListing(objects: index.objects, snapshot: index.snapshot, base: index.unique ? base : nil)
+            }
+            // A rename or a second physical copy can affect an existing group.
+            // Rebuild those inventories, retaining duplicate verification rules.
+            var changed: [RemoteObject] = []
+            var rebuild = !index.unique || index.hasUnversioned || !removals.isEmpty
+            for id in removals { index.files.removeValue(forKey: id) }
+            for file in updates.values {
+                let previous = index.files.updateValue(file, forKey: file.id)
+                guard !rebuild, let id = OperationCodec.identity(from: file.name),
+                      previous == nil || previous?.name == file.name else { rebuild = true; continue }
+                let object = remoteObject(file)
+                if let position = index.positions[id] {
+                    guard index.objects[position].id == file.id else { rebuild = true; continue }
+                    index.objects[position] = object
+                } else {
+                    index.positions[id] = index.objects.count
+                    index.objects.append(object)
+                }
+                if file.validVersion == nil { index.hasUnversioned = true }
+                changed.append(object)
+            }
+            if rebuild {
+                let files = Array(index.files.values)
+                return prepareJournal(files, index: index)
+            }
+            return JournalListing(objects: index.objects, snapshot: index.snapshot, base: base, changes: changed)
         }
     }
 
     func list() async throws -> [RemoteObject] {
+        try await listJournal().objects
+    }
+
+    func listJournal() async throws -> JournalListing {
         refreshAccount()
         let generation = auth.generation
         if let previous = journalIndex, previous.checked.duration(to: .now) < .seconds(900) {
@@ -219,8 +273,7 @@ struct SettingsSyncKey: Comparable {
                 let updated = try await changes(since: previous)
                 try Task.checkCancellation()
                 guard generation == auth.generation else { throw CancellationError() }
-                journalIndex = updated
-                return updated.objects
+                return updated
             } catch let failure as GoogleDriveFailure where [400, 410].contains(failure.statusCode) {
                 journalIndex = nil
             } catch {
@@ -241,22 +294,20 @@ struct SettingsSyncKey: Comparable {
         let files = try await fullJournal()
         try Task.checkCancellation()
         guard generation == auth.generation else { throw CancellationError() }
-        let objects = prepareJournal(files)
-        if let cursor {
-            journalIndex = JournalIndex(cursor: cursor, files: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
-                                        objects: objects, checked: .now)
-        }
-        return objects
+        journalIndex = cursor.map { JournalIndex(cursor: $0, files: files) }
+        return prepareJournal(files, index: journalIndex)
     }
 
-    private func prepareJournal(_ files: [DriveFile]) -> [RemoteObject] {
+    private func prepareJournal(_ files: [DriveFile], index: JournalIndex?) -> JournalListing {
         let generation = auth.generation
-        var first: [UUID: DriveFile] = [:]
+        var first = Dictionary<UUID, Int>(minimumCapacity: files.count)
         var duplicates: [UUID: [DriveFile]] = [:]
-        for file in files {
+        var unversioned = false
+        for (position, file) in files.enumerated() {
             guard let id = OperationCodec.identity(from: file.name) else { continue }
-            if let original = first[id] { duplicates[id, default: [original]].append(file) }
-            else { first[id] = file }
+            if let original = first[id] { duplicates[id, default: [files[original]]].append(file) }
+            else { first[id] = position }
+            if file.validVersion == nil { unversioned = true }
         }
         // Only repeated operation UUIDs need media on every poll. Rebuild the
         // small inventory after the final page, dropping disappeared revisions.
@@ -274,7 +325,11 @@ struct SettingsSyncKey: Comparable {
             }
         }
         journalCopies = next
-        return files.map(remoteObject)
+        let objects = files.map(remoteObject)
+        index?.positions = first
+        index?.hasUnversioned = unversioned
+        index?.objects = objects
+        return JournalListing(objects: objects, snapshot: index?.snapshot)
     }
 
     func synchronizeCollections(_ local: CollectionCatalog, device: String, cipher: any EnvelopeCipher) async throws -> CollectionCatalog {

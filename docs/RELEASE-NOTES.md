@@ -1,7 +1,6 @@
-Lenta 0.5.32 · build 52
+Lenta 0.5.33 · build 53
 
-• New devices in any manually selected Google Drive folder require pairing-code verification and approval on both Macs. Shared folders also require confirmation of trust in the folder. Older versions can issue keys automatically. The default hidden Drive storage retains ordinary Google sign-in and automatic key exchange.
-• Google sign-in recovery handles unavailable or incompatible saved authorization. Sign in again to the same account when prompted. If the previous account cannot be confirmed, reconnection stops and local history remains available.
-• Clipboard recording can capture new copies while the local history is loading. Existing privacy exclusions are preserved during updates. The exclusion list is empty on a fresh installation; sensitive content copied as ordinary text can enter history.
-• Local clipboard history works offline. If Google sign-in is unavailable in a local build, use the official release.
-• Public updates continue to work through GitHub Releases. Sparkle verifies the downloaded update archive before installation.
+• Searching large clipboard histories uses a local in-memory index for eligible text in English and Russian. Other text and complex content continue to use full matching, including recognized text from images.
+• Cards display short previews of long text and mixed clipboard content. The complete original content remains available for copying, searching, sharing, quick preview and export.
+• Reduced work during local history loading and routine synchronization with Google Drive, especially when only a few records have changed.
+• Recognized text from images is saved in the background. Search checks that the recognized text belongs to the current version of each item.

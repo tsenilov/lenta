@@ -71,6 +71,19 @@ import LentaCore
             return try cipher.open(bytes)
         }
     }
+    /// The worker seals and writes its private temporary file. Only the owning
+    /// actor can make it visible after checking the current index generation.
+    func stage(_ data: Data, account: String) async throws -> StagedSecret {
+        let target = try url(account)
+        let limit = Self.maximumEnvelopeBytes
+        return try await Task.detached(priority: .utility) { [cipher] in
+            guard data.count <= limit else { throw HistoryError.oversizedRecord }
+            let envelope = try cipher.seal(data)
+            guard envelope.count <= limit else { throw HistoryError.oversizedRecord }
+            return try PrivateFile.stage(envelope, to: target)
+        }.value
+    }
+
     func set(_ data: Data, account: String) throws {
         let file = try url(account)
         guard data.count <= Self.maximumEnvelopeBytes else { throw HistoryError.oversizedRecord }
@@ -114,20 +127,44 @@ private enum PrivateFile {
         return data
     }
 
-    static func write(_ data: Data, to url: URL, createOnly: Bool = false) throws {
+    @MainActor static func write(_ data: Data, to url: URL, createOnly: Bool = false) throws {
+        let staged = try stage(data, to: url, sync: createOnly)
+        try staged.publish(createOnly: createOnly)
+    }
+
+    static func stage(_ data: Data, to url: URL, sync: Bool = false) throws -> StagedSecret {
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".write-" + UUID().uuidString)
         let fd = Darwin.open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw failure }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        var published = false
+        var prepared = false
         defer {
-            if !published { try? handle.close(); _ = unlink(tmp.path) }
+            if !prepared { try? handle.close(); _ = unlink(tmp.path) }
         }
         try secure(fd)
         try handle.write(contentsOf: data)
-        if createOnly { try handle.synchronize() }
+        if sync { try handle.synchronize() }
         try handle.close()
-        guard renamex_np(tmp.path, url.path, createOnly ? UInt32(RENAME_EXCL) : 0) == 0 else { throw failure }
-        published = true
+        prepared = true
+        return StagedSecret(temp: tmp, destination: url)
+    }
+}
+
+/// A unique one-shot file. Dropping an obsolete save cannot replace a newer snapshot.
+final class StagedSecret: Sendable {
+    private let temp: URL
+    private let destination: URL
+
+    fileprivate init(temp: URL, destination: URL) {
+        self.temp = temp
+        self.destination = destination
+    }
+
+    deinit { _ = unlink(temp.path) }
+
+    @MainActor func publish(createOnly: Bool = false) throws {
+        guard renamex_np(temp.path, destination.path, createOnly ? UInt32(RENAME_EXCL) : 0) == 0 else {
+            throw PrivateFile.failure
+        }
     }
 }
