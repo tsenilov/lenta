@@ -32,6 +32,11 @@ enum CardText {
         }
     }
 
+    static func valid(_ text: String) -> Bool {
+        text.utf8.count <= OperationCodec.maximumTextBytes &&
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static let clipboardToken = "{{clipboard}}"
     static func render(_ template: String, date: String, time: String, clipboard: String?,
                        limit: Int = OperationCodec.maximumTextBytes) -> String? {
@@ -128,8 +133,7 @@ struct CardTextTools: View {
     }
 
     private func deliver(_ text: String) {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= OperationCodec.maximumTextBytes else {
+        guard CardText.valid(text) else {
             model.error = L10n.tr("Нужен непустой текст до 2 МБ.")
             return
         }
@@ -198,8 +202,7 @@ struct CardTextTools: View {
         alert.addButton(withTitle: L10n.tr("Отмена"))
         while alert.runModal() == .alertFirstButtonReturn {
             let value = editor.string
-            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               value.utf8.count <= OperationCodec.maximumTextBytes {
+            if CardText.valid(value) {
                 model.saveTextCard(value)
                 return
             }

@@ -298,7 +298,19 @@ final class ClipboardPanel: NSPanel {
             let returnToSearch = self.quickSearch.isKeyWindow
             if returnToSearch { self.quickSearch.suspendForPreview(target: self.pasteTargetGeneration) }
             let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
-            self.previewController.show(clip, model: self.model, copy: { [weak self] in _ = self?.model.copy(clip, background: true) }, onClose: { [weak self] in
+            let generation = self.pasteTargetGeneration
+            self.previewController.show(clip, model: self.model, paste: { [weak self] item, plain in
+                guard let self, self.pasteTargetGeneration == generation,
+                      !returnToSearch || self.quickSearch.awaitingPreview,
+                      let current = self.model.replica.clips[clip.id], !current.deleted,
+                      current.content?.value.fingerprint == clip.content?.value.fingerprint else {
+                    throw LentaError.message(L10n.tr("Выберите доступные карточки."))
+                }
+                guard self.pasteRecords([item], plain: plain) else {
+                    throw LentaError.message(self.model.error ?? L10n.tr("Не удалось записать содержимое в буфер обмена."))
+                }
+                if returnToSearch { self.quickSearch.dismiss() }
+            }, onClose: { [weak self] in
                 guard let self else { return }
                 if returnToSearch {
                     let valid = self.previousApp.map { app in
@@ -667,10 +679,10 @@ final class ClipboardPanel: NSPanel {
     }
     private func pasteSelected(plain: Bool = false) { pasteRecords(model.clipsForSelectedPaste,plain:plain) }
     func paste(_ clip: Clip, plain: Bool) { pasteRecords([clip],plain:plain) }
-    private func pasteRecords(_ clips: [Clip], plain: Bool, separator: String = "\n\n", sequenceEntryID: UUID? = nil) {
+    @discardableResult private func pasteRecords(_ clips: [Clip], plain: Bool, separator: String = "\n\n", sequenceEntryID: UUID? = nil) -> Bool {
         pasteTask?.cancel()
         pasteNotice.dismiss()
-        guard model.copyRecords(clips, plain: plain, background: true, separator: separator) else { return }
+        guard model.copyRecords(clips, plain: plain, background: true, separator: separator) else { return false }
         let fromSequence = sequenceEntryID != nil
         let target = previousApp.flatMap { app in
             app.isTerminated || app.activationPolicy != .regular ? nil : app
@@ -703,6 +715,7 @@ final class ClipboardPanel: NSPanel {
                     : L10n.tr("Скопировано · нажмите ⌘V в нужном приложении.")
             }
         }
+        return true
     }
 }
 

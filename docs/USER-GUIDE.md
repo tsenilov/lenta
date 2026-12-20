@@ -95,9 +95,16 @@ Hover over **?** next to a settings group for a short tip. Click **?** for the f
 ## 4. Preview and compound content
 
 Press Space, click the magnifier, use the card menu, or hold the left mouse button
-on a card for about half a second. Starting a drag cancels the hold. The preview
-opens in a resizable window. Use **Copy**, **Full screen** or **Close**.
-Space or Escape closes the preview and returns to the shelf. Photos fit inside the window without cropping.
+on a card for about half a second. Starting a drag cancels the hold. You can resize the preview window.
+
+For text, links and code, you can start typing immediately. Space inserts a
+space and Return starts a new line. Choose **Paste** (⌘↩) to send the result
+to the original app or **Copy** to put it on the clipboard. Edited text is
+sent as plain text. The original card stays intact. To create a separate card,
+choose **Text → Edit a copy…** from the original card’s menu.
+
+Escape closes the preview and discards the draft. Space also closes read-only
+previews. Photos fit inside the window without cropping.
 
 A compound card shows its text and supplied pictures together. If HTML supplied
 only remote image URLs, Lenta explains the missing pictures rather than fetching

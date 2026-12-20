@@ -8,7 +8,8 @@ import LentaCore
     private var window: NSWindow?
     private var onClose: (() -> Void)?
     func registerCloseHandler(_ handler: @escaping () -> Void) { onClose = handler }
-    func show(_ clip: Clip, model: AppModel, copy: @escaping () -> Void, onClose: @escaping () -> Void = {}) {
+    func show(_ clip: Clip, model: AppModel, paste: @escaping (Clip, Bool) throws -> Void,
+              onClose: @escaping () -> Void = {}) {
         guard let content = clip.content?.value else { return }
         registerCloseHandler(onClose)
         if window == nil {
@@ -16,15 +17,36 @@ import LentaCore
             let size = NSSize(width: min(1000, area.width * 0.82), height: min(760, area.height * 0.82))
             let next = QuickPreviewWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             next.minSize = NSSize(width: 420, height: 300); next.isReleasedWhenClosed = false; next.collectionBehavior = [.fullScreenPrimary]
+            next.isRestorable = false
             next.delegate = self; next.center(); window = next
         }
         window?.title = clip.title?.value ?? (content.supportsPlainText ? L10n.tr("Быстрый просмотр") : content.text)
+        let draft = PreviewTextDraft(clip)
         window?.contentView = NSHostingView(rootView: ThemedPreview(model: model) { [weak self] theme in
-            ClipPreviewView(theme: theme, content: content, copy: copy,
-                            close: { [weak self] in self?.window?.close() },
-                            fullscreen: { [weak self] in self?.window?.toggleFullScreen(nil) })
+            ClipPreviewView(theme: theme, content: content, copy: {
+                guard let draft else { _ = model.copy(clip, background: true); return }
+                draft.send { item, plain in
+                    guard model.copy(item, plain: plain, background: true) else {
+                        throw LentaError.message(model.error ?? L10n.tr("Не удалось записать содержимое в буфер обмена."))
+                    }
+                }
+            },
+            close: { [weak self] in self?.window?.close() },
+            fullscreen: { [weak self] in self?.window?.toggleFullScreen(nil) },
+            draft: draft, paste: { [weak self] in
+                draft?.send { item, plain in
+                    try paste(item, plain)
+                    // Once scheduled, do not reopen the shelf over the target app.
+                    self?.onClose = nil
+                    self?.window?.close()
+                }
+            })
         })
         NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
+        if let draft {
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.makeFirstResponder(draft.editor)
+        }
     }
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
@@ -50,6 +72,8 @@ struct ClipPreviewView: View {
     var copy: () -> Void
     var close: () -> Void
     var fullscreen: () -> Void
+    var draft: PreviewTextDraft? = nil
+    var paste: (() -> Void)? = nil
     @State private var liveText = false
     @State private var analysisStatus = ""
     var body: some View {
@@ -57,6 +81,7 @@ struct ClipPreviewView: View {
             HStack {
                 SourceAppIcon(content: content, fallback: "doc", tint: .secondary)
                 Text(content.source).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(1).layoutPriority(-1).help(content.source)
                 Spacer()
                 if content.kind == .image, !content.isComposite, ImageAnalyzer.isSupported {
                     Button { liveText.toggle(); analysisStatus = "" } label: { Image(systemName: "text.viewfinder").foregroundStyle(liveText ? style.accent : Color.primary) }
@@ -65,6 +90,12 @@ struct ClipPreviewView: View {
                         .help(L10n.tr("Выделить текст на изображении"))
                 }
                 Button(L10n.tr("Скопировать"), action: copy)
+                if draft != nil, let paste {
+                    Button(L10n.tr("Вставить"), action: paste)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .help(L10n.tr("Вставить") + " (⌘↩)")
+                }
                 Button { fullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.accessibilityLabel(L10n.tr("На весь экран")).help(L10n.tr("На весь экран"))
                 Button(L10n.tr("Закрыть"), action: close).keyboardShortcut(.cancelAction)
             }.padding(12)
@@ -74,7 +105,10 @@ struct ClipPreviewView: View {
                 Text(L10n.tr("Источник передал ссылки на {0} изображений без самих файлов. Они не загружаются из сети автоматически.", arguments: [String(describing: content.unresolvedImages ?? 0)]))
                     .font(.caption).foregroundStyle(.orange).padding(10)
             }
-            if content.isComposite {
+            if let draft {
+                PreviewTextEditor(draft: draft, theme: theme).frame(maxWidth: .infinity, maxHeight: .infinity)
+                PreviewDraftError(draft: draft)
+            } else if content.isComposite {
                 RichPreview(content: content).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pdf = content.representations["com.adobe.pdf"] {
                 PreviewPDF(data: pdf)
@@ -91,7 +125,12 @@ struct ClipPreviewView: View {
         }.frame(minWidth: 400, minHeight: 260).background(style.canvas)
             .tint(theme == .system ? nil : style.accent)
             .environment(\.locale, L10n.locale)
-            .onExitCommand(perform: close).onKeyPress(.space) { close(); return .handled }
+            .onExitCommand(perform: close)
+            .onKeyPress(.space) {
+                guard draft == nil else { return .ignored }
+                close()
+                return .handled
+            }
     }
 }
 private struct PreviewPDF: NSViewRepresentable {
@@ -179,6 +218,11 @@ final class FittedPreviewImageView: NSView {
 private final class QuickPreviewWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, [UInt16(49), 53].contains(event.keyCode), event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty {
+            if let text = firstResponder as? NSTextView, text.isEditable,
+               (event.keyCode == 49 || text.hasMarkedText()) {
+                super.sendEvent(event)
+                return
+            }
             if !event.isARepeat { close() }; return
         }
         super.sendEvent(event)
