@@ -8,28 +8,30 @@
 
 <meta property="og:title" content="Лента — история буфера обмена для Mac">
 <meta property="og:description" content="Лента сохраняет историю буфера обмена на Mac. Найдите текст, ссылку, изображение или PDF и вставьте сочетанием клавиш. Работает без регистрации.">
-<meta property="og:image" content="https://tsenilov.github.io/lenta-macos/poster-ru.png">
-<meta property="og:url" content="https://tsenilov.github.io/lenta-macos/ru.html">
+<meta property="og:image" content="https://tsenilov.github.io/lenta/poster-ru.png">
+<meta property="og:url" content="https://tsenilov.github.io/lenta/ru.html">
 <meta property="og:type" content="website">
-<link rel="alternate" hreflang="en" href="https://tsenilov.github.io/lenta-macos/">
-<link rel="alternate" hreflang="ru" href="https://tsenilov.github.io/lenta-macos/ru.html">
+<link rel="alternate" hreflang="en" href="https://tsenilov.github.io/lenta/">
+<link rel="alternate" hreflang="ru" href="https://tsenilov.github.io/lenta/ru.html">
 <link rel="icon" href="mark.png">
 <link rel="stylesheet" href="style.css">
 <script defer src="site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Перейти к содержанию</a>
 <header>
 <a class="word" href="ru.html"><img width="39" height="39" src="mark.png" alt="">Lenta</a>
-<nav><a class="wide" href="https://github.com/tsenilov/lenta-macos/blob/main/docs/USER-GUIDE.ru.md">Руководство</a><a href="https://github.com/tsenilov/lenta-macos">GitHub ↗</a><a class="lang" href="./" lang="en">English</a></nav>
+<nav><a class="wide" href="https://github.com/tsenilov/lenta/blob/main/docs/USER-GUIDE.ru.md">Руководство</a><a href="https://github.com/tsenilov/lenta">GitHub <span aria-hidden="true">↗</span></a><a class="lang" href="./" lang="en">English</a></nav>
 </header>
-<main class="wrap">
+<main class="wrap" id="main" tabindex="-1">
 <section class="hero">
 <h1>Буфер обмена <em>с памятью.</em></h1>
-<p>Скопировали текст поверх нужной ссылки? Нажмите <kbd>⌃⌘V</kbd>, найдите её в Ленте и вставьте.</p>
+<p>Скопировали текст поверх нужной ссылки? Нажмите <kbd title="Control + Command + V"><span aria-hidden="true">⌃⌘V</span><span class="sr-only" lang="en">Control + Command + V</span></kbd>, найдите её в Ленте и вставьте.</p>
 <div class="actions">
-<a class="primary" href="https://github.com/tsenilov/lenta-macos/releases/latest"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Скачать для Mac</a>
-<a class="guide" href="#install">Первый запуск ↓</a></div>
-<span class="meta">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · 22 языка</span>
+<a class="primary" href="https://github.com/tsenilov/lenta/releases/latest"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Скачать для Mac</a>
+<a class="guide" href="#install">Первый запуск&nbsp;<span aria-hidden="true">↓</span></a></div>
+<span class="meta">Бесплатно · macOS 14+ · Apple Silicon и Intel · 22&nbsp;языка</span>
+<a class="migration" href="#install">Для перехода с 0.5.34 и более ранних версий один раз установите новый ZIP вручную.</a>
 </section>
 <figure class="demo" id="demo">
 <video muted playsinline loop controls preload="metadata" width="1680" height="864" poster="poster-ru.png" aria-label="Поиск ссылки и билетов в Ленте" aria-describedby="tour">
@@ -41,13 +43,13 @@
 <p class="eyebrow">Лента в деталях</p>
 <h2>Найдите <em>нужную карточку.</em></h2>
 <div class="bar"><div class="switch" role="group" aria-label="Снимки приложения"><button type="button" aria-pressed="true" data-state="history" data-src="ru.png" data-alt="Карточки с видом Порту, заметкой, ссылкой и маршрутом" data-copy="Скопируйте несколько фрагментов подряд. Откройте ленту, выберите карточку стрелками и нажмите Return для вставки. Пробел открывает предпросмотр.">История</button><button type="button" aria-pressed="false" data-state="tickets" data-src="ru-tickets.png" data-alt="Умная коллекция с тремя билетами на поезд" data-copy="Создайте умную коллекцию по слову «Билет». Подходящие записи появятся в ней автоматически. Введите «Порту» внутри коллекции, чтобы оставить только нужные билеты.">Билеты</button><button type="button" aria-pressed="false" data-state="dark" data-src="ru-dark.png" data-alt="История в тёмном оформлении" data-copy="Подберите оформление панели под свой Mac. В настройках можно изменить тему, высоту панели и видимость бокового меню.">Тёмная тема</button></div>
-<a href="https://github.com/tsenilov/lenta-macos/blob/main/docs/USER-GUIDE.ru.md">Открыть руководство ↗</a></div>
+<a href="https://github.com/tsenilov/lenta/blob/main/docs/USER-GUIDE.ru.md">Открыть руководство ↗</a></div>
 <a class="gallery" data-state="history" href="ru.png"><img width="1140" height="348" src="ru.png" loading="lazy" alt="Карточки с видом Порту, заметкой, ссылкой и маршрутом"></a>
-<p id="detail" aria-live="polite">Скопируйте несколько фрагментов подряд. Откройте ленту, выберите карточку стрелками и нажмите Return для вставки. Пробел открывает предпросмотр.</p>
+<p id="detail" aria-live="polite" aria-atomic="true">Скопируйте несколько фрагментов подряд. Откройте ленту, выберите карточку стрелками и нажмите Return для вставки. Пробел открывает предпросмотр.</p>
 </section>
 <div class="notes"><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h7l3 3h8v12H3z M9 12h6m-6 4h4"/></svg><h3>Коллекции по правилам</h3><p>Соберите в одном месте ссылки за неделю, скриншоты или заметки из конкретного приложения. Правила можно сочетать.</p></div><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg><h3>История на вашем Mac</h3><p>Лента шифрует историю на устройстве. Запись можно приостановить или исключить отдельные приложения. Обычный текст, включая пароли, может сохраниться.</p></div><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-5v5h-5M20 14a8 8 0 0 1-14 4l-2-3m0 5v-5h5"/></svg><h3>Между вашими Mac</h3><p>По желанию подключите свой Google Диск. История шифруется перед отправкой. Общие настройки можно отключить на любом Mac.</p></div></div>
-<section class="help" id="install"><h2>Первый запуск</h2><div><details><summary>Как установить Ленту?</summary><p>Скачайте ZIP и SHA256SUMS из <a href="https://github.com/tsenilov/lenta-macos/releases/latest">одного выпуска</a>. Проверьте сумму по <a href="https://github.com/tsenilov/lenta-macos/blob/main/docs/UPDATES.md">инструкции</a>. Распакуйте архив и перенесите Lenta.app в «Программы». После запуска нажмите «Начать запись».</p></details><details><summary>Что делать, если macOS блокирует запуск?</summary><p>У сборки нет подписи Apple Developer ID и нотариализации. Если macOS не может проверить разработчика, вы доверяете источнику и сверили файл, после попытки открытия перейдите в «Системные настройки» → «Конфиденциальность и безопасность» и подтвердите открытие только Ленты, если такая кнопка доступна. При предупреждении о вредоносном ПО или повреждении файла остановитесь. <a href="https://support.apple.com/en-us/102445">Инструкция Apple</a>.</p></details><details><summary>Обязательно ли входить в Google?</summary><p>Нет. Для локальной истории и поиска аккаунт не нужен. Если хотите синхронизацию, войдите в свой аккаунт в разделе «Настройки → Синхронизация» на каждом Mac.</p></details><details><summary>Как обновляться?</summary><p>Откройте «Настройки → Обновления», нажмите «Проверить обновления», затем «Обновить». Sparkle проверит подпись архива.</p></details></div></section>
+<section class="help" id="install"><h2>Первый запуск</h2><div><details><summary>Как установить Ленту?</summary><p>Скачайте ZIP и SHA256SUMS из <a href="https://github.com/tsenilov/lenta/releases/latest">одного выпуска</a>. Проверьте сумму по <a href="https://github.com/tsenilov/lenta/blob/main/docs/UPDATES.md">инструкции</a>. Распакуйте архив и перенесите Lenta.app в «Программы». После запуска нажмите «Начать запись».</p></details><details><summary>Что делать, если macOS блокирует запуск?</summary><p>У сборки нет подписи Apple Developer ID и нотариализации. Если macOS не может проверить разработчика, вы доверяете источнику и сверили файл, после попытки открытия перейдите в «Системные настройки» → «Конфиденциальность и безопасность» и подтвердите открытие только Ленты, если такая кнопка доступна. При предупреждении о вредоносном ПО или повреждении файла остановитесь. <a href="https://support.apple.com/en-us/102445">Инструкция Apple</a>.</p></details><details><summary>Обязательно ли входить в Google?</summary><p>Нет. Для локальной истории и поиска аккаунт не нужен. Если хотите синхронизацию, войдите в свой аккаунт в разделе «Настройки → Синхронизация» на каждом Mac.</p></details><details><summary>Как обновляться?</summary><p>Если у вас 0.5.34 или более ранняя версия, один раз скачайте новый ZIP, закройте Ленту и замените приложение в «Программах». Папку данных удалять не нужно. Откройте «Настройки → Обновления», нажмите «Проверить обновления», затем «Обновить». Sparkle проверит подпись архива.</p></details></div></section>
 </main>
-<footer><span>Lenta · GPLv3</span><a href="privacy.html">Конфиденциальность</a><a href="terms.html">Условия использования</a><a href="https://github.com/tsenilov/lenta-macos/issues">Поддержка</a></footer>
+<footer><span>Lenta · GPLv3</span><a href="privacy.html">Конфиденциальность</a><a href="terms.html">Условия использования</a><a href="https://github.com/tsenilov/lenta/issues">Поддержка</a></footer>
 </body>
 </html>
