@@ -414,6 +414,19 @@ import UniformTypeIdentifiers
             if self.textIndex.enabled { self.textIndex.schedule(self.library.visible) }
         }
     }
+    // Retain only the most recent rule's decisions, never the URLs themselves.
+    // Time-dependent rules bypass this cache so their boundaries stay exact.
+    private var domainRule: SmartFilter?
+    private var domainMatches: [UUID: (Stamp, Bool)] = [:]
+
+    private func matchesDomainRule(_ clip: Clip, rule: SmartFilter, now: Date) -> Bool {
+        guard let stamp = clip.content?.stamp else { return false }
+        if let cached = domainMatches[clip.id], stamp == cached.0 { return cached.1 }
+        let matched = rule.matches(clip, now: now)
+        if domainMatches.count < 50_000 { domainMatches[clip.id] = (stamp, matched) }
+        return matched
+    }
+
     private var cachedLibrary: LibrarySnapshot?
     private var cachedSearch: (section: String, query: String, filter: ClipFilter, order: [UUID], chronological: Bool, timeBucket: Int, result: [Clip])?
     @Published private(set) var searching = false
@@ -849,9 +862,11 @@ import UniformTypeIdentifiers
 
     private func observe(_ session: HistorySession) {
         cachedLibrary = nil
+        domainMatches.removeAll()
         textIndex.reconcile(with: session.replica)
         session.committed = { [weak self] _, current in
             guard current.deleted, let self else { return }
+            self.domainMatches.removeValue(forKey: current.id)
             self.textIndex.removeDeleted(current.id)
             if self.isPinned(current.id) && !self.temporaryStorage {
                 do { try self.updateOrganization(.pin(current.id, false)) }
@@ -1351,9 +1366,18 @@ import UniformTypeIdentifiers
             textMatches = matches
         }
         let savedFilter = selectedRule?.smartFilter
+        let cacheable = savedFilter.flatMap { $0.usesDomains && $0.period == .all ? $0 : nil }
+        if domainRule != cacheable {
+            domainRule = cacheable
+            domainMatches.removeAll()
+        }
         var result = matches
         if filter.active || savedFilter?.active == true {
-            result = matches.filter { filter.matches($0, now: now) && savedFilter?.matches($0, now: now) != false }
+            result = matches.filter { clip in
+                guard filter.matches(clip, now: now) else { return false }
+                if let cacheable { return matchesDomainRule(clip, rule: cacheable, now: now) }
+                return savedFilter?.matches(clip, now: now) != false
+            }
         }
         if section == "История", !textSearch, let ids = collectionCatalog.organization?.pinnedIDs, !ids.isEmpty {
             let pins = ids.compactMap { replica.clips[$0] }.filter {

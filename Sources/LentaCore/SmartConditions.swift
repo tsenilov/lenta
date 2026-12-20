@@ -54,6 +54,7 @@ public struct SmartFilter: Equatable, Sendable {
     private let domains: [String]
     private let exclusions: [String]
     public let valid: Bool
+    public var usesDomains: Bool { !domains.isEmpty || !exclusions.isEmpty }
     public var period: TimeFilter { filter.period }
     public var active: Bool {
         filter.active || !conditions.sources.isEmpty || !conditions.excludedSources.isEmpty ||
@@ -92,7 +93,7 @@ public struct SmartFilter: Equatable, Sendable {
     private static func host(_ content: ClipContent) -> String? {
         guard content.kind == .link || content.kind == .text else { return nil }
         func hostName(_ value: String) -> String? {
-            guard value.utf8.count <= 65_536 else { return nil }
+            guard value.utf8.count <= OperationCodec.maximumTextBytes else { return nil }
             let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
                   let url = URL(string: text), let scheme = url.scheme?.lowercased(),
@@ -100,8 +101,12 @@ public struct SmartFilter: Equatable, Sendable {
             if host.hasSuffix(".") { host.removeLast() }
             return host
         }
-        if content.kind == .link, let data = content.representations["public.url"], data.count <= 65_536,
-           let url = String(data: data, encoding: .utf8), let host = hostName(url) { return host }
+        // The separate URL is authoritative. A title can itself look like an unrelated link.
+        if let data = content.representations["public.url"] {
+            guard data.count <= OperationCodec.maximumTextBytes,
+                  let url = String(data: data, encoding: .utf8) else { return nil }
+            return hostName(url)
+        }
         return hostName(content.text)
     }
 
@@ -109,17 +114,22 @@ public struct SmartFilter: Equatable, Sendable {
         guard valid, let content = clip.content?.value else { return false }
         let source = content.sourceBundleID ?? content.source
         guard !conditions.excludedSources.contains(source) else { return false }
+        let sourceMatches = conditions.sources.contains(source)
+        if !conditions.any && !conditions.sources.isEmpty && !sourceMatches { return false }
+        if conditions.any && sourceMatches && exclusions.isEmpty { return true }
         let host = domains.isEmpty && exclusions.isEmpty ? nil : Self.host(content)
+        if !exclusions.isEmpty && host == nil && content.representations["public.url"] != nil {
+            return false
+        }
         func matchesHost(_ domain: String) -> Bool {
             guard let host else { return false }
             return host == domain || host.hasSuffix("." + domain)
         }
         guard !exclusions.contains(where: matchesHost) else { return false }
         if !conditions.any {
-            return (conditions.sources.isEmpty || conditions.sources.contains(source)) &&
-                (domains.isEmpty || domains.contains(where: matchesHost)) && filter.matches(clip, now: now)
+            return (domains.isEmpty || domains.contains(where: matchesHost)) && filter.matches(clip, now: now)
         }
-        if conditions.sources.contains(source) || domains.contains(where: matchesHost) { return true }
+        if sourceMatches || domains.contains(where: matchesHost) { return true }
         if filter.period != .all && content.copiedAt >= now.addingTimeInterval(-Double(filter.period.rawValue) * 86400) { return true }
         if filter.type != .all {
             var typeOnly = filter

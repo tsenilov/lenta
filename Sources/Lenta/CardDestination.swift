@@ -13,7 +13,7 @@ enum CardDestination: Equatable {
               (content.representations["public.utf8-plain-text"]?.count ?? 0) <= 512,
               content.additionalItems?.isEmpty != false, !content.hasImages else { return nil }
         let text = content.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        guard !text.isEmpty, text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil else { return nil }
         if text.contains("@") {
             guard text.range(of: #"^[a-zA-Z0-9_+-]+(?:\.[a-zA-Z0-9_+-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$"#, options: .regularExpression) != nil else { return nil }
             return .email(text)
@@ -29,7 +29,7 @@ enum CardDestination: Equatable {
         if let match = detector?.firstMatch(in: text, range: range), match.range == range,
            match.addressComponents?[.street] != nil { return .address(text) }
         // The system detector may not recognize Cyrillic street prefixes in other locales.
-        if text.range(of: #"(?i)^(?:[\p{L} .-]+,\s*)?(?:ул(?:ица|\.)?|проспект|пр-т|переулок|пер\.|шоссе|наб\.)\s+[\p{L} .-]+,?\s+(?:д(?:ом|\.)?\s*)?[0-9]+[а-я]?(?:,\s*[\p{L} .-]+)?$"#, options: .regularExpression) != nil {
+        if text.range(of: #"(?i)^(?:[\p{L} .-]+,\s*)?(?:ул(?:ица|\.)?|проспект|пр-т|переулок|пер\.|шоссе|наб\.)\s+[\p{L} .-]+,?\s+(?:д(?:ом|\.)?\s*)?[0-9]+[а-я]?$"#, options: .regularExpression) != nil {
             return .address(text)
         }
         return nil
@@ -59,9 +59,11 @@ enum CardDestination: Equatable {
 
     @MainActor func open() -> Bool {
         guard let url else { return false }
-        if case .phone(let number) = self {
+        switch self {
+        case .email: break
+        case .phone(let value), .address(let value):
             let alert = NSAlert()
-            alert.messageText = number
+            alert.messageText = value
             alert.addButton(withTitle: L10n.tr("Отмена"))
             alert.addButton(withTitle: label)
             guard alert.runModal() == .alertSecondButtonReturn else { return true }

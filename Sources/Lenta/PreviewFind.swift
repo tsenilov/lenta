@@ -121,7 +121,8 @@ import LentaCore
         let next = all ? 0 : matches[index].location + replacement.utf16.count
         let range = all ? editor.fullRange : matches[index]
         let inserted = all ? result : replacement
-        editor.window?.makeFirstResponder(editor)
+        // Return in the replacement field can be repeated without typing into the draft.
+        if all { editor.window?.makeFirstResponder(editor) }
         editor.breakUndoCoalescing()
         guard editor.shouldChangeText(in: range, replacementString: inserted) else { return }
         editor.replaceCharacters(in: range, with: inserted)

@@ -98,19 +98,27 @@ final class PresentationTests: XCTestCase {
             event.setIntegerValueField(.mouseEventClickState, value: 1)
             return event
         }
-        func canPostToRow() -> Bool {
-            guard InteractiveTestScreen.require() != nil else { return false }
-            guard window.isKeyWindow,
-                  NSWindow.windowNumber(at: NSPoint(x: rect.midX, y: rect.midY), belowWindowWithWindowNumber: 0) == window.windowNumber else {
-                XCTFail("The collection row must remain in the foreground before input")
-                return false
-            }
-            return true
+        func canPostToRow() async throws -> Bool {
+            // AppKit may make a panel key before WindowServer finishes ordering it.
+            // Wait for this specific row, and never post to a window covering it.
+            let limit = clock.now + .seconds(2)
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            repeat {
+                guard InteractiveTestScreen.require() != nil else { return false }
+                if window.isKeyWindow, row.window === window,
+                   window.convertToScreen(row.convert(row.visibleRect, to: nil)).contains(center),
+                   NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == window.windowNumber {
+                    return true
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            } while clock.now < limit
+            XCTFail("The collection row must remain in the foreground before input")
+            return false
         }
-        guard canPostToRow() else { return }
+        guard try await canPostToRow() else { return }
         events[0].post(tap: .cgSessionEventTap)
         try await Task.sleep(nanoseconds: 120_000_000)
-        guard canPostToRow() else { return }
+        guard try await canPostToRow() else { return }
         events[1].post(tap: .cgSessionEventTap)
         events[2].post(tap: .cgSessionEventTap)
         let deadline = clock.now + .seconds(3)

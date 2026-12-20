@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.36 · build 56**
+**Lenta 0.5.37 · build 57**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -287,7 +287,7 @@ copies.
 
 Open **Settings → Data and backups → Disk space and Trash…**. The largest items appear first. Click a row to preview. The content sizes exclude overhead and are estimates of space you might reclaim.
 
-**Duplicates** groups exact copies in this Mac’s history. Preview a group and choose **Merge**. After confirmation, Lenta keeps the most recently used card or the protected copies. Favorites, pins, renamed cards, sent cards and cards in regular collections are protected. Other copies remain in local Trash for seven days. Deletions sync across devices.
+**Duplicates** groups exact copies in this Mac’s history. Preview a group and choose **Merge**. After confirmation, Lenta keeps the most recently used card or the protected copies. Favorites, pins, renamed cards, cards in regular collections and the last 50 deliveries per sender are protected. Other copies remain in local Trash for seven days. Deletions sync across devices.
 
 The optional 5, 10 or 20 GB limit removes least recently used regular cards on this Mac first. Favorites, pinned cards and cards in regular collections are protected. The default is unlimited.
 

@@ -188,9 +188,14 @@ struct StorageManagementView: View {
                         }.buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
                         Spacer()
                         Text("×\(group.count)").monospacedDigit().foregroundStyle(.secondary)
-                        Button(L10n.tr("Объединить")) { confirmation = .merge(group) }
-                            .buttonStyle(.borderless)
-                            .disabled(group.copies.isEmpty || model.temporaryStorage)
+                        if group.copies.isEmpty {
+                            Label(L10n.tr("Все защищены"), systemImage: "lock")
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else {
+                            Button(L10n.tr("Объединить")) { confirmation = .merge(group) }
+                                .buttonStyle(.borderless)
+                                .disabled(model.temporaryStorage)
+                        }
                     }
                 }
             }.overlay {

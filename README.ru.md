@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Скачать для Mac</strong></a> · <a href="#установка">Установка</a> · <a href="https://tsenilov.github.io/lenta/ru.html">Сайт</a> · <a href="docs/USER-GUIDE.ru.md">Руководство</a></p>
 
-<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.36">0.5.36</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.37">0.5.37</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Как открыть историю, найти билет и вставить его в заметку](docs/media/ru/flow.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
 

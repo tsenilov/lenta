@@ -168,7 +168,7 @@ struct SmartCollectionEditor: View {
         let selected = excluding ? options.excludedSources : options.sources
         let known = model.library.sources
         let missing = selected.filter { known[$0] == nil }.map { (id: $0, name: $0) }
-        let empty = excluding ? L10n.tr("Нет") : L10n.tr("Все приложения")
+        let empty = excluding ? L10n.tr("Без исключений") : L10n.tr("Все приложения")
         let title = selected.first.map { selected.count == 1 ? (known[$0] ?? $0) :
             L10n.tr("Выбрано: {0}", arguments: [String(selected.count)]) } ?? empty
         let apps = model.filterSources + missing
@@ -178,7 +178,9 @@ struct SmartCollectionEditor: View {
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
             }
-        }.popover(isPresented: Binding(get: { applicationList == excluding }, set: {
+        }.accessibilityLabel(excluding ? L10n.tr("Кроме приложений") : L10n.tr("Приложение"))
+        .accessibilityValue(title)
+        .popover(isPresented: Binding(get: { applicationList == excluding }, set: {
             if !$0 { applicationList = nil }
         })) {
             VStack(alignment: .leading, spacing: 8) {

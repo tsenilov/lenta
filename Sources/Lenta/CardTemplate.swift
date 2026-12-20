@@ -68,14 +68,17 @@ enum CardTemplate {
         guard !names.isEmpty else { return [:] }
         let alert = NSAlert()
         alert.messageText = L10n.tr("Вставить как шаблон…")
-        let form = NSView(frame: NSRect(x: 0, y: 0, width: 364, height: names.count * 32))
+        let labels = names.map { NSTextField(labelWithString: $0) }
+        let stacked = labels.contains { $0.fittingSize.width > 120 }
+        let row: CGFloat = stacked ? 56 : 32
+        let form = NSView(frame: NSRect(x: 0, y: 0, width: 364, height: CGFloat(names.count) * row))
         let fields = names.enumerated().map { index, name in
-            let y = CGFloat(names.count - index - 1) * 32
-            let label = NSTextField(labelWithString: name)
-            label.frame = NSRect(x: 0, y: y + 4, width: 120, height: 18)
-            label.lineBreakMode = .byTruncatingTail
+            let y = CGFloat(names.count - index - 1) * row
+            let label = labels[index]
+            label.frame = NSRect(x: 0, y: y + (stacked ? 26 : 4), width: stacked ? 364 : 120, height: 18)
+            label.lineBreakMode = .byTruncatingMiddle
             label.toolTip = name
-            let input = NSTextField(frame: NSRect(x: 128, y: y, width: 236, height: 24))
+            let input = NSTextField(frame: NSRect(x: stacked ? 0 : 128, y: y, width: stacked ? 364 : 236, height: 24))
             input.setAccessibilityLabel(name)
             input.cell?.isScrollable = true
             form.addSubview(label)

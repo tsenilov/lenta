@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Alla språk</a></p>
-<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.36 (56) · GPLv3</p>
+<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.37 (57) · GPLv3</p>
 
 Länken från i går, en mening du vill citera eller bilden till nästa meddelande. Lenta visar kopierad text, länkar, bilder och pdf-filer som kort längst ned på skärmen.
 

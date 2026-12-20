@@ -246,13 +246,17 @@ extension HistoryStorage {
             }
             for group in buckets.values where group.count > 1 {
                 try Task.checkCancellation()
-                let ordered = group.sorted {
+                let ordered = try group.sorted {
+                    try Task.checkCancellation()
                     if protected($0) != protected($1) { return protected($0) }
                     if $0.lastUsed != $1.lastUsed { return $0.lastUsed > $1.lastUsed }
                     return $0.id.uuidString < $1.id.uuidString
                 }
                 guard let first = ordered.first, let keeper = Record(first),
-                      ordered.dropFirst().allSatisfy({ identical(first, $0) }) else { continue }
+                      try ordered.dropFirst().allSatisfy({ clip in
+                          try Task.checkCancellation()
+                          return identical(first, clip)
+                      }) else { continue }
                 let copies = ordered.dropFirst().compactMap { protected($0) ? nil : Record($0) }
                 result.append(Self(keeper: keeper, copies: copies, count: group.count))
             }
