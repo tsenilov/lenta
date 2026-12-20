@@ -21,13 +21,25 @@ struct GoogleTokens: Codable {
     var expiresAt: Date
     // Optional for compatibility with credentials written by earlier releases.
     var requiresReauthorization: Bool? = nil
+    var clientID: String? = nil
 }
 
 @MainActor final class GoogleOAuth: ObservableObject {
     enum RecoveryScope: Equatable { case account, folder }
     @Published var connected = false
     @Published var signingIn = false
-    var configured: Bool { client != nil }
+    var configured: Bool { client != nil && signInBlock == nil }
+    enum SignInBlock {
+        case storage, unknownAccount
+        var message: String {
+            switch self {
+            case .storage: return L10n.tr("Не удалось прочитать данные входа. Проверьте локальное хранилище и перезапустите Ленту.")
+            case .unknownAccount: return L10n.tr("Не удалось подтвердить прежний Google-аккаунт. Повторное подключение остановлено, чтобы не отправить историю в другой аккаунт. Локальная история сохранена.")
+            }
+        }
+    }
+    @Published private(set) var signInBlock: SignInBlock?
+    @Published private(set) var needsFreshSignIn = false
     @Published private(set) var accountRecoveryRequired = false
     @Published private(set) var folderRecoveryRequired = false
     var recoveryRequired: RecoveryScope? {
@@ -36,7 +48,11 @@ struct GoogleTokens: Codable {
         return nil
     }
     private var secrets: any SecretStore
-    private let client: GoogleClient?
+    private let bundledClient: GoogleClient?
+    private let loadsSavedCredentials: Bool
+    private var client: GoogleClient?
+    private var replaceClient = false
+    private var originalBinding: Data?
     private let openBrowser: @MainActor (URL) -> Bool
     private var tokens: GoogleTokens?
     private var folderTokens: GoogleTokens?
@@ -60,39 +76,97 @@ struct GoogleTokens: Codable {
         self.http = BoundedHTTP(configuration: session.configuration)
         self.openBrowser = openBrowser
         let url = bundledClientURL ?? (loadSavedCredentials ? Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json") : nil)
-        client = try? Self.loadClient(from: loadSavedCredentials ? store : nil, bundledURL: url)
-        guard loadSavedCredentials else { return }
+        loadsSavedCredentials = loadSavedCredentials
+        bundledClient = url.flatMap { url in
+            guard let data = try? BoundedFile.read(url, maximumBytes: 64000),
+                  let candidate = try? JSONDecoder().decode(GoogleClient.File.self, from: data).installed,
+                  Self.validClient(candidate) else { return nil }
+            return candidate
+        }
+        client = bundledClient
+        if loadSavedCredentials { restoreCredentials() }
+    }
+
+    func useSecretStore(_ store: any SecretStore) {
+        cancelSignIn()
+        secrets = store
+        accountChecked = false
+        // The real store can become available after startup in temporary storage.
+        if loadsSavedCredentials { restoreCredentials() }
+    }
+
+    private static func validClient(_ client: GoogleClient) -> Bool {
+        let suffix = ".apps.googleusercontent.com"
+        return client.client_id.hasSuffix(suffix) && client.client_id.count > suffix.count
+            && client.client_id.dropLast(suffix.count).allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+
+    private func restoreCredentials() {
+        client = bundledClient
+        replaceClient = false
+        signInBlock = nil
+        needsFreshSignIn = false
+        tokens = nil; folderTokens = nil; connected = false
+        accountRecoveryRequired = false; folderRecoveryRequired = false
+        originalBinding = nil
         do {
-            if try self.secrets.get(Self.signOutMarker) != nil {
+            if let data = try secrets.get("google-client") {
+                let saved = try JSONDecoder().decode(GoogleClient.self, from: data)
+                if Self.validClient(saved) { client = saved } else { replaceClient = true }
+            }
+        } catch { replaceClient = true }
+
+        do {
+            originalBinding = try secrets.get("google-account-binding")
+            if let binding = originalBinding, binding.isEmpty || binding.count > 256 || String(data: binding, encoding: .utf8) == nil {
+                signInBlock = .storage
+                return
+            }
+            if try secrets.get(Self.signOutMarker) != nil {
+                guard originalBinding != nil else { signInBlock = .unknownAccount; return }
                 try? removeSavedGrants()
                 return
             }
-        } catch { return }
-        guard configured else { return }
-        if let data = try? self.secrets.get("google-tokens") { tokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
-        if let data = try? self.secrets.get("google-folder-tokens") { folderTokens = try? JSONDecoder().decode(GoogleTokens.self, from: data) }
-        connected = tokens != nil
-        accountRecoveryRequired = connected && tokens?.requiresReauthorization == true
-        folderRecoveryRequired = connected && folderTokens?.requiresReauthorization == true
+        } catch { signInBlock = .storage; return }
+        guard let client else { return }
+
+        // A bundled fallback can start a new consent flow only. Never refresh
+        // an old grant or expose its bearer token under a different client.
+        do {
+            let account = try secrets.get("google-tokens")
+            if !replaceClient, let account {
+                tokens = try decodeGrant(account, client: client)
+                connected = true
+                accountRecoveryRequired = tokens?.requiresReauthorization == true
+                if let folder = try secrets.get("google-folder-tokens") {
+                    folderTokens = try decodeGrant(folder, client: client)
+                    folderRecoveryRequired = folderTokens?.requiresReauthorization == true
+                }
+                return
+            }
+            if account == nil, try secrets.get("google-folder-tokens") == nil {
+                needsFreshSignIn = originalBinding != nil
+                return
+            }
+        } catch {
+            if connected { folderRecoveryRequired = true; return }
+        }
+        if originalBinding == nil { signInBlock = .unknownAccount }
+        else { needsFreshSignIn = true }
     }
 
-    func useSecretStore(_ store: any SecretStore) { secrets = store; accountChecked = false }
-
-    private static func loadClient(from store: (any SecretStore)?, bundledURL: URL?) throws -> GoogleClient? {
-        // Refresh tokens and Drive app data belong to the original OAuth client.
-        // Fall back to the bundle only when there is no saved client, never on a read error.
-        let candidate: GoogleClient
-        if let data = try store?.get("google-client") {
-            candidate = try JSONDecoder().decode(GoogleClient.self, from: data)
-        } else if let bundledURL {
-            let data = try BoundedFile.read(bundledURL, maximumBytes: 64000)
-            candidate = try JSONDecoder().decode(GoogleClient.File.self, from: data).installed
-        } else { return nil }
-        return candidate.client_id.hasSuffix(".apps.googleusercontent.com") ? candidate : nil
+    private func decodeGrant(_ data: Data, client: GoogleClient) throws -> GoogleTokens {
+        let grant = try JSONDecoder().decode(GoogleTokens.self, from: data)
+        guard !grant.accessToken.isEmpty, !grant.refreshToken.isEmpty,
+              grant.clientID == nil || grant.clientID == client.client_id else {
+            throw LentaError.message(SignInBlock.storage.message)
+        }
+        return grant
     }
 
     @discardableResult private func authorize(folder: Bool, expectedFolder: String? = nil) async throws -> [String] {
         guard !signingIn else { throw LentaError.message(L10n.tr("Вход уже выполняется.")) }
+        if let signInBlock { throw LentaError.message(signInBlock.message) }
         guard let client else { throw LentaError.message(L10n.tr("Для входа через Google установите официальную версию Ленты.")) }
         // Invalidate a prior refresh before beginning a new grant. A late
         // result must never overwrite credentials acquired in this sign-in.
@@ -159,7 +233,8 @@ struct GoogleTokens: Codable {
     // Never replace them with an arbitrary candidate identity merely because
     // the original grant can no longer prove which account it belonged to.
     func verifyOriginalAccountBeforeReconnect() async throws {
-        guard connected, try secrets.get("google-account-binding") == nil else { return }
+        if let signInBlock { throw LentaError.message(signInBlock.message) }
+        guard try checkedBinding() == nil, connected else { return }
         let epoch = generation
         do {
             let id = try await currentAccountIdentifier()
@@ -203,11 +278,19 @@ struct GoogleTokens: Codable {
             }
         }
     }
+    private func checkedBinding() throws -> Data? {
+        let stored = try secrets.get("google-account-binding")
+        if let originalBinding, originalBinding != stored { throw LentaError.message(SignInBlock.storage.message) }
+        return stored
+    }
     private func bindAccount(_ id: String) throws {
-        if let stored = try secrets.get("google-account-binding"), stored != Data(id.utf8) {
+        if let stored = try checkedBinding(), stored != Data(id.utf8) {
             throw LentaError.message(L10n.tr("Выбран другой Google-аккаунт. Эта история уже связана с прежним аккаунтом и не будет отправлена в другой. Подключите прежний аккаунт; раздельные профили будут добавлены отдельно."))
         }
-        try secrets.set(Data(id.utf8), account: "google-account-binding")
+        if originalBinding == nil {
+            try secrets.set(Data(id.utf8), account: "google-account-binding")
+            originalBinding = Data(id.utf8)
+        }
     }
     func ensureAccountBinding() async throws {
         guard !accountRecoveryRequired else { throw GoogleDriveFailure(statusCode: 401, body: Data()) }
@@ -284,12 +367,17 @@ struct GoogleTokens: Codable {
 
     func disconnect() throws {
         cancelSignIn()
+        // Check the durable binding, since it may have disappeared since launch.
+        let binding = try? checkedBinding()
+        if tokens != nil && binding == nil { signInBlock = .unknownAccount }
         accountChecked = false; tokens = nil; folderTokens = nil; connected = false
         accountRecoveryRequired = false; folderRecoveryRequired = false
         // Record the user's intent before either file can be left behind.
         do { try secrets.set(Data([1]), account: Self.signOutMarker) }
         catch {
-            try? removeSavedGrants()
+            // Without a marker or a binding, the old grants are the only
+            // evidence that this history must not be treated as a first login.
+            if binding != nil { try? removeSavedGrants() }
             throw error
         }
         try removeSavedGrants()
@@ -307,11 +395,21 @@ struct GoogleTokens: Codable {
 
     /// Commit a freshly authorized and verified account. Only this path clears a sign-out.
     func completeAccountAuthorization(_ newTokens: GoogleTokens, accountID: String) throws {
+        if let signInBlock { throw LentaError.message(signInBlock.message) }
+        if connected, try checkedBinding() == nil { throw LentaError.message(SignInBlock.unknownAccount.message) }
         try bindAccount(accountID)
-        let signedOut = try secrets.get(Self.signOutMarker) != nil
-        if signedOut { try removeSavedGrants() }
+        var signedOut = try secrets.get(Self.signOutMarker) != nil
+        if (replaceClient || needsFreshSignIn) && !signedOut {
+            try secrets.set(Data([1]), account: Self.signOutMarker)
+            signedOut = true
+        }
+        if signedOut {
+            try removeSavedGrants()
+            if replaceClient { try secrets.remove("google-client") }
+        }
         try writeSavedTokens(newTokens, scope: .account)
         if signedOut { try secrets.remove(Self.signOutMarker) }
+        replaceClient = false; needsFreshSignIn = false
         setSavedTokens(newTokens, scope: .account)
         accountChecked = true; connected = true
     }
@@ -329,6 +427,8 @@ struct GoogleTokens: Codable {
     }
 
     private func writeSavedTokens(_ tokens: GoogleTokens, scope: RecoveryScope) throws {
+        var tokens = tokens
+        tokens.clientID = client?.client_id
         try secrets.set(JSONEncoder().encode(tokens), account: scope == .account ? "google-tokens" : "google-folder-tokens")
     }
 

@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Riwayat papan klip dalam jangkauan</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
+<p align="center"><strong>Riwayat papan klip dalam jangkauan</strong><br>macOS 14+ · 0.5.32 (52) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <strong>Bahasa Indonesia</strong> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -22,7 +22,9 @@ Bandingkan tema melalui pratinjau. Saat pertama kali dibuka dari folder Aplikasi
 
 Jeda perekaman atau kecualikan aplikasi asal melalui menu kartu agar salinan berikutnya dari aplikasi itu tidak direkam. Awalnya, tidak ada aplikasi yang dikecualikan. Riwayat lokal terenkripsi dan dapat digunakan tanpa akun. Jika Anda mengaktifkan sinkronisasi terenkripsi antar-Mac, kata pencarian dalam aturan tersimpan juga ikut disinkronkan. Pada versi resmi yang ditandatangani, buka pengaturan sinkronisasi, pilih **Login dengan Google**, lalu izinkan akses di browser. Koneksi yang sudah memiliki otorisasi valid tetap berfungsi. Jika opsi masuk tidak tersedia pada versi yang Anda kompilasi sendiri, unduh versi resmi di bawah ini.
 
-## [Unduh Lenta untuk macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
+Dalam setiap folder Google Drive yang dipilih secara manual, cocokkan kode pemasangan dan setujui pertukaran kunci di kedua Mac. Versi lama dapat memberikan kunci secara otomatis. Pratinjau berasal dari versi 0.5.30. Folder bersama juga memerlukan konfirmasi kepercayaan. Pertukaran berlangsung otomatis di penyimpanan tersembunyi bawaan.
+
+## [Unduh Lenta untuk macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/Lenta-0.5.32-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/SHA256SUMS)
 
 Ekstrak ZIP dan pindahkan `Lenta.app` ke folder Aplikasi. Jika macOS memblokir aplikasi, biarkan perlindungan tetap aktif dan kompilasi aplikasi dari kode sumber.
 

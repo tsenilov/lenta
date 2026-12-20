@@ -143,6 +143,8 @@ struct PreferencesView: View {
     @ViewBuilder private var googleConnectionStatus: some View {
         if auth.signingIn || model.reconnectingGoogleDrive {
             Label(L10n.tr("Ожидаем подтверждение в браузере"), systemImage: "cloud").foregroundStyle(.secondary)
+        } else if model.temporaryStorage || auth.signInBlock != nil || auth.needsFreshSignIn {
+            Label(L10n.tr("Не подключён"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
         } else if let recovery = model.googleRecoveryRequired {
             Label(googleRecoveryTitle(recovery), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
         } else if auth.connected {
@@ -234,8 +236,10 @@ struct PreferencesView: View {
         if let failure = model.storageWarning ?? model.fatalError {
             Text(failure).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
             Button(L10n.tr("Повторить сохранение на диск")) {
-                if model.loadStorage(interactive: true) { feedback(L10n.tr("Локальное хранилище доступно. Можно начать запись.")) }
-                else { feedback(model.fatalError ?? L10n.tr("Не удалось открыть хранилище."), error: true) }
+                Task { @MainActor in
+                    if await model.retryStorage() { feedback(L10n.tr("Локальное хранилище доступно. Можно начать запись.")) }
+                    else { feedback(model.fatalError ?? L10n.tr("Не удалось открыть хранилище."), error: true) }
+                }
             }
         }
         if model.temporaryStorage {
@@ -309,6 +313,10 @@ struct PreferencesView: View {
                 ProgressView().controlSize(.small)
                 Button(L10n.tr("Отменить перенос")) { model.cancelDriveMigration() }.disabled(model.committingDriveLocation)
             }
+        } else if model.temporaryStorage {
+            caption(L10n.tr("Вход в Google недоступен, пока Лента использует временное хранилище."))
+        } else if let block = auth.signInBlock {
+            caption(block.message)
         } else if let recovery = model.googleRecoveryRequired {
             caption(googleRecoveryInstructions(recovery))
             Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Восстановить доступ к Google Drive…")) }
@@ -326,6 +334,9 @@ struct PreferencesView: View {
                     .buttonStyle(.borderedProminent).disabled(googleBusy)
             }
         } else if auth.configured {
+            if auth.needsFreshSignIn {
+                caption(L10n.tr("Войдите снова в прежний Google-аккаунт. Локальная история сохранена."))
+            }
             Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
         } else {
@@ -336,7 +347,34 @@ struct PreferencesView: View {
     }
 
     private var trustWarning: some View {
-        caption(L10n.tr("Выбирайте только доверенные папки. Устройства с доступом к папке автоматически получают ключи обмена."))
+        caption(L10n.tr("В выбранной папке сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически."))
+    }
+
+    private func pairingControls(_ review: AppModel.PairingReview) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.tr("Код этого Mac")).font(.caption).foregroundStyle(.secondary)
+            Text(AppModel.PairingReview.code(review.ownID)).font(.body.monospaced()).textSelection(.enabled)
+            if !review.pending.isEmpty {
+                caption(L10n.tr("Подтвердите обмен ключами на обоих Mac."))
+                ForEach(review.pending, id: \.self) { peer in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Divider()
+                        Text(AppModel.PairingReview.code(peer)).font(.body.monospaced()).textSelection(.enabled)
+                        Button(L10n.tr("Разрешить доступ к истории")) {
+                            let alert = NSAlert()
+                            alert.messageText = L10n.tr("Разрешить доступ к истории")
+                            alert.informativeText = AppModel.PairingReview.code(peer) + "\n\n" +
+                                L10n.tr("В выбранной папке сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически.")
+                            alert.addButton(withTitle: L10n.tr("Отмена"))
+                            alert.addButton(withTitle: L10n.tr("Разрешить доступ к истории"))
+                            if alert.runModal() == .alertSecondButtonReturn {
+                                Task { await model.approvePeer(peer, review: review) }
+                            }
+                        }.disabled(googleBusy || model.temporaryStorage)
+                    }
+                }
+            }
+        }
     }
 
     private var sharedSettings: some View {
@@ -394,7 +432,7 @@ struct PreferencesView: View {
                     Button { connectGoogle(selectFolder: true) } label: { PreferenceActionLabel(title: L10n.tr("Подключить с выбором папки…")) }
                         .disabled(googleBusy || model.temporaryStorage)
                 }
-                if !model.sharedFolderNeedsConsent { trustWarning }
+                if !model.sharedFolderNeedsConsent && model.pairingReview == nil { trustWarning }
             }
         }
     }
@@ -402,7 +440,9 @@ struct PreferencesView: View {
     private var drivePreferences: some View {
         SettingsCard("Google Drive", icon: "arrow.triangle.2.circlepath", help: [
             L10n.tr("В ленте: «История» — текущий Mac, «Избранное» — общее, ниже — остальные Mac с их историей. Обмен каждые 20–300 секунд, пока Lenta работает. Без интернета записи сохраняются локально и передаются после подключения."),
-            L10n.tr("Для первого знакомства устройств запустите Lenta с интернетом на обоих Mac. Они автоматически обменяются зашифрованными ключами через Google Drive. Приватные ключи остаются на устройствах; передавать их вручную не нужно.")
+            model.driveLocation.folderID != nil
+                ? L10n.tr("Подтвердите обмен ключами на обоих Mac.")
+                : L10n.tr("Для первого знакомства устройств запустите Lenta с интернетом на обоих Mac. Они автоматически обменяются зашифрованными ключами через Google Drive. Приватные ключи остаются на устройствах; передавать их вручную не нужно.")
         ]) {
             googleConnectionStatus
             if auth.connected {
@@ -410,7 +450,8 @@ struct PreferencesView: View {
                     Label(notice, systemImage: "exclamationmark.triangle")
                         .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                if model.sharedFolderNeedsConsent { trustWarning }
+                if model.sharedFolderNeedsConsent || model.pairingReview != nil { trustWarning }
+                if let review = model.pairingReview { pairingControls(review) }
                 if let warning = model.journalWarning {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

@@ -10,6 +10,7 @@ of clipboard contents or crashes.
 The journal and local secrets are encrypted with AES-256-GCM in
 `~/Library/Application Support/Lenta/Local`. The master key is stored locally with
 0600 permissions in a 0700 directory. Lenta does not use iCloud or Keychain.
+The app checks ownership and rejects symbolic links and hard-linked local keys.
 Another program running with your user permissions can access both data and key.
 Full-disk encryption remains an operating-system setting.
 
@@ -33,7 +34,7 @@ as transient. Other programs may still read it.
 
 ## Clipboard source exclusions
 
-New profiles have no preselected apps. Add any app that handles sensitive text
+New profiles have no preselected apps. Upgrading preserves saved exclusions. Add any app that handles sensitive text
 under **Settings → Privacy**. Clipboard markers for concealed and temporary
 content still apply. A password copied as ordinary text can enter history.
 
@@ -74,9 +75,12 @@ continue working after an update.
 
 Drive remains disconnected until you connect it. The default is the app's hidden
 folder. Selecting a normal folder asks for `drive.file`, rather than access to
-your entire Drive. Shared folders require explicit trust. Devices able to write
-pairing records there can receive keys automatically. New pairings are reported
-in Sync. Removing a peer cannot invalidate keys it has already received.
+your entire Drive. Key exchange in the default hidden folder is automatic.
+In a manually selected folder, compare the code of each peer on both Macs
+before granting access. Shared folders also require explicit trust. Approvals
+remain local to the account, folder and device key. Update every Mac first.
+Older clients may still share keys automatically. Revoking folder access cannot
+invalidate keys already received.
 
 Shared settings are on by default when you connect Drive. To customize a Mac
 independently, turn off **Settings → Sync → Shared settings across all Macs**

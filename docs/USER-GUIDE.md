@@ -2,13 +2,15 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.31 · build 51**
+**Lenta 0.5.32 · build 52**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
+Screenshots in this guide are from [versions 0.5.30 and 0.5.31](MEDIA.md).
+
 ## 1. Start with local history
 
-1. On macOS 14 or later, download the [app ZIP](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) and [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
+1. On macOS 14 or later, download the [app ZIP](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/Lenta-0.5.32-macOS.zip) and [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/SHA256SUMS). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
 2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS blocks launch, keep its protections enabled and [build from reviewed source](../CONTRIBUTING.md#build-the-app).
 3. Choose **Start recording**. Copy a test sentence, press **⌃⌘V**, select the card and press **Return**. If prompted, finish with **⌘V**.
 
@@ -235,7 +237,7 @@ and restart. Copies made while paused are not imported afterwards.
 
 Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. Only future copies are affected. Shared settings apply the rule to other participating devices after sync.
 
-No apps are excluded by default. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
+No apps are excluded on a fresh install. Existing exclusions are preserved during updates. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
 The shelf and Privacy show when recording resumes. Shortening retention previews
 the affected local records. When connected, Lenta waits for remote favorites
 and collection changes before cleanup.
@@ -266,13 +268,13 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 ![Sync settings with Google sign-in](media/en/sync.png)
 
-When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.31). Local history stays available offline.
+When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.32). Local history stays available offline.
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Clearing the inbox keeps the original cards. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
 Local features work without Google. To sync, name the Mac and connect the same
 Google account on each device. On first enrollment, keep the new Mac and at least
-one already connected Mac online together for automatic key exchange.
+one already connected Mac online together. Key exchange is automatic in the default hidden Drive storage. For any manually selected folder, compare and approve pairing codes on both Macs as described below.
 **History** is this Mac's history; favorites are shared; other Macs appear as
 separate histories.
 
@@ -301,19 +303,18 @@ and access to the same chosen folder; use the offered join-folder button.
 
 The archive is bound to its Google account. Switching to another
 account is blocked; isolated work/personal profiles are not implemented.
-Automatic enrollment trusts the account roster. See the [security model](../SECURITY.md).
+Automatic enrollment in the default hidden Drive storage trusts the account roster. See the [security model](../SECURITY.md).
 
 If authorization expires, Lenta tries refreshing access automatically. When sign-in
 is required, use the recovery button in Settings or open Google Drive settings from
 the Lenta menu. Select the same account and, when requested, the same folder.
-Local history remains available and synchronization resumes after recovery.
+Local history remains available and synchronization resumes after recovery. If Lenta cannot confirm the previous Google account, it stops reconnection to avoid uploading history to another account.
 
 Payload volume is not exact
 disk usage; last-seen is not an online-status guarantee. Hiding a Mac does **not**
 revoke its keys or erase its data.
 
-Confirm that you trust a shared folder before pairing. Devices with access
-to its exchange files can receive history keys. Lenta reports new devices.
+Confirm that you trust a shared folder before pairing. For any manually selected folder, including a private one, open **Settings → Sync** and compare each Mac’s displayed code with the corresponding pending code on the other Mac. Choose **Allow access to history** for the matching device on both Macs. Older Lenta versions can issue keys automatically. A folder that has become private may still contain previous device records.
 The polling interval grows from 20 seconds to five minutes while idle.
 Waking the Mac or requesting sync triggers an immediate check.
 
@@ -395,7 +396,7 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 |---|---|
 | Card copies but does not paste | Check Accessibility, focus the target app, release shortcut keys; try manual ⌘V |
 | A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
-| Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.31). Local history is available offline. |
+| Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.32). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |
 | Google 403 | Status alone does not reveal the reason. Record app version and the visible message; do not assume reconnecting solves it |
 | permission/scope denial | Recheck folder access; reselect the same folder or renew the requested consent as directed |

@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>क्लिपबोर्ड का इतिहास अब आपकी पहुँच में</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
+<p align="center"><strong>क्लिपबोर्ड का इतिहास अब आपकी पहुँच में</strong><br>macOS 14+ · 0.5.32 (52) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <strong>हिन्दी</strong> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -22,7 +22,9 @@
 
 रिकॉर्डिंग रोकें या कार्ड के मेनू से उस ऐप को बाहर रखें जिससे आपने कॉपी किया था। इसके बाद उस ऐप से कॉपी की गई सामग्री दर्ज नहीं होगी। शुरू में कोई भी ऐप बाहर नहीं रखा जाता। स्थानीय इतिहास एन्क्रिप्ट किया जाता है और इसके लिए खाते की ज़रूरत नहीं है। अपने Mac कंप्यूटरों के बीच एन्क्रिप्टेड सिंक चालू करने पर सेव किए हुए नियमों में मौजूद खोज के शब्द भी सिंक होते हैं। आधिकारिक हस्ताक्षरित संस्करण में सिंक की सेटिंग खोलें, **Google से साइन इन करें** विकल्प चुनें और ब्राउज़र में ऐक्सेस की अनुमति दें। वैध अनुमति वाले मौजूदा कनेक्शन काम करते रहेंगे। अगर स्थानीय बिल्ड में साइन इन नहीं हो पाता, तो नीचे दिया गया आधिकारिक संस्करण डाउनलोड करें।
 
-## [macOS के लिए Lenta डाउनलोड करें](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
+Google Drive के हर मैन्युअल रूप से चुने गए फ़ोल्डर में पेयरिंग कोड मिलाएँ और दोनों Mac पर कुंजी के आदान-प्रदान को मंज़ूरी दें। पुराने संस्करण अपने आप कुंजियाँ दे सकते हैं। पूर्वावलोकन संस्करण 0.5.30 के हैं। साझा फ़ोल्डर के लिए भरोसे की पुष्टि भी करनी होगी। डिफ़ॉल्ट छिपे हुए स्टोरेज में आदान-प्रदान अपने आप होता है।
+
+## [macOS के लिए Lenta डाउनलोड करें](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/Lenta-0.5.32-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/SHA256SUMS)
 
 ZIP फ़ाइल खोलें और `Lenta.app` को Applications फ़ोल्डर में ले जाएँ। अगर macOS ऐप खोलने से रोके, तो सुरक्षा चालू रखें और ऐप को सोर्स कोड से बनाएँ।
 

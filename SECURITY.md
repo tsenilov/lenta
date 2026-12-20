@@ -34,11 +34,14 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
 ## Trust boundaries
 
 - The local journal uses AES-256-GCM. The key is stored in the same user's private
-  directory; this does not defend against malware running with that user's rights
+  directory. This does not defend against malware running with that user's rights
   or a compromised operating system.
 - Google Drive receives encrypted clipboard payloads. Automatic device enrollment
-  trusts the account's device roster; an actively malicious roster service can
-  undermine that enrollment. Only pair with trusted devices and folders.
+  in the default hidden folder trusts the account's roster. A malicious roster
+  service could undermine enrollment. For a manually selected folder, approve
+  only matching device codes on both Macs. Upgrade all clients before sharing.
+  An older client can still enroll peers automatically. Previously distributed
+  keys cannot be withdrawn by changing a permission.
 - Hiding a Mac in the sidebar does not revoke the keys or data it already has.
   Cryptographic revocation needs key rotation and support from every participant.
 - Separate Google-account profiles are not implemented. A different account is

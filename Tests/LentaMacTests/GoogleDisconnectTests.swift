@@ -99,18 +99,140 @@ final class GoogleDisconnectTests: XCTestCase {
         assertPreservedSettings(legacy)
     }
 
-    @MainActor func testUnreadableLegacyClientCannotPairExistingGrantsWithTheBundle() throws {
+    @MainActor func testUnreadableLegacyClientOnlyAllowsFreshConsentForTheBoundAccount() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
         try Data(#"{"installed":{"client_id":"bundle.apps.googleusercontent.com"}}"#.utf8).write(to: url)
+        for failure in ["read", "decode", "invalid"] {
+            let (store, _) = try fixture()
+            switch failure {
+            case "read": store.failures = [.get("google-client")]
+            case "decode": store.records["google-client"] = Data("broken".utf8)
+            default: store.records["google-client"] = try JSONEncoder().encode(GoogleClient(client_id: "bad"))
+            }
+            let original = store.records
+            var opened: URL?
+            let auth = GoogleOAuth(bundledClientURL: url, secrets: store, session: offlineSession()) {
+                opened = $0
+                return false
+            }
+            XCTAssertTrue(auth.configured)
+            XCTAssertTrue(auth.needsFreshSignIn)
+            XCTAssertFalse(auth.connected)
+            XCTAssertFalse(auth.hasFolderAccess)
+            do { _ = try await auth.accessToken(); XCTFail("No legacy bearer token") } catch {}
+            do { _ = try await auth.folderAccessToken(); XCTFail("No legacy folder token") } catch {}
+            do { try await auth.signIn(); XCTFail("Browser stub") }
+            catch { XCTAssertEqual(error.localizedDescription, L10n.tr("Не удалось открыть браузер.")) }
+            let items = URLComponents(url: try XCTUnwrap(opened), resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(items?.first { $0.name == "client_id" }?.value, "bundle.apps.googleusercontent.com")
+            XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+            XCTAssertEqual(store.records, original)
+            try auth.completeAccountAuthorization(tokens("new"), accountID: originalID)
+            XCTAssertFalse(auth.needsFreshSignIn)
+            XCTAssertEqual(store.records[binding], original[binding])
+            XCTAssertNil(store.records[folder])
+            XCTAssertNil(store.records["google-client"])
+            XCTAssertEqual(try decodedAccount(in: store).clientID, "bundle.apps.googleusercontent.com")
+            let reopened = GoogleOAuth(bundledClientURL: url, secrets: store, session: offlineSession())
+            XCTAssertTrue(reopened.connected)
+            let access = try await reopened.accessToken()
+            XCTAssertEqual(access, "new")
+            // Reintroducing a different client must not make a new grant portable.
+            store.records["google-client"] = try JSONEncoder().encode(GoogleClient(client_id: "other.apps.googleusercontent.com"))
+            XCTAssertFalse(GoogleOAuth(secrets: store, session: offlineSession()).connected)
+        }
+    }
+
+    @MainActor func testUnverifiableHistoryBlocksConsentBeforeOpeningTheBrowser() async throws {
+        for failure in ["read", "decode", "missing", "empty", "marker"] {
+            let (store, _) = try fixture()
+            store.records[binding] = nil
+            switch failure {
+            case "read": store.failures = [.get(account)]
+            case "decode": store.records[account] = Data("broken".utf8)
+            case "missing": store.records[account] = nil // orphaned folder
+            case "empty": store.records[account] = try JSONEncoder().encode(tokens(""))
+            default: store.records[marker] = Data([1])
+            }
+            let original = store.records
+            let auth = GoogleOAuth(secrets: store, session: offlineSession()) { _ in
+                XCTFail("Cannot establish original account")
+                return false
+            }
+            XCTAssertFalse(auth.configured)
+            XCTAssertFalse(auth.connected)
+            XCTAssertFalse(auth.hasFolderAccess)
+            do { try await auth.signIn(); XCTFail("Must fail closed") }
+            catch { XCTAssertEqual(error.localizedDescription, GoogleOAuth.SignInBlock.unknownAccount.message) }
+            XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+            XCTAssertEqual(store.records, original)
+        }
+    }
+
+    @MainActor func testStoreRecoveryReloadsBindingAndPreservesItDuringReplacement() throws {
         let (store, _) = try fixture()
-        store.failures = [.get("google-client")]
-        let auth = GoogleOAuth(bundledClientURL: url, secrets: store, session: offlineSession())
-        XCTAssertFalse(auth.configured)
+        store.records[account] = Data("broken".utf8)
+        let auth = GoogleOAuth(secrets: MemorySecretStore(), session: offlineSession())
+        auth.useSecretStore(store)
+        XCTAssertTrue(auth.needsFreshSignIn)
         XCTAssertFalse(auth.connected)
         XCTAssertFalse(auth.hasFolderAccess)
-        XCTAssertNotNil(store.records[account])
-        XCTAssertNotNil(store.records[folder])
+        store.records[binding] = nil
+        XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+        XCTAssertNil(store.records[binding])
+        store.records[binding] = Data(originalID.utf8)
+        try auth.completeAccountAuthorization(tokens("new"), accountID: originalID)
+        assertPreservedSettings(store)
+        XCTAssertNil(store.records[folder])
+        XCTAssertTrue(auth.connected)
+    }
+
+    @MainActor func testSigningOutCannotBypassLegacyAccountVerification() throws {
+        let (store, _) = try fixture()
+        store.records[binding] = nil
+        let auth = GoogleOAuth(secrets: store, session: offlineSession())
+        XCTAssertTrue(auth.connected)
+        try auth.disconnect()
+        XCTAssertFalse(auth.configured)
+        XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+        XCTAssertNil(store.records[binding])
+        XCTAssertFalse(GoogleOAuth(secrets: store, session: offlineSession()).configured)
+    }
+
+    @MainActor func testFailedSignOutPreservesUnboundHistoryAcrossRestart() throws {
+        for missingAtLaunch in [true, false] {
+            let (store, _) = try fixture()
+            if missingAtLaunch { store.records[binding] = nil }
+            let auth = GoogleOAuth(secrets: store, session: offlineSession())
+            XCTAssertTrue(auth.connected)
+            store.records[binding] = nil
+            let original = store.records
+            store.failures = [.set(marker)]
+            XCTAssertThrowsError(try auth.disconnect()) {
+                XCTAssertEqual($0 as? GoogleDisconnectStore.Failure, .init(operation: .set(marker)))
+            }
+            XCTAssertFalse(auth.connected)
+            XCTAssertFalse(auth.hasFolderAccess)
+            XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+            XCTAssertEqual(store.records, original)
+
+            let reopened = GoogleOAuth(secrets: store, session: offlineSession())
+            XCTAssertTrue(reopened.connected)
+            XCTAssertTrue(reopened.hasFolderAccess)
+            XCTAssertThrowsError(try reopened.completeAccountAuthorization(tokens("new"), accountID: "different"))
+            XCTAssertEqual(store.records, original)
+        }
+    }
+
+    @MainActor func testBadFolderGrantOnlyPausesFolderAccess() throws {
+        let (store, _) = try fixture()
+        store.records[folder] = Data("bad".utf8)
+        let auth = GoogleOAuth(secrets: store, session: offlineSession())
+        XCTAssertTrue(auth.connected)
+        XCTAssertFalse(auth.hasFolderAccess)
+        XCTAssertEqual(auth.recoveryRequired, .folder)
+        assertPreservedSettings(store)
     }
 
     @MainActor func testPartialDisconnectLeavesLocalHistoryAndClearsStaleSyncState() async throws {
@@ -220,7 +342,8 @@ final class GoogleDisconnectTests: XCTestCase {
         let relaunched = GoogleOAuth(secrets: store, session: offlineSession())
         XCTAssertFalse(relaunched.connected)
         XCTAssertFalse(relaunched.hasFolderAccess)
-        XCTAssertTrue(relaunched.configured)
+        XCTAssertFalse(relaunched.configured)
+        XCTAssertEqual(relaunched.signInBlock?.message, GoogleOAuth.SignInBlock.storage.message)
         XCTAssertFalse(store.operations.dropFirst(count).contains(.get(account)))
         XCTAssertFalse(store.operations.dropFirst(count).contains(.get(folder)))
         assertPreservedSettings(store)

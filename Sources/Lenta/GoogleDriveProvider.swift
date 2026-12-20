@@ -412,6 +412,11 @@ struct SettingsSyncKey: Comparable {
         let previous = listedKeys
         let current = try await listKeys()
         guard previous == nil || previous == listedKeys else { throw CancellationError() }
+        if location.folderID != nil {
+            let wasShared = sharedFolder
+            _ = try await describeSelectedFolder()
+            guard sharedFolder == wasShared else { throw CancellationError() }
+        }
         if let existing = current.first(where: { $0.name == name }) {
             keyCache.removeValue(forKey: existing.id)
             _ = try await request(path: "files/\(existing.id)", query: ["uploadType": "media"], method: "PATCH",
@@ -644,7 +649,8 @@ struct SettingsSyncKey: Comparable {
               object["mimeType"] as? String == "application/vnd.google-apps.folder", object["id"] as? String == id,
               let capabilities = object["capabilities"] as? [String: Any], capabilities["canAddChildren"] as? Bool == true,
               let name = object["name"] as? String else { throw LentaError.message(L10n.tr("Выберите папку Google Drive, в которую можно добавлять файлы.")) }
-        sharedFolder = (object["shared"] as? Bool == true) || object["driveId"] != nil
+        // An omitted sharing flag is insufficient evidence of private storage.
+        sharedFolder = (object["shared"] as? Bool) != false || object["driveId"] != nil
         let value = DriveLocation(folderID: id, name: name); guard value.valid else { throw HistoryError.invalidOperation }; return value
     }
     private func files(prefix: String, fields: String = "id,name,description", limit: Int = 30000,
@@ -677,6 +683,8 @@ struct SettingsSyncKey: Comparable {
         return try await request(path: "files/\(object.id)", query: ["alt": "media"])
     }
     func migrationWrite(name: String, bytes: Data) async throws {
+        // Never import a user-controlled roster into automatically paired appData.
+        guard location.folderID != nil || !CloudVault.validName(name) else { throw HistoryError.invalidOperation }
         guard Self.migrationName(name) else { throw HistoryError.invalidOperation }
         if SettingsSyncKey(name: name) != nil {
             try SettingsSyncKey.validateTransport(bytes)

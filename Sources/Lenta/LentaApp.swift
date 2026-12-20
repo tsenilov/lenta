@@ -193,6 +193,7 @@ final class ClipboardPanel: NSPanel {
         statusItem.button?.toolTip = L10n.tr("Открываем историю…")
         // The launch Apple event is only available before the asynchronous history load.
         let launchedAtLogin = LoginItemLaunch.isLoginItem(NSAppleEventManager.shared().currentAppleEvent)
+        model.beginStartupObservation()
         Task { @MainActor in
             await model.openInitialHistory()
             guard !finishingTermination else { return }

@@ -78,7 +78,7 @@ import LentaCore
         // create can leave two physical files; authenticate and compare both.
         var remote: SharedPreferences?
         var seen = [String: UInt64]()
-        var original = ExclusionMerge(), migrated = ExclusionMerge()
+        var original = ExclusionMerge()
         for author in authors {
             let name = SettingsSyncKey(device: author, revision: revision).name
             var snapshot: Snapshot?
@@ -100,10 +100,7 @@ import LentaCore
             seen[author] = revision
             guard seen.count <= 1000 else { throw HistoryError.oversizedRecord }
             if authors.count > 1 {
-                // Compare the original revision against its checkpoint, but
-                // strip presets before sorting or merging individual lists.
                 original.include(snapshot.value.excludedApps, previous: snapshot.previous?.excludedApps)
-                migrated.include(snapshot.value.userExclusions, previous: snapshot.previous?.userExclusions)
             }
             if let accumulated = remote, let prior = snapshot.previous {
                 remote = accumulated.mergingChanges(from: snapshot.value, since: prior)
@@ -120,29 +117,20 @@ import LentaCore
             guard accepted == remote else { throw HistoryError.identityCollision }
         }
         let receivedValue = remote
-        if let value = remote {
-            remote?.excludedApps = authors.count > 1 ? migrated.value : value.userExclusions
-            remote?.explicitExclusions = true
-        }
+        // Newer profiles retain legacy exclusions, including lists without a provenance marker.
+        remote?.explicitExclusions = true
 
-        // Joining takes Drive's settings, preserving edits made during the download.
-        // Never silently remove locally excluded apps on first contact.
         let current = SharedPreferences(model: model)
         var baseline = base?.value ?? initial
-        // Removing the old implicit defaults locally is not a user deletion
-        // of a matching app that a peer explicitly chose in a newer revision.
-        let localBaseline = baseline.userExclusions
-        if localBaseline != baseline.excludedApps {
-            // An older client may also have lost the marker for an explicit
-            // remote list. Its local migration must not delete that list.
-            baseline.excludedApps = localBaseline
-        } else if let base, base.revision == revision, base.authors == authors, let remote {
+        if let base, base.revision == revision, base.authors == authors, let remote {
             baseline = remote
         }
         var next = remote?.mergingChanges(from: current, since: baseline) ?? current
         if let remote {
             try remote.validate()
-            if base == nil {
+            // Some older clients silently removed exclusions and dropped the
+            // marker. An ambiguous legacy omission must not delete peer rules.
+            if base == nil || base?.value.explicitExclusions != true {
                 next.excludedApps = SharedPreferences.mergeIDs(remote: remote.excludedApps,
                                                                local: current.excludedApps, base: "")
             } else if let base, base.authors.contains(where: { (seen[$0] ?? 0) < base.revision }) {

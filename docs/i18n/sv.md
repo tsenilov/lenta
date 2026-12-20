@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.31 (51) · GPLv3</p>
+<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.32 (52) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <strong>Svenska</strong> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -22,7 +22,9 @@ Förhandsvisa teman innan du väljer. Första gången du öppnar Lenta från map
 
 Pausa registreringen eller välj i kortets meny att undanta källappen från framtida registrering. Från början är inga appar undantagna. Den lokala historiken är krypterad och fungerar utan konto. Om du aktiverar krypterad synkronisering mellan dina Mac-datorer följer även sökorden i sparade regler med. I den officiella signerade versionen öppnar du synkroniseringsinställningarna, väljer **Logga in med Google** och godkänner åtkomst i webbläsaren. Befintliga anslutningar med giltig behörighet fortsätter att fungera. Om inloggning inte är tillgänglig i ditt lokala bygge kan du hämta den officiella versionen nedan.
 
-## [Hämta Lenta för macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/Lenta-0.5.31-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.31/SHA256SUMS)
+I alla manuellt valda Google Drive-mappar ska du jämföra parkopplingskoderna och godkänna nyckelutbytet på båda Mac-datorerna. Äldre versioner kan lämna ut nycklar automatiskt. Förhandsvisningarna är från version 0.5.30. Delade mappar kräver även bekräftelse av tillit. I den dolda standardlagringen sker utbytet automatiskt.
+
+## [Hämta Lenta för macOS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/Lenta-0.5.32-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/SHA256SUMS)
 
 Packa upp ZIP-filen och flytta `Lenta.app` till Program. Om macOS blockerar starten ska du låta skyddet vara aktiverat och bygga appen från källkoden.
 

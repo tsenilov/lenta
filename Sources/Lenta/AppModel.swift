@@ -350,8 +350,11 @@ import UniformTypeIdentifiers
     }
     @Published var section = "История" { didSet { if section != oldValue { marked = [] } } }
     @Published var selected: UUID?
-    @Published var pauseUntil = UserDefaults.standard.object(forKey: "pauseUntil") as? Date
-    @Published var paused = true
+    private let recordingDefaults: UserDefaults
+    @Published var pauseUntil: Date?
+    @Published var paused = true {
+        didSet { if paused && !oldValue { invalidateCaptures() } }
+    }
     @Published var status = L10n.tr("Локально · синхронизация отключена")
     @Published var syncSummary = L10n.tr("Ожидаем обмена")
     @Published var syncFailed = false
@@ -646,9 +649,12 @@ import UniformTypeIdentifiers
             marked.subtract(ids)
         } catch { self.error = L10n.tr("Массовое действие остановлено. Уже сохранённые изменения остаются, выделение сохранено: ") + error.localizedDescription }
     }
-    @Published var excludedApps = ""
+    @Published var excludedApps = "" {
+        didSet { if excludedApps != oldValue { invalidateCaptures() } }
+    }
     @Published private(set) var driveLocation = DriveLocation.hidden
     @Published private(set) var sharedFolderNeedsConsent = false
+    @Published private(set) var pairingReview: PairingReview?
     @Published private(set) var deviceTrustNotice: String?
     @Published private(set) var journalWarning: String?
     private var syncDelay: TimeInterval = 20
@@ -721,6 +727,8 @@ import UniformTypeIdentifiers
             UserDefaults(suiteName: "org.lenta.fixture." + CloudVault.identity(Data($0.standardizedFileURL.path.utf8)))
         } ?? .standard
         self.settingsDefaults = settingsDefaults
+        recordingDefaults = suppliedDefaults ?? .standard
+        pauseUntil = recordingDefaults.object(forKey: "pauseUntil") as? Date
         let share = settingsDefaults.object(forKey: "settings.shared") as? Bool ?? true
         sharesSettings = share
         if !share {
@@ -754,9 +762,8 @@ import UniformTypeIdentifiers
             }
             return nil
         }
-        let savedExclusions = settingsDefaults.string(forKey: "excludedApps") ?? ""
-        excludedApps = ClipboardExclusions.migrate(savedExclusions, explicit: settingsDefaults.bool(forKey: "excludedApps.explicit"))
-        if excludedApps != savedExclusions { saveExcludedApps() }
+        // A saved exclusion is a privacy choice, even on profiles predating the explicit marker.
+        excludedApps = settingsDefaults.string(forKey: "excludedApps") ?? ""
         UserDefaults.standard.set(panelPercent, forKey: "panelPercent")
         if !deferHistory {
             loadStorage(interactive: false)
@@ -781,7 +788,13 @@ import UniformTypeIdentifiers
         if let data = try? secrets.get("history-order"), let ids = try? JSONDecoder().decode([UUID].self, from: data) { historyOrder = ids }
         if let data = try? secrets.get("section-orders"), let saved = try? JSONDecoder().decode([String: [UUID]].self, from: data) { sectionOrders = saved }
         if let data = try? secrets.get("chronological-sections"), let saved = try? JSONDecoder().decode(Set<String>.self, from: data) { chronologicalSections = saved }
-        if let data = try? secrets.get("drive-location"), let saved = try? JSONDecoder().decode(DriveLocation.self, from: data), saved.valid { driveLocation = saved }
+        if temporaryStorage || fatalError != nil { loadDriveLocation() }
+    }
+
+    private func loadDriveLocation() {
+        let data = try? secrets.get("drive-location")
+        let saved = data.flatMap { try? JSONDecoder().decode(DriveLocation.self, from: $0) }
+        driveLocation = saved.flatMap { $0.valid ? $0 : nil } ?? .hidden
         provider = GoogleDriveProvider(auth: auth, location: driveLocation)
     }
 
@@ -831,13 +844,14 @@ import UniformTypeIdentifiers
     func waitForPendingEdits() async {
         repeat {
             while let pending = pendingEdit { await pending.value }
-            while captureInProgress { try? await Task.sleep(nanoseconds: 5_000_000) }
+            while captureInProgress || !startupCopies.isEmpty || startupWriter != nil { try? await Task.sleep(nanoseconds: 5_000_000) }
         } while pendingEdit != nil
         await session?.waitForWrites()
     }
-    var hasPendingWrites: Bool { pendingEdit != nil || captureInProgress || session?.hasPendingWrites == true }
+    var hasPendingWrites: Bool { pendingEdit != nil || captureInProgress || !startupCopies.isEmpty || startupWriter != nil || session?.hasPendingWrites == true }
     func beginTermination() {
         acceptingEdits = false
+        startupMonitor?.invalidate(); startupMonitor = nil
         monitor?.invalidate(); monitor = nil
         activationObservation = nil
         settingsObservation = nil
@@ -977,7 +991,7 @@ import UniformTypeIdentifiers
         return true
     }
     private var shouldStartPaused: Bool {
-        pauseUntil != nil || !UserDefaults.standard.bool(forKey: "recordingEnabled")
+        pauseUntil != nil || !recordingDefaults.bool(forKey: "recordingEnabled")
     }
 
     private func prepareStorage() throws -> (LocalSecretStore, URL, Data, Vault) {
@@ -996,14 +1010,98 @@ import UniformTypeIdentifiers
         return (store, journalDirectory, key, try Vault(rawKey: key))
     }
 
-    /// The delegate waits here before registering hotkeys, timers or accepting edits.
+    private var startupMonitor: Timer?
+    private weak var initialSession: HistorySession?
+    private var startupWriter: Task<Void, Never>?
+    private var captureGeneration = UUID()
+    private struct PendingCopy {
+        let capture: RichClipboard.Capture
+        let source: NSRunningApplication?
+        let notices: [String]
+        let copiedAt: Date
+        let cost: Int
+    }
+    private var startupCopies: [PendingCopy] = []
+    private var startupSkipped = 0
+
+    private func invalidateCaptures() {
+        captureGeneration = UUID()
+        startupCopies.removeAll()
+        startupSkipped = 0
+    }
+
+    private func observeActivations() {
+        guard activationObservation == nil else { return }
+        // Also catch switches away and back between two identical foreground samples.
+        activationObservation = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .sink { [weak self] _ in self?.captureSource.applicationActivated() }
+    }
+
+    private func makeCaptureTimer() -> Timer {
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.captureAsync() }
+        }
+        timer.tolerance = 0.05
+        return timer
+    }
+
+    func beginStartupObservation() {
+        guard session == nil, startupMonitor == nil, acceptingEdits else { return }
+        observeActivations()
+        paused = shouldStartPaused
+        _ = resumeIfNeeded()
+        // Establish a foreground baseline only for the unchanged launch clipboard.
+        let foreground = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        if pasteboard.changeCount == lastChange {
+            _ = captureSource.shouldCapture(changeCount: lastChange, lastChange: &lastChange,
+                                            foreground: foreground, excludedApps: excludedApps)
+        }
+        startupMonitor = makeCaptureTimer()
+    }
+
+    private func bufferCopy(_ copy: PendingCopy) {
+        guard !copy.capture.items.isEmpty else { startupSkipped += copy.capture.skippedCount; return }
+        // Retain the newest whole batches, bounded even for image-heavy launches.
+        guard copy.cost <= OperationCodec.maximumRepresentationBytes else {
+            startupSkipped += copy.capture.items.count + copy.capture.skippedCount
+            return
+        }
+        var bytes = startupCopies.reduce(copy.cost) { $0 + $1.cost }
+        while startupCopies.count >= 32 || bytes > OperationCodec.maximumRepresentationBytes {
+            let removed = startupCopies.removeFirst()
+            bytes -= removed.cost
+            startupSkipped += removed.capture.items.count + removed.capture.skippedCount
+        }
+        startupCopies.append(copy)
+    }
+
+    private func finishStartupObservation() {
+        startupMonitor?.invalidate(); startupMonitor = nil
+        initialSession = session
+        guard let session, !paused, fatalError == nil else { invalidateCaptures(); return }
+        if startupSkipped > 0 {
+            reportCapture(.init(skippedCount: startupSkipped), notices: [])
+            startupSkipped = 0
+        }
+        guard !startupCopies.isEmpty else { return }
+        startupWriter = Task { @MainActor [self, captureGeneration] in
+            defer { startupCopies.removeAll(); startupWriter = nil }
+            while !startupCopies.isEmpty, self.session === session, self.captureGeneration == captureGeneration {
+                await persistCopy(startupCopies.removeFirst())
+            }
+        }
+    }
+
+    /// The delegate waits here before registering hotkeys or accepting edits.
     func openInitialHistory() async {
         guard session == nil, !openingHistory else { return }
+        beginStartupObservation()
         openingHistory = true
         defer {
-            lastChange = pasteboard.changeCount
             loadLocalPreferences()
             openingHistory = false
+            finishStartupObservation()
         }
         do {
             let (store, directory, key, cipher) = try prepareStorage()
@@ -1019,9 +1117,19 @@ import UniformTypeIdentifiers
 
     private var openingHistory = false
 
+    func retryStorage() async -> Bool {
+        repeat {
+            guard acceptingEdits, !Task.isCancelled else { return false }
+            await waitForPendingEdits()
+        } while hasPendingWrites
+        return acceptingEdits && !Task.isCancelled && loadStorage(interactive: true)
+    }
+
     @discardableResult func loadStorage(interactive: Bool) -> Bool {
         guard !openingHistory else { return false }
         guard session == nil || temporaryStorage else { return true }
+        // Keep this check and the snapshot of the temporary session on the same actor turn.
+        guard !hasPendingWrites else { return false }
         do {
             let (store, journalDirectory, key, nextVault) = try prepareStorage()
             let journal = try EncryptedFileJournal(directory: journalDirectory, cipher: nextVault)
@@ -1058,7 +1166,11 @@ import UniformTypeIdentifiers
     private func installHistory(_ loaded: HistorySession, store: LocalSecretStore, key: Data, nextVault: Vault,
                                 library: LibrarySnapshot?, ocr: LocalTextIndex.Snapshot? = nil) {
         let shouldPause = shouldStartPaused
-        secrets = store; auth.useSecretStore(store)
+        secrets = store
+        // Recovery can replace an in-memory store. Bind the provider to the restored
+        // folder before reloading credentials and allowing automatic synchronization.
+        loadDriveLocation()
+        auth.useSecretStore(store)
         textIndex.useStore(store, prepared: ocr)
         rawKey = key; vault = nextVault; session = loaded; temporaryStorage = false; storageWarning = nil
         observe(loaded)
@@ -1304,10 +1416,7 @@ import UniformTypeIdentifiers
 
     func start() {
         guard monitor == nil else { return }
-        // Also catch switches away and back between two identical foreground samples.
-        activationObservation = NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didActivateApplicationNotification)
-            .sink { [weak self] _ in self?.captureSource.applicationActivated() }
+        observeActivations()
         _ = resumeIfNeeded()
         requestPruneHistory()
         maintenanceTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -1324,10 +1433,7 @@ import UniformTypeIdentifiers
         maintenanceTimer?.tolerance = 10
         mouse.start()
         updates.start()
-        monitor = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.captureAsync() }
-        }
-        monitor?.tolerance = 0.05
+        monitor = makeCaptureTimer()
         wakeObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor in
@@ -1390,20 +1496,20 @@ import UniformTypeIdentifiers
     func pauseRecording(until deadline: Date?) {
         guard fatalError == nil else { return }
         pauseUntil = deadline; paused = true
-        UserDefaults.standard.set(deadline, forKey: "pauseUntil")
-        UserDefaults.standard.set(false, forKey: "recordingEnabled")
+        recordingDefaults.set(deadline, forKey: "pauseUntil")
+        recordingDefaults.set(false, forKey: "recordingEnabled")
         lastChange = pasteboard.changeCount
     }
     @discardableResult func resumeIfNeeded(now: Date = Date()) -> Bool {
         guard let deadline = pauseUntil, now >= deadline, fatalError == nil else { return false }
         pauseUntil = nil; paused = false
-        UserDefaults.standard.removeObject(forKey: "pauseUntil")
-        UserDefaults.standard.set(true, forKey: "recordingEnabled")
+        recordingDefaults.removeObject(forKey: "pauseUntil")
+        recordingDefaults.set(true, forKey: "recordingEnabled")
         // Content copied during the pause must never be imported at its end.
         lastChange = pasteboard.changeCount; return true
     }
     func toggleRecording() {
-        pauseUntil = nil; UserDefaults.standard.removeObject(forKey: "pauseUntil")
+        pauseUntil = nil; recordingDefaults.removeObject(forKey: "pauseUntil")
         if session == nil {
             guard loadStorage(interactive: true) else { error = fatalError; return }
             // The user explicitly asked to begin recording after recovery.
@@ -1411,7 +1517,7 @@ import UniformTypeIdentifiers
         }
         paused.toggle()
         lastChange = pasteboard.changeCount
-        UserDefaults.standard.set(!paused, forKey: "recordingEnabled")
+        recordingDefaults.set(!paused, forKey: "recordingEnabled")
     }
 
     private func canonicalChange(_ change: Change) throws -> Change {
@@ -1438,6 +1544,8 @@ import UniformTypeIdentifiers
         guard captureSource.shouldCapture(changeCount: count, lastChange: &lastChange,
                                           foreground: sourceID, excludedApps: excludedApps),
               !paused, fatalError == nil, sourceID != Bundle.main.bundleIdentifier else { return nil }
+        let generation = captureGeneration
+        let readingDuringStartup = session == nil && startupMonitor != nil
         let types = Set((pb.types ?? []).map(\.rawValue) + (pb.pasteboardItems ?? []).flatMap { $0.types.map(\.rawValue) })
         guard types.isDisjoint(with: ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
             "org.nspasteboard.AutoGeneratedType", "org.lenta.internal"]) else { return nil }
@@ -1447,7 +1555,8 @@ import UniformTypeIdentifiers
         // check its privacy markers or request data. Reject that whole read.
         return { [self, session] in
             pb.changeCount == count && !Task.isCancelled && !paused && fatalError == nil &&
-                self.session === session && excludedApps == exclusions &&
+                generation == captureGeneration && excludedApps == exclusions &&
+                (self.session === session || (readingDuringStartup && self.session === initialSession)) &&
                 (!checkSource || captureSource.isStable(foreground: sourceID))
         }
     }
@@ -1521,31 +1630,49 @@ import UniformTypeIdentifiers
     }
 
     func captureAsync(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) async {
-        guard acceptingEdits, !captureInProgress, !archiveBusy else { return }
+        guard acceptingEdits, !captureInProgress, !archiveBusy, session != nil || startupMonitor != nil else { return }
         captureInProgress = true; defer { captureInProgress = false }
         let sourceApp = sourceApplication
         var notices: [String] = []
+        let copiedAt = Date()
         guard let valid = readCapture(sourceApplication: sourceApp),
               let capture = await RichClipboard.readAsync(pasteboard, isCurrent: valid, skipped: { notices.append($0) }),
               valid() else { return }
-        reportCapture(capture, notices: notices)
+        let cost = capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
+        let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt, cost: cost)
+        guard let session else {
+            if startupMonitor != nil { bufferCopy(copy) }
+            return
+        }
+        let generation = captureGeneration
+        await startupWriter?.value
+        guard self.session === session, generation == captureGeneration else { return }
+        await persistCopy(copy)
+    }
+
+    private func persistCopy(_ copy: PendingCopy) async {
+        let capture = copy.capture, sourceApp = copy.source
+        reportCapture(capture, notices: copy.notices)
         // A later copy may arrive while these already-read items are being
         // saved. Recheck recording permission, not the live pasteboard.
-        let canSave = { [self, session, excludedApps] in
-            self.session === session && !Task.isCancelled && !paused &&
+        let canSave = { [self, session, excludedApps, captureGeneration] in
+            self.captureGeneration == captureGeneration && self.session === session && !Task.isCancelled && !paused &&
                 fatalError == nil && self.excludedApps == excludedApps
         }
         let mixed = capture.items.contains { !($0.text ?? "").isEmpty } && capture.items.contains(where: \.hasImage)
         if mixed {
-            await saveCaptureAsync(capture.items, source: sourceApp, unresolvedImages: capture.unresolvedImages, canSave: canSave)
+            await saveCaptureAsync(capture.items, source: sourceApp, unresolvedImages: capture.unresolvedImages, copiedAt: copy.copiedAt, canSave: canSave)
         } else {
-            for item in capture.items {
+            for (index, item) in capture.items.enumerated() {
                 guard canSave() else { break }
-                await saveCaptureAsync([item], source: sourceApp, unresolvedImages: capture.unresolvedImages, canSave: canSave)
+                // Equal dates sort by random UUID. Keep the existing last-item-first order.
+                let date = copy.copiedAt.addingTimeInterval(Double(index) / 1_000_000)
+                await saveCaptureAsync([item], source: sourceApp, unresolvedImages: capture.unresolvedImages,
+                                       copiedAt: date, canSave: canSave)
             }
         }
     }
-    private func saveCaptureAsync(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int, canSave: () -> Bool) async {
+    private func saveCaptureAsync(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int, copiedAt: Date, canSave: () -> Bool) async {
         guard let first = items.first else { return }
         let plain = items.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
         let text = plain.isEmpty ? (first.fileName ?? (first.hasImage ? L10n.tr("Изображение") : "PDF")) : plain
@@ -1564,12 +1691,12 @@ import UniformTypeIdentifiers
         }.value
         guard canSave() else { return }
         if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
-            if await changeAsync(.touch(Date()), clip: existing.id) { observedExternalCopy(existing.id) }
+            if await changeAsync(.touch(copiedAt), clip: existing.id) { observedExternalCopy(existing.id) }
             return
         }
         let kind = Self.captureKind(first, text: text)
         let clip = ClipContent(kind: kind, text: text, source: source?.localizedName ?? L10n.tr("Приложение"),
-            deviceName: deviceName, fingerprint: fingerprint, representations: first.representations, sourceBundleID: source?.bundleIdentifier,
+            deviceName: deviceName, copiedAt: copiedAt, fingerprint: fingerprint, representations: first.representations, sourceBundleID: source?.bundleIdentifier,
             additionalItems: items.count > 1 ? Array(items.dropFirst()) : nil, rtfd: first.rtfd, fileName: first.fileName,
             unresolvedImages: unresolvedImages > 0 ? unresolvedImages : nil)
         let id = UUID()
@@ -1635,6 +1762,7 @@ import UniformTypeIdentifiers
                 deviceTrustNotice = nil
                 settingsSyncError = nil
                 sharedFolderNeedsConsent = false
+                pairingReview = nil
                 journalWarning = nil
             }
         }
@@ -1684,6 +1812,7 @@ import UniformTypeIdentifiers
             let approved = try secrets.get("trusted-drive-folder")
             sharedFolderNeedsConsent = drive.sharedFolder && approved != Data(folder.utf8)
             if sharedFolderNeedsConsent {
+                pairingReview = nil
                 let warning = L10n.tr("Общая папка. Другие участники могут получить доступ к истории.")
                 deviceTrustNotice = warning
                 throw LentaError.message(warning)
@@ -1701,6 +1830,18 @@ import UniformTypeIdentifiers
             pairing = P256.KeyAgreement.PrivateKey()
             try secrets.set(pairing.rawRepresentation, account: "device-pairing-key")
         }
+        if let drive = automatic as? GoogleDriveProvider, let folder = drive.location.folderID {
+            guard let account = auth.revisionScope else { throw HistoryError.invalidOperation }
+            var review = PairingReview(account: account, folder: folder,
+                                       ownID: CloudVault.identity(pairing.publicKey.rawRepresentation))
+            let approved = try review.approvals(in: secrets)
+            let vault = try await CloudVault.prepare(localKey: key, pairingKey: pairing, provider: automatic, approvedPeers: approved)
+            review.pending = vault.pendingPeers.sorted()
+            pairingReview = review
+            deviceTrustNotice = nil
+            return vault
+        }
+        pairingReview = nil
         let vault = try await CloudVault.prepare(localKey: key, pairingKey: pairing, provider: automatic)
         if let drive = automatic as? GoogleDriveProvider {
             let peers = drive.pairedDeviceIDs
@@ -1714,6 +1855,42 @@ import UniformTypeIdentifiers
             }
         }
         return vault
+    }
+
+    struct PairingReview: Equatable {
+        let account: String
+        let folder: String
+        let ownID: String
+        var pending: [String] = []
+
+        private var storageName: String {
+            "approved-peers-" + CloudVault.identity(Data("\(account)/\(folder)/\(ownID)".utf8))
+        }
+
+        @MainActor func approvals(in store: any SecretStore) throws -> Set<String> {
+            try store.get(storageName).map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+        }
+
+        @MainActor func approve(_ id: String, in store: any SecretStore) throws {
+            guard pending.contains(id) else { throw HistoryError.invalidOperation }
+            var peers = try approvals(in: store)
+            peers.insert(id)
+            try store.set(JSONEncoder().encode(peers), account: storageName)
+        }
+
+        static func code(_ id: String) -> String {
+            stride(from: 0, to: 24, by: 4).map { String(id.dropFirst($0).prefix(4)) }.joined(separator: " ").uppercased()
+        }
+    }
+
+    func approvePeer(_ id: String, review: PairingReview) async {
+        guard pairingReview == review, auth.revisionScope == review.account, driveLocation.folderID == review.folder,
+              !sharedFolderNeedsConsent, canUseGoogleDrive, !syncing, !changingDriveLocation,
+              !archiveBusy, !settingsCloudBusy, !temporaryStorage else { return }
+        do {
+            try review.approve(id, in: secrets)
+            await synchronize()
+        } catch { self.error = error.localizedDescription }
     }
 
     func approveSharedFolder() async {
@@ -1764,6 +1941,7 @@ import UniformTypeIdentifiers
             let transport: (any EnvelopeCipher)?
             if let automatic = provider as? any AutomaticSyncProvider, let rawKey {
                 let cloud = try await prepareCloud(for: automatic, key: rawKey)
+                if cloud.awaitingApproval { throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac.")) }
                 transport = cloud
                 if let preferences = provider as? any SettingsSyncTransport, sharesSettings {
                     do {
@@ -1893,6 +2071,7 @@ import UniformTypeIdentifiers
                 catch { try? secrets.set(JSONEncoder().encode(driveLocation), account: "drive-location"); throw error }
             } else { try secrets.set(JSONEncoder().encode(next), account: "drive-location") }
             driveLocation = next; provider = destination; pendingDriveLocation = nil
+            pairingReview = nil
             if candidate.sharedFolder { try secrets.set(Data(id.utf8), account: "trusted-drive-folder") }
             sharedFolderNeedsConsent = false
             deviceTrustNotice = nil
@@ -2125,7 +2304,7 @@ import UniformTypeIdentifiers
         panelPercent = value.panelPercent; sidebarCollapsed = value.sidebarCollapsed
         // SettingsSnapshot.validate() has checked the trimmed name before any writes.
         applyValidatedDeviceName(value.deviceName.trimmingCharacters(in: .whitespacesAndNewlines))
-        excludedApps = ClipboardExclusions.migrate(value.excludedApps, explicit: value.explicitExclusions)
+        excludedApps = value.excludedApps
         saveExcludedApps()
         // Import does not enable an event tap or start recording unexpectedly.
         mouse.enabled = false; mouse.reverse = value.mouseReverse; mouse.smooth = value.mouseSmooth
@@ -2141,18 +2320,6 @@ import UniformTypeIdentifiers
     func saveExcludedApps() {
         settingsDefaults.set(excludedApps, forKey: "excludedApps")
         settingsDefaults.set(true, forKey: "excludedApps.explicit")
-    }
-}
-
-enum ClipboardExclusions {
-    // Older versions used this exact prefix, or sorted the list during sync.
-    // Only the entire sorted preset is recognizable without guessing at edits.
-    static func migrate(_ value: String, explicit: Bool?) -> String {
-        guard explicit != true else { return value }
-        let preset = "com.agilebits.onepassword7\ncom.1password.1password\ncom.apple.Passwords\ncom.bitwarden.desktop"
-        if value == preset || value == preset.components(separatedBy: "\n").sorted().joined(separator: "\n") { return "" }
-        guard value.hasPrefix(preset + "\n") else { return value }
-        return String(value.dropFirst(preset.count + 1))
     }
 }
 

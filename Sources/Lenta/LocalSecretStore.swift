@@ -20,36 +20,34 @@ import LentaCore
     private static let maximumEnvelopeBytes = 64_000_000
     let directory: URL
     private let cipher: Vault
-    private let manager = FileManager.default
     init(directory: URL) throws {
         self.directory = directory
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard try manager.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory else {
+        let root = Darwin.open(directory.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { throw LentaError.message(L10n.tr("Папка локального хранилища недоступна.")) }
+        defer { Darwin.close(root) }
+        var info = stat()
+        guard fstat(root, &info) == 0, info.st_uid == geteuid(), fchmod(root, 0o700) == 0 else {
             throw LentaError.message(L10n.tr("Папка локального хранилища недоступна."))
         }
-        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        let lock = Darwin.open(directory.appendingPathComponent("store.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        let lock = openat(root, "store.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
         guard lock >= 0 else { throw LentaError.message(L10n.tr("Не удалось открыть локальное хранилище.")) }
         defer { Darwin.close(lock) }
+        try PrivateFile.secure(lock)
         guard flock(lock, LOCK_EX) == 0 else { throw LentaError.message(L10n.tr("Локальное хранилище занято.")) }
         defer { flock(lock, LOCK_UN) }
         let keyURL = directory.appendingPathComponent("master.key")
         let key: Data
-        if manager.fileExists(atPath: keyURL.path) {
-            guard try manager.attributesOfItem(atPath: keyURL.path)[.type] as? FileAttributeType == .typeRegular else {
-                throw LentaError.message(L10n.tr("Недопустимый файл локального ключа."))
-            }
-            key = try BoundedFile.read(keyURL,maximumBytes:32)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+        if let saved = try PrivateFile.read(keyURL, limit: 32) {
+            key = saved
         } else {
             let files = try manager.contentsOfDirectory(atPath: directory.path)
             guard files.allSatisfy({ $0 == "store.lock" }) else {
                 throw LentaError.message(L10n.tr("Локальный ключ отсутствует. Существующие данные сохранены; восстановите папку Local из резервной копии."))
             }
             key = try Vault.randomKey()
-            try key.write(to: keyURL, options: .atomic)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+            try PrivateFile.write(key, to: keyURL, createOnly: true)
         }
         cipher = try Vault(rawKey: key)
     }
@@ -69,12 +67,8 @@ import LentaCore
         let file = try url(account)
         let limit = Self.maximumEnvelopeBytes
         return { [cipher] in
-            let manager = FileManager.default
-            guard manager.fileExists(atPath: file.path) else { return nil }
-            guard try manager.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType == .typeRegular else {
-                throw LentaError.message(L10n.tr("Недопустимый файл локального секрета."))
-            }
-            return try cipher.open(BoundedFile.read(file, maximumBytes: limit))
+            guard let bytes = try PrivateFile.read(file, limit: limit) else { return nil }
+            return try cipher.open(bytes)
         }
     }
     func set(_ data: Data, account: String) throws {
@@ -82,11 +76,58 @@ import LentaCore
         guard data.count <= Self.maximumEnvelopeBytes else { throw HistoryError.oversizedRecord }
         let envelope = try cipher.seal(data)
         guard envelope.count <= Self.maximumEnvelopeBytes else { throw HistoryError.oversizedRecord }
-        try envelope.write(to: file, options: .atomic)
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try PrivateFile.write(envelope, to: file)
     }
     func remove(_ account: String) throws {
         let file = try url(account)
-        if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+        guard unlink(file.path) == 0 || errno == ENOENT else { throw PrivateFile.failure }
+    }
+}
+
+// Validate the opened object before reading or adjusting permissions. This
+// prevents accidental links and permission leaks, not same-user malware.
+private enum PrivateFile {
+    static var failure: LentaError { .message(L10n.tr("Недопустимый файл локального секрета.")) }
+
+    static func secure(_ fd: Int32) throws {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_nlink == 1 else { throw failure }
+        if info.st_mode & 0o7777 != 0o600 && fchmod(fd, 0o600) != 0 { throw failure }
+    }
+
+    static func read(_ url: URL, limit: Int) throws -> Data? {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else {
+            if errno == ENOENT { return nil }
+            throw failure
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        try secure(fd)
+        var data = Data()
+        while let part = try handle.read(upToCount: min(65536, limit - data.count + 1)), !part.isEmpty {
+            try Task.checkCancellation()
+            guard part.count <= limit - data.count else { throw HistoryError.oversizedRecord }
+            data.append(part)
+        }
+        return data
+    }
+
+    static func write(_ data: Data, to url: URL, createOnly: Bool = false) throws {
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".write-" + UUID().uuidString)
+        let fd = Darwin.open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw failure }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var published = false
+        defer {
+            if !published { try? handle.close(); _ = unlink(tmp.path) }
+        }
+        try secure(fd)
+        try handle.write(contentsOf: data)
+        if createOnly { try handle.synchronize() }
+        try handle.close()
+        guard renamex_np(tmp.path, url.path, createOnly ? UInt32(RENAME_EXCL) : 0) == 0 else { throw failure }
+        published = true
     }
 }

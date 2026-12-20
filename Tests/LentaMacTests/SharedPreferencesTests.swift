@@ -24,15 +24,8 @@ final class SharedPreferencesTests: XCTestCase {
         try body(AppModel(testDirectory: root, pasteboard: board, deviceID: "local-mac", settingsDefaults: defaults))
     }
 
-    @MainActor func testClipboardPresetMigratesOnceAndPreservesManualRules() throws {
-        let preset = "com.agilebits.onepassword7\ncom.1password.1password\ncom.apple.Passwords\ncom.bitwarden.desktop"
-        let sorted = preset.components(separatedBy: "\n").sorted().joined(separator: "\n")
-        for manual in ["com.apple.Passwords", sorted + "\norg.custom", preset + ".other", "org.first\n" + preset] {
-            XCTAssertEqual(ClipboardExclusions.migrate(manual, explicit: nil), manual)
-        }
-        XCTAssertEqual(ClipboardExclusions.migrate(preset, explicit: nil), "")
-        XCTAssertEqual(ClipboardExclusions.migrate(sorted, explicit: nil), "")
-        XCTAssertEqual(ClipboardExclusions.migrate(sorted, explicit: true), sorted)
+    @MainActor func testSavedExclusionsSurviveUpgradeAndBackupWithoutPopulatingNewProfiles() throws {
+        let preset = "org.one\norg.two\norg.three\norg.four"
         try withModel { model in
             XCTAssertTrue(model.excludedApps.isEmpty)
             XCTAssertTrue(model.mouse.excludedApps.isEmpty)
@@ -44,8 +37,8 @@ final class SharedPreferencesTests: XCTestCase {
             }
             defaults.set(preset + "\norg.custom", forKey: "excludedApps")
             let upgraded = reopen()
-            XCTAssertEqual(upgraded.excludedApps, "org.custom")
-            XCTAssertEqual(defaults.string(forKey: "excludedApps"), "org.custom")
+            XCTAssertEqual(upgraded.excludedApps, preset + "\norg.custom")
+            XCTAssertEqual(defaults.string(forKey: "excludedApps"), preset + "\norg.custom")
             upgraded.excludedApps = preset
             upgraded.saveExcludedApps()
             XCTAssertEqual(reopen().excludedApps, preset)
@@ -56,7 +49,7 @@ final class SharedPreferencesTests: XCTestCase {
             XCTAssertTrue(current.explicitExclusions == true)
             backup.explicitExclusions = nil
             let old = try SettingsSnapshot.decode(backup.data())
-            XCTAssertEqual(ClipboardExclusions.migrate(old.excludedApps, explicit: old.explicitExclusions), "")
+            XCTAssertEqual(old.excludedApps, preset)
             XCTAssertEqual(old.mouseExcluded, preset)
         }
     }

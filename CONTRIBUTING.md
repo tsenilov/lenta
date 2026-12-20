@@ -102,3 +102,26 @@ Describe the user-visible change, why it is needed, the tests you ran and any
 remaining gaps. Include a regression test when possible. Keep the
 [license](LICENSE), [copyright notice](COPYRIGHT) and
 [third-party notices](THIRD-PARTY.md) intact.
+
+## Developer ID distribution
+
+Run on a trusted Apple Silicon Mac with Xcode and a Developer ID Application
+certificate. Use its exact identity or SHA-1 fingerprint as
+`DEVELOPER_ID_IDENTITY` with `LENTA_UNIVERSAL=1 bash scripts/build-app.sh`.
+Use the desktop OAuth client described above for an official build. Leave the
+identity unset for a local ad hoc build. Signing never implies notarization.
+
+Run `bash scripts/notarize-app.sh --check` to validate the release settings,
+both architectures, secure timestamp and hardened runtime without uploading.
+For a release, configure a local signing-machine profile with
+`xcrun notarytool store-credentials`. Do not put credentials in the repository
+or command history. Set `NOTARY_PROFILE` to that profile name. The profile is
+used by Apple's developer tools only. Lenta's local data is independent of it.
+
+`bash scripts/notarize-app.sh --submit` sends the signed app to Apple. Inspect
+the submission status before repeating an interrupted request. Only an accepted
+result that passes ticket stapling and Gatekeeper assessment produces a release
+ZIP and checksum in the printed notary directory. Sign **that exact ZIP** for
+Sparkle and check an upgrade from the previous release before publishing.
+Keep the existing Sparkle public key. Changing the signing identity can require
+macOS permissions to be granted again.

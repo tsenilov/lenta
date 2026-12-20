@@ -11,8 +11,8 @@ import LentaCore
 }
 
 /// Device private keys stay local. Google transports public keys and wrapped clipboard keys.
-/// Auto-enrolment trusts the signed-in account's device roster; a malicious roster service
-/// is outside this alpha's threat model. Never upload a plaintext clipboard key.
+/// Only appData trusts the signed-in account. Selected folders use local approvals
+/// in both directions. Neither the roster nor legacy envelopes constitute approval.
 struct CloudVault: RevisionScopedCipher {
     var revisionKeyScope: String {
         Self.identity(Data(keys.keys.sorted().joined(separator: ":").utf8))
@@ -40,7 +40,11 @@ struct CloudVault: RevisionScopedCipher {
             salt: Data("org.lenta.device-pairing/v1".utf8), sharedInfo: Data((sender + ":" + recipient).utf8), outputByteCount: 32)
         return try Vault(rawKey: key.withUnsafeBytes { Data($0) })
     }
-    @MainActor static func prepare(localKey: Data, pairingKey: P256.KeyAgreement.PrivateKey, provider: any AutomaticSyncProvider) async throws -> CloudVault {
+    @MainActor static func prepare(localKey: Data, pairingKey: P256.KeyAgreement.PrivateKey,
+                                   provider: any AutomaticSyncProvider, approvedPeers: Set<String>? = nil) async throws -> CloudVault {
+        let drive = provider as? GoogleDriveProvider
+        // Never fall back to automatic enrolment in any user-selected folder.
+        if drive?.location.folderID != nil && approvedPeers == nil { throw HistoryError.invalidOperation }
         let publicKey = pairingKey.publicKey.rawRepresentation, ownID = identity(publicKey)
         var records: [String: DeviceKey] = [:]
         for object in try await provider.listKeys() {
@@ -55,20 +59,27 @@ struct CloudVault: RevisionScopedCipher {
         }
         guard records.count <= 1000 else { throw HistoryError.oversizedRecord }
         var raw = [identity(localKey): localKey]
+        var recoveredBundle = false
         // Any already connected Mac can relay known clipboard keys to a newly joined Mac.
         // The original source Mac need not come online again for each later device.
         for (sender, record) in records {
+            guard sender == ownID || approvedPeers?.contains(sender) != false else { continue }
             guard let envelope = record.envelopes[ownID] else { continue }
             let wrapper = try wrappingKey(privateKey: pairingKey, remote: record.publicKey, sender: sender, recipient: ownID)
             let payload = try wrapper.open(envelope)
             guard payload.count <= 150_000 else { throw HistoryError.oversizedRecord }
             let bundle = try JSONDecoder().decode([String: Data].self, from: payload)
             guard bundle.count <= 1000 else { throw HistoryError.oversizedRecord }
+            if !bundle.isEmpty { recoveredBundle = true }
             for (id, key) in bundle {
                 guard key.count == 32, identity(key) == id else { throw HistoryError.corruptRecord }
                 raw[id] = key
             }
         }
+        let peers = Set(records.keys).subtracting([ownID])
+        // An authenticated self-envelope survives updates and moves. A new Mac
+        // joining an occupied folder must not acquire this marker just by retrying.
+        let waiting = approvedPeers != nil && !peers.isEmpty && !recoveredBundle
         let previous = records[ownID], keyIDs = raw.keys.sorted()
         var own = previous ?? DeviceKey(version: 1, publicKey: publicKey, keyIDs: [], envelopes: [:])
         let bundleChanged = own.keyIDs != keyIDs
@@ -78,17 +89,32 @@ struct CloudVault: RevisionScopedCipher {
         own.envelopes = own.envelopes.filter { records[$0.key] != nil }
         records[ownID] = own
         let bundle = try JSONEncoder().encode(raw)
-        for (recipient, record) in records where bundleChanged || own.envelopes[recipient] == nil {
+        for (recipient, record) in records {
+            if recipient == ownID && waiting { continue }
+            guard recipient == ownID || approvedPeers?.contains(recipient) != false else { continue }
+            if !bundleChanged, own.envelopes[recipient] != nil, approvedPeers == nil { continue }
             let wrapper = try wrappingKey(privateKey: pairingKey, remote: record.publicKey, sender: ownID, recipient: recipient)
+            // Legacy envelopes are preserved unchanged for recovery. After approval a
+            // recipient can still have an older bundle despite unchanged global keyIDs.
+            if !bundleChanged, let existing = own.envelopes[recipient],
+               let previousBundle = try? JSONDecoder().decode([String: Data].self, from: wrapper.open(existing)),
+               previousBundle == raw { continue }
             own.envelopes[recipient] = try wrapper.seal(bundle)
         }
         if previous == nil || bundleChanged || previous?.envelopes != own.envelopes {
             try await provider.uploadKey(name: name(publicKey), bytes: JSONEncoder().encode(own))
         }
-        let vault = try CloudVault(raw: raw)
-        try (provider as? GoogleDriveProvider)?.didPrepareKeys(peers: Set(records.keys).subtracting([ownID]))
+        var vault = try CloudVault(raw: raw)
+        if let approvedPeers {
+            vault.pendingPeers = peers.subtracting(approvedPeers)
+            vault.awaitingApproval = waiting
+        }
+        try drive?.didPrepareKeys(peers: peers.subtracting(vault.pendingPeers))
         return vault
     }
+    private(set) var pendingPeers: Set<String> = []
+    private(set) var awaitingApproval = false
+
     init(raw: [String: Data]) throws {
         guard let first = raw.keys.sorted().first else { throw HistoryError.corruptRecord }
         keys = try raw.mapValues { try Vault(rawKey: $0) }; primary = first
@@ -97,6 +123,7 @@ struct CloudVault: RevisionScopedCipher {
     func open(_ data: Data) throws -> Data {
         if data.first == 2 {
             guard data.count > 65, let id = String(data: data[1..<65], encoding: .utf8), let key = keys[id] else {
+                if !pendingPeers.isEmpty { throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac.")) }
                 throw LentaError.message(L10n.tr("Ожидаем первое подключение другого Mac. Запустите на нём Lenta с интернетом; обмен ключами произойдёт автоматически."))
             }
             return try key.open(Data(data.dropFirst(65)))

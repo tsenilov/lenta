@@ -16,3 +16,7 @@ __pycache__/
 .env.*
 GoogleOAuth.json
 GitHubUpdates.json
+*.p8
+*.p12
+*.cer
+*.provisionprofile

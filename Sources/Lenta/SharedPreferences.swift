@@ -73,10 +73,6 @@ struct SharedPreferences: Codable, Equatable {
         Set(text.split(whereSeparator: \.isNewline).map(String.init))
     }
 
-    var userExclusions: String {
-        ClipboardExclusions.migrate(excludedApps, explicit: explicitExclusions)
-    }
-
     /// Apply additions and removals individually. Another Mac may have
     /// added a different private application while this one was offline.
     static func mergeIDs(remote: String, local: String, base: String) -> String {
@@ -149,8 +145,8 @@ struct SharedPreferences: Codable, Equatable {
         if mouse.speed != mouseSpeed { mouse.speed = mouseSpeed }
         if mouse.minimumStep != mouseMinimumStep { mouse.minimumStep = mouseMinimumStep }
         if mouse.excludedApps != mouseExcluded { mouse.excludedApps = mouseExcluded }
-        if model.excludedApps != userExclusions {
-            model.excludedApps = userExclusions
+        if model.excludedApps != excludedApps {
+            model.excludedApps = excludedApps
             model.saveExcludedApps()
         }
         if let keepDuplicates, model.keepDuplicates != keepDuplicates { model.keepDuplicates = keepDuplicates }

@@ -309,9 +309,9 @@ final class PreferenceSyncTests: XCTestCase {
         }
     }
 
-    @MainActor func testLegacyExclusionsMigrateOnJoinWithoutDeletingExplicitPeerChoice() async throws {
+    @MainActor func testLegacyExclusionsSurviveJoinAndAmbiguousCheckpoint() async throws {
         try await withPair { pair in
-            let preset = "com.agilebits.onepassword7\ncom.1password.1password\ncom.apple.Passwords\ncom.bitwarden.desktop"
+            let preset = "org.four\norg.one\norg.two\norg.three"
             let store = MemorySecretStore()
             let scope = "test"
             @MainActor func exchange() async throws {
@@ -322,6 +322,7 @@ final class PreferenceSyncTests: XCTestCase {
             // Fixture from a previous version. The first Mac has only its
             // checkpoint, while the second joins without one.
             var old = SharedPreferences(model: pair.left)
+            pair.left.excludedApps = preset
             old.excludedApps = preset
             old.explicitExclusions = nil
             let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old))
@@ -334,10 +335,11 @@ final class PreferenceSyncTests: XCTestCase {
             let checkpoint: [String: Any] = ["scope": scope, "revision": 1, "authors": [device], "value": value]
             try store.set(JSONSerialization.data(withJSONObject: checkpoint), account: PreferenceSync.checkpoint)
             try await pair.sync(pair.right)
-            XCTAssertTrue(pair.right.excludedApps.isEmpty)
+            XCTAssertEqual(pair.right.excludedApps, preset)
             XCTAssertEqual(pair.cloud.files.count, 2)
+            try await exchange()
 
-            pair.right.excludedApps = "com.apple.Passwords"
+            pair.right.excludedApps = "org.two"
             try await pair.sync(pair.right)
             try await exchange()
             XCTAssertEqual(pair.left.excludedApps, pair.right.excludedApps)
