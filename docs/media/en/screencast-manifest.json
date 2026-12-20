@@ -7,8 +7,8 @@
   "previewFrames": 10,
   "width": 1280,
   "language": "en",
-  "version": "0.5.30",
-  "build": 50,
+  "version": "0.5.34",
+  "build": 54,
   "capture": "Native view snapshots from synthetic test fixtures",
-  "sha256": "851f2aeff1aee257da4b537fcbf76202d51cab4f73b47199a9158b7a1fc7055a"
+  "sha256": "2a4aa66a7d1e53a07cbb7c711753551b92123f765f22fd9a3bbbaa29222e28cf"
 }

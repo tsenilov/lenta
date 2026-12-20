@@ -49,7 +49,9 @@ struct StorageManagementView: View {
                 Button(L10n.tr("Закрыть")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if showTrash { trash } else { history }
-            if let error = model.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
+            if let error = model.error {
+                ErrorBanner(message: error, pasteboard: model.pasteboard) { model.error = nil }
+            }
         }
         .padding(20).frame(width: 640, height: 500)
         .alert(confirmation?.label ?? "", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
@@ -127,10 +129,11 @@ struct StorageManagementView: View {
     private func historyRow(_ row: HistoryStorage.Listing.Row) -> some View {
         HStack {
             if let clip = model.replica.clips[row.id], !clip.deleted {
+                let name = CardTextPreview(clip).accessibleName(clip.content?.value.kind ?? .text)
                 if model.canClean(clip) {
                     Toggle("", isOn: Binding(get: { selected.contains(clip.id) }, set: { value in
                         if value { selected.insert(clip.id) } else { selected.remove(clip.id) }
-                    })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(L10n.tr("Выбрать"))
+                    })).labelsHidden().toggleStyle(.checkbox).accessibilityLabel(L10n.tr("Выбрать") + " · " + name)
                 } else { Image(systemName: "lock").foregroundStyle(.secondary) }
                 Button { preview = clip } label: {
                     HStack(spacing: 8) {
@@ -146,6 +149,7 @@ struct StorageManagementView: View {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     }.lineLimit(1).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
+                    .accessibilityHint(L10n.tr("Быстрый просмотр") + " · " + name)
                 Text(size(row.bytes)).monospacedDigit().frame(minWidth: 75, alignment: .trailing)
             }
         }
@@ -165,8 +169,9 @@ struct StorageManagementView: View {
                     Spacer()
                     Button(L10n.tr("Восстановить")) { model.restoreTrash(item) }
                         .disabled(item.originalID == nil)
+                        .accessibilityLabel(L10n.tr("Восстановить") + " · " + item.title)
                     Button(role: .destructive) { confirmation = .discard([item]) } label: { Image(systemName: "trash") }
-                        .help(L10n.tr("Удалить навсегда")).accessibilityLabel(L10n.tr("Удалить навсегда"))
+                        .help(L10n.tr("Удалить навсегда")).accessibilityLabel(L10n.tr("Удалить навсегда") + " · " + item.title)
                 }.buttonStyle(.borderless)
             }.overlay { if items.isEmpty { Text(L10n.tr("Корзина пуста")).foregroundStyle(.secondary) } }
             HStack {

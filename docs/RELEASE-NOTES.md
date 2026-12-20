@@ -1,6 +1,6 @@
-Lenta 0.5.33 · build 53
+Lenta 0.5.34 · build 54
 
-• Searching large clipboard histories uses a local in-memory index for eligible text in English and Russian. Other text and complex content continue to use full matching, including recognized text from images.
-• Cards display short previews of long text and mixed clipboard content. The complete original content remains available for copying, searching, sharing, quick preview and export.
-• Reduced work during local history loading and routine synchronization with Google Drive, especially when only a few records have changed.
-• Recognized text from images is saved in the background. Search checks that the recognized text belongs to the current version of each item.
+• Sync settings group the Mac name, Google Drive folder and device storage under an expandable section. Shared settings remain visible before connection.
+• General, mouse and data settings have clearer control order and grouping. Wheel tuning appears inside Scroll Wheel Settings when smooth scrolling is enabled.
+• Errors on the shelf and in Disk space and Trash offer a details window with the full message and a Copy action.
+• VoiceOver announces card selection and supports selecting, pasting and previewing cards. Quick Search, disk management, settings controls and update progress have more descriptive accessibility labels and actions.

@@ -643,6 +643,13 @@ import UniformTypeIdentifiers
         } else { marked = [] }
         selected = id
     }
+    func toggleCardMark(_ id: UUID) {
+        // Explicit marking starts with only the requested card, regardless of focus.
+        if marked.isEmpty {
+            marked = [id]
+            selected = id
+        } else { selectCard(id, modifiers: .command) }
+    }
     func markAll() {
         marked = Set(clips.map(\.id))
         selected = focusedClip?.id
@@ -2048,8 +2055,21 @@ import UniformTypeIdentifiers
         } catch { self.error = L10n.tr("Не удалось сохранить: {0}", arguments: [String(describing: error.localizedDescription)]); return false }
     }
 
-    @discardableResult func chooseDriveFolder(join: Bool = false) async -> Bool {
-        guard canUseGoogleDrive, !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation else { return false }
+    enum FolderSelection: Equatable {
+        case selected, cancelled, unavailable
+        case failed(String)
+
+        var failureMessage: String? {
+            switch self {
+            case .failed(let reason): return reason
+            case .unavailable: return L10n.tr("Папка не выбрана. Попробуйте ещё раз.")
+            case .selected, .cancelled: return nil
+            }
+        }
+    }
+
+    @discardableResult func chooseDriveFolder(join: Bool = false) async -> FolderSelection {
+        guard canUseGoogleDrive, !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation else { return .unavailable }
         changingDriveLocation = true; migrationCancelled = false; migrationStatus = L10n.tr("Выберите папку в браузере…")
         defer { changingDriveLocation = false; committingDriveLocation = false }
         do {
@@ -2086,10 +2106,17 @@ import UniformTypeIdentifiers
             deviceTrustNotice = nil
             migrationStatus = L10n.tr("Подключена папка «{0}». На остальных Mac выберите её же. Исходные данные сохранены.", arguments: [String(describing: next.name)])
             changingDriveLocation = false
-            await synchronize(); return true
-        } catch is CancellationError { migrationStatus = L10n.tr("Перенос отменён. Исходное хранилище остаётся активным; проверенные копии могут остаться в выбранной папке.") }
-        catch { migrationStatus = error.localizedDescription; recordGoogleRecoveryState(); self.error = error.localizedDescription }
-        return false
+            await synchronize(); return .selected
+        } catch is CancellationError {
+            migrationStatus = L10n.tr("Перенос отменён. Исходное хранилище остаётся активным; проверенные копии могут остаться в выбранной папке.")
+            return .cancelled
+        }
+        catch {
+            migrationStatus = error.localizedDescription
+            recordGoogleRecoveryState()
+            self.error = error.localizedDescription
+            return .failed(error.localizedDescription)
+        }
     }
     func cancelDriveMigration() {
         guard !committingDriveLocation else { return }

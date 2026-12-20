@@ -1,9 +1,8 @@
 # Screenshots and video tours
 
-**Lenta 0.5.32 · build 52**
+**Lenta 0.5.34 · build 54**
 
-The media below are from earlier releases. The Google sign-in screenshots show 0.5.31 (build 51). The other screenshots,
-20 localized shelf previews and both video tours are from 0.5.30 (build 50).
+All screenshots, 20 localized shelf previews and both video tours show 0.5.34 (build 54).
 
 Both tours show native views from isolated test windows. The fixtures use a
 temporary library, a private pasteboard and synthetic examples. The video

@@ -84,7 +84,7 @@ struct FullArchivePreferencesView: View {
 
     private func description(_ title: String, _ details: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).fontWeight(.medium)
+            Text(title).fontWeight(.medium).accessibilityAddTraits(.isHeader)
             Text(details).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -109,7 +109,7 @@ struct FullArchivePreferencesView: View {
             Button(L10n.tr("Создать копию") + "…") { creating = true }.disabled(busy)
         }
         Divider()
-        Text(L10n.tr("Объединить с копией")).fontWeight(.medium)
+        Text(L10n.tr("Объединить с копией")).fontWeight(.medium).accessibilityAddTraits(.isHeader)
         PreferenceActions {
             Button(L10n.tr("На этом Mac…")) { chooseRestore() }.disabled(busy)
             Button(L10n.tr("Копии на Google Drive…")) {
@@ -206,12 +206,13 @@ struct FullArchivePreferencesView: View {
     }
 
     @ViewBuilder private func restoreForm(id: UUID, source: ArchiveRestoreChoice.Source) -> some View {
-        mergeDescription
         switch source {
         case .local(let url):
+            Text(L10n.tr("Объединить с копией")).fontWeight(.medium).accessibilityAddTraits(.isHeader)
             Text(L10n.tr("Объединить историю и коллекции из «{0}»? Удалённые записи не возвращаются. Текущие настройки и подключение Google сохранятся.",
                          arguments: [url.lastPathComponent])).font(.callout)
         case .cloud(let copy):
+            mergeDescription
             Text(L10n.tr("Объединить историю и коллекции из копии {0} от {1}?",
                          arguments: [copy.index.device, formatted(copy.index.createdAt)])).font(.callout)
             if !model.canUseGoogleDrive { Text(L10n.tr("Подключите Google Drive.")).font(.caption) }

@@ -44,6 +44,7 @@ enum RecordingPause {
     }
 
     func show(on screen: NSScreen, model: AppModel, paste: @escaping (Clip) -> Void) {
+        previewTarget = nil
         let area = screen.visibleFrame
         let width = min(620, area.width - 32), height = min(372, area.height - 32)
         let selection = QuickSelection()
@@ -58,7 +59,23 @@ enum RecordingPause {
         makeKeyAndOrderFront(nil)
     }
 
+    private var previewTarget: UUID?
+    var awaitingPreview: Bool { previewTarget != nil }
+
+    func suspendForPreview(target: UUID) {
+        previewTarget = target
+        orderOut(nil)
+    }
+
+    func resumeAfterPreview(target: UUID, targetValid: Bool) {
+        guard let previewTarget else { return }
+        guard previewTarget == target, targetValid else { dismiss(); return }
+        self.previewTarget = nil
+        makeKeyAndOrderFront(nil)
+    }
+
     func dismiss() {
+        previewTarget = nil
         move = nil
         submit = nil
         orderOut(nil)
@@ -67,7 +84,7 @@ enum RecordingPause {
 
     override func resignKey() {
         super.resignKey()
-        if move != nil { dismiss() }
+        if move != nil && !awaitingPreview { dismiss() }
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -204,25 +221,39 @@ struct QuickSearchView: View {
         selection.includeRecognizedImage(clip, entry: index.entries[id], term: term)
     }
 
-    private func accept(_ clip: Clip) {
+    private func currentResult(_ clip: Clip) -> Clip? {
         guard request == completed, let latest = model.replica.clips[clip.id],
-              !latest.deleted, latest.content?.stamp == clip.content?.stamp else { return }
-        paste(latest)
+              !latest.deleted, latest.content?.stamp == clip.content?.stamp else { return nil }
+        return latest
+    }
+
+    private func accept(_ clip: Clip) {
+        if let latest = currentResult(clip) { paste(latest) }
     }
 
     private func row(_ clip: Clip, accent: Color) -> some View {
         let selected = selection.id == clip.id
         let content = clip.content?.value
+        let name = CardTextPreview(clip).accessibleName(content?.kind ?? .text)
+        let origin = [content?.source, content?.deviceName].compactMap { $0 }.joined(separator: " · ")
         return Button { accept(clip) } label: {
             HStack(spacing: 10) {
                 Image(systemName: content?.kind == .image ? "photo" : content?.kind == .link ? "link" : "doc.text")
                     .foregroundStyle(accent).frame(width: 20)
                 Text(verbatim: String((clip.title?.value.isEmpty == false ? clip.displayTitle : content?.text ?? "").prefix(160))).lineLimit(1).privacySensitive()
                 Spacer()
-                Text(verbatim: [content?.source, content?.deviceName].compactMap { $0 }.joined(separator: " · "))
+                Text(verbatim: origin)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 190, alignment: .trailing)
             }.padding(.horizontal, 10).frame(height: 36).contentShape(Rectangle())
                 .background(selected ? accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain)
+            .accessibilityLabel([L10n.tr("Вставить"), name, origin].filter { !$0.isEmpty }.joined(separator: " · "))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityAction(named: Text(L10n.tr("Выбрать"))) {
+                if let latest = currentResult(clip) { selection.id = latest.id }
+            }
+            .accessibilityAction(named: Text(L10n.tr("Быстрый просмотр"))) {
+                if let latest = currentResult(clip) { model.previewRequested?(latest) }
+            }
     }
 }

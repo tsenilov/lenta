@@ -112,6 +112,8 @@ struct PreferencesView: View {
         model.onboardingDriveFolder || auth.signingIn || model.reconnectingGoogleDrive
     }
 
+    @State private var showingDriveDetails = false
+
     private func googleRecoveryTitle(_ scope: GoogleOAuth.RecoveryScope) -> String {
         switch scope {
         case .account: return L10n.tr("Требуется повторный вход")
@@ -171,24 +173,24 @@ struct PreferencesView: View {
                 PastePreferencesView(permission: model.pastePermission, slots: model.shortcuts.binding(.slots).title, showOptions: showPasteOptions)
             }
             SettingsCard(L10n.tr("Вид панели"), icon: "rectangle.bottomthird.inset.filled", help: L10n.tr("Задержите указатель в выбранном углу, чтобы открыть ленту. Задержка помогает избежать случайных открытий.")) {
-                HotCornerPreferences(model: model)
+                SettingsSwitch(title: L10n.tr("Показывать левое меню"), isOn: Binding(
+                    get: { !model.sidebarCollapsed }, set: { model.sidebarCollapsed = !$0 }
+                ))
                 Divider()
-                Toggle(isOn: Binding(get: { !model.sidebarCollapsed }, set: { model.sidebarCollapsed = !$0 })) {
-                    Text(L10n.tr("Показывать левое меню")).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityLabel(L10n.tr("Показывать левое меню"))
-                Divider()
+                let height = L10n.tr("{0}% экрана", arguments: [String(Int(model.panelHeightFraction * 100))])
                 HStack {
                     Text(L10n.tr("Высота панели"))
                     Spacer()
-                    Text(L10n.tr("{0}% экрана", arguments: [String(Int(model.panelHeightFraction * 100))]))
+                    Text(height)
                         .monospacedDigit().foregroundStyle(.secondary)
                 }
                 HStack {
-                    Slider(value: $model.panelPercent, in: 25...50).accessibilityLabel(L10n.tr("Высота панели"))
+                    Slider(value: $model.panelPercent, in: 25...50).accessibilityLabel(L10n.tr("Высота панели")).accessibilityValue(height)
                     Button { model.resetPanelSize() } label: { Image(systemName: "arrow.counterclockwise") }
                         .help(L10n.tr("Размер по умолчанию")).accessibilityLabel(L10n.tr("Размер по умолчанию"))
                 }
+                Divider()
+                HotCornerPreferences(model: model)
             }
             SettingsCard(L10n.tr("Внешний вид"), icon: "paintpalette", help: L10n.tr("Язык изменится после перезапуска. Тема применяется сразу.")) {
                 PreferenceControl(title: L10n.tr("Тема")) {
@@ -268,10 +270,6 @@ struct PreferencesView: View {
                     Text(L10n.tr("Месяц")).tag(30); Text(L10n.tr("Три месяца")).tag(90); Text(L10n.tr("Год")).tag(365)
                 }.labelsHidden()
             }
-            Divider()
-            PreferenceControl(title: L10n.tr("Управление диском")) {
-                Button(L10n.tr("Место на диске и корзина…")) { showingStorage = true }
-            }
             if let pending = retention.pending {
                 Text(L10n.tr("Под удаление могут попасть записи этого Mac ({0}). Избранное и коллекции сохранятся.",
                              arguments: [String(pending.count)])).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -280,7 +278,7 @@ struct PreferencesView: View {
                     Button(L10n.tr("Сократить срок хранения"), role: .destructive) {
                         retention.confirm(pending, for: model)
                     }
-                    Button(L10n.tr("Отмена")) { retention.cancel() }
+                    Button(L10n.tr("Отмена")) { retention.cancel() }.keyboardShortcut(.cancelAction)
                 }
             } else {
                 Divider()
@@ -289,7 +287,7 @@ struct PreferencesView: View {
                     caption(L10n.tr("Удаление синхронизируется. На этом Mac записи останутся в корзине на 7 дней."))
                     PreferenceActions {
                         Button(L10n.tr("Удалить историю"), role: .destructive) { model.requestPruneHistory(all: true); confirmCleanup = false }
-                        Button(L10n.tr("Отмена")) { confirmCleanup = false }
+                        Button(L10n.tr("Отмена")) { confirmCleanup = false }.keyboardShortcut(.cancelAction)
                     }
                 } else {
                     PreferenceControl(title: L10n.tr("Обычные записи")) {
@@ -297,6 +295,10 @@ struct PreferencesView: View {
                             .foregroundStyle(.red).accessibilityLabel(L10n.tr("Очистить историю сейчас"))
                     }
                 }
+            }
+            Divider()
+            PreferenceControl(title: L10n.tr("Управление диском")) {
+                Button(L10n.tr("Место на диске и корзина…")) { showingStorage = true }
             }
             if let status = model.cleanupStatus { caption(status) }
         }.onDisappear { retention.cancel(); confirmCleanup = false }
@@ -390,6 +392,8 @@ struct PreferencesView: View {
             .accessibilityIdentifier("lenta.settings.shared")
             if !model.sharesSettings {
                 caption(L10n.tr("Настройки этого Mac не передаются другим устройствам."))
+            } else if !auth.connected {
+                caption(L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
             }
             if let error = model.settingsSyncError {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -403,17 +407,21 @@ struct PreferencesView: View {
             .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.tr("Имя этого Mac"))
     }
 
+    private var canConfigureDrive: Bool {
+        model.canUseGoogleDrive || (!auth.connected && auth.configured)
+    }
+
     @ViewBuilder private var driveDetails: some View {
-        if model.canUseGoogleDrive {
+        if canConfigureDrive {
             SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
                 deviceName
-                Button(L10n.tr("Сохранить имя Mac")) {
-                    do { try model.saveDeviceName(deviceNameDraft); feedback(L10n.tr("Имя сохранено.")); Task { await model.synchronize() } }
-                    catch { feedback(error.localizedDescription, error: true) }
-                }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
+                if model.canUseGoogleDrive {
+                    Button(L10n.tr("Сохранить имя Mac")) {
+                        do { try model.saveDeviceName(deviceNameDraft); feedback(L10n.tr("Имя сохранено.")); Task { await model.synchronize() } }
+                        catch { feedback(error.localizedDescription, error: true) }
+                    }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
+                }
             }
-        }
-        if model.canUseGoogleDrive || (!auth.connected && auth.configured) {
             SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
                 if model.canUseGoogleDrive {
                     Label(model.driveLocation.name, systemImage: model.driveLocation.folderID == nil ? "folder.badge.gearshape" : "folder")
@@ -458,11 +466,6 @@ struct PreferencesView: View {
                 }
                 Text(model.status).font(.caption).textSelection(.enabled)
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
-            } else if auth.configured && !auth.signingIn && !model.reconnectingGoogleDrive {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(L10n.tr("Имя этого Mac")).font(.callout).foregroundStyle(.secondary)
-                    deviceName
-                }
             }
             driveAction
             if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive {
@@ -482,26 +485,39 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 16) {
             drivePreferences
             sharedSettings
-            if !auth.signingIn && !model.reconnectingGoogleDrive { driveDetails }
-            SettingsCard(L10n.tr("Хранилище устройств"), icon: "externaldrive", help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
-                ForEach(model.deviceStorage) { device in
-                    HStack {
-                        Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(device.name).lineLimit(1).help(device.name)
-                            if let seen = device.lastSeen {
-                                Text(L10n.tr("Последний обмен: ") + seen.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))).font(.caption2).foregroundStyle(.secondary)
-                            } else if auth.connected { Text(L10n.tr("Время обмена неизвестно")).font(.caption2).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        Text(L10n.tr("{0} зап.", arguments: [String(describing: device.count)])).monospacedDigit().foregroundStyle(.secondary)
-                        Text(String(format: L10n.tr("%.2f МБ"), locale: L10n.locale, Double(device.bytes) / 1_000_000)).monospacedDigit().frame(minWidth: 76, alignment: .trailing)
-                        if device.id != model.deviceID {
-                            Button {
-                                do { try model.setDeviceHidden(device.id,hidden:!device.hidden) } catch { feedback(error.localizedDescription,error:true) }
-                            } label: { Image(systemName:device.hidden ? "eye.slash" : "eye") }
-                            .buttonStyle(.borderless).accessibilityLabel(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню")).help(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню"))
-                        }
+            if !auth.signingIn && !model.reconnectingGoogleDrive {
+                DisclosureGroup(isExpanded: $showingDriveDetails) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        driveDetails
+                        deviceStorage
+                    }.padding(.top, 8)
+                } label: {
+                    Text(canConfigureDrive ? L10n.tr("Имя Mac, папка и устройства") : L10n.tr("Хранилище устройств"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var deviceStorage: some View {
+        SettingsCard(L10n.tr("Хранилище устройств"), icon: "externaldrive", help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
+            ForEach(model.deviceStorage) { device in
+                HStack {
+                    Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(device.name).lineLimit(1).help(device.name)
+                        if let seen = device.lastSeen {
+                            Text(L10n.tr("Последний обмен: ") + seen.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))).font(.caption2).foregroundStyle(.secondary)
+                        } else if auth.connected { Text(L10n.tr("Время обмена неизвестно")).font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Text(L10n.tr("{0} зап.", arguments: [String(describing: device.count)])).monospacedDigit().foregroundStyle(.secondary)
+                    Text(String(format: L10n.tr("%.2f МБ"), locale: L10n.locale, Double(device.bytes) / 1_000_000)).monospacedDigit().frame(minWidth: 76, alignment: .trailing)
+                    if device.id != model.deviceID {
+                        Button {
+                            do { try model.setDeviceHidden(device.id,hidden:!device.hidden) } catch { feedback(error.localizedDescription,error:true) }
+                        } label: { Image(systemName:device.hidden ? "eye.slash" : "eye") }
+                        .buttonStyle(.borderless).accessibilityLabel(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню")).help(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню"))
                     }
                 }
             }
@@ -520,12 +536,12 @@ struct PreferencesView: View {
     @ViewBuilder private var privacy: some View {
         SettingsCard(L10n.tr("Запись истории"), icon: "doc.on.clipboard", help: L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю.")) {
             recording
-            caption(L10n.tr("Копии с пометкой «скрытые» или «временные» не записываются. Lenta может не распознать пароль. Добавьте нужные приложения в исключения вручную."))
         }
         SettingsCard(L10n.tr("Исключённые приложения"), icon: "hand.raised", help: [
             L10n.tr("Приложения из списка не добавляют записи в историю. Уже сохранённые карточки остаются."),
             L10n.tr("Источник определяется по активному приложению. При быстрой смене окон некоторые копии могут быть пропущены.")
         ]) {
+            caption(L10n.tr("Копии с пометкой «скрытые» или «временные» не записываются. Lenta может не распознать пароль. Добавьте нужные приложения в исключения вручную."))
             ExcludedApplicationsView(value: $model.excludedApps, changed: { model.saveExcludedApps() })
         }
         OCRPreferencesView(index: model.textIndex, schedule: { model.textIndex.schedule(model.library.visible) })
@@ -534,42 +550,58 @@ struct PreferencesView: View {
     private func pageIcon(_ page: Page) -> String {
         switch page { case .general: return "slider.horizontal.3"; case .sync: return "arrow.triangle.2.circlepath"; case .privacy: return "hand.raised"; case .mouse: return "computermouse"; case .keyboard: return "keyboard"; case .data: return "externaldrive"; case .updates: return "arrow.down.circle" }
     }
+    private var shortcutHelp: String {
+        L10n.tr("Выберите сочетание и нажмите новые клавиши. Для группы 1–9 задайте сочетание с цифрой 1.")
+    }
+
     private var keyboard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach([true, false], id: \.self) { global in
-                SettingsCard(global ? L10n.tr("В любом приложении") : L10n.tr("В открытой ленте"), icon: "keyboard", help: global ? [
-                    L10n.tr("Выберите сочетание и нажмите новые клавиши. Для группы 1–9 задайте сочетание с цифрой 1."),
-                    ShortcutAction.queueNext.title + ". " + L10n.tr("Повторное нажатие вставляет следующую карточку от новых к старым.")
-                ] : [L10n.tr("Нажмите сочетание и введите новое. Для слотов настройте модификаторы с цифрой 1 — они применятся ко всем 1–9. В умной коллекции Esc сначала снимает выделение или очищает поиск. Пробел в строке поиска остаётся пробелом.")]) {
-                    ForEach(ShortcutAction.allCases.filter { $0.global == global }, id: \.self) { action in
-                        if action != ShortcutAction.allCases.first(where: { $0.global == global }) { Divider() }
-                        let binding = model.shortcuts.binding(action)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(action.title).fixedSize(horizontal: false, vertical: true)
-                                    .help(action == .queueNext ? L10n.tr("Повторное нажатие вставляет следующую карточку от новых к старым.") : action.title)
-                                Spacer(minLength: 6)
-                                if binding.code != action.initial.code || binding.modifiers != action.initial.modifiers {
-                                    Button {
-                                        do { try model.shortcuts.reset(action); keyboardError = nil }
-                                        catch { keyboardError = (action, error.localizedDescription) }
-                                    } label: { Image(systemName: "arrow.counterclockwise") }
-                                    .help(L10n.tr("По умолчанию") + " · " + action.initial.title)
-                                    .accessibilityLabel(L10n.tr("Сбросить") + " · " + action.title)
-                                    .buttonStyle(.plain)
-                                }
-                                ShortcutRecorder(value: binding) { value in
-                                    do { try model.shortcuts.set(value, for: action); keyboardError = nil }
-                                    catch { keyboardError = (action, error.localizedDescription) }
-                                }.frame(width: 112, height: 25).accessibilityLabel(action.title)
-                                    .help(L10n.tr("Выберите сочетание и нажмите новые клавиши. Для группы 1–9 задайте сочетание с цифрой 1."))
-                            }
-                            if let keyboardError, keyboardError.action == action {
-                                Label(keyboardError.message, systemImage: "exclamationmark.triangle")
-                                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+            SettingsCard(L10n.tr("В любом приложении"), icon: "keyboard", help: [
+                shortcutHelp,
+                ShortcutAction.queueNext.title + ". " + L10n.tr("Повторное нажатие вставляет следующую карточку от новых к старым.")
+            ]) {
+                shortcutRows(ShortcutAction.allCases.filter { $0.global })
+            }
+            SettingsCard(L10n.tr("В открытой ленте"), icon: "rectangle.bottomthird.inset.filled", help:
+                L10n.tr("Нажмите сочетание и введите новое. Для слотов настройте модификаторы с цифрой 1 — они применятся ко всем 1–9. В умной коллекции Esc сначала снимает выделение или очищает поиск. Пробел в строке поиска остаётся пробелом.")
+            ) {
+                shortcutRows([.search, .preview, .sidebar], title: L10n.tr("Поиск и просмотр"))
+                Divider()
+                shortcutRows([.paste, .plainPaste, .slots, .plainSlots], title: L10n.tr("Вставка"))
+            }
+        }
+    }
+
+    @ViewBuilder private func shortcutRows(_ actions: [ShortcutAction], title: String? = nil) -> some View {
+        if let title {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+        }
+        ForEach(actions, id: \.self) { action in
+            let binding = model.shortcuts.binding(action)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(action.title).fixedSize(horizontal: false, vertical: true)
+                        .help(action == .queueNext ? L10n.tr("Повторное нажатие вставляет следующую карточку от новых к старым.") : action.title)
+                    Spacer(minLength: 6)
+                    if binding.code != action.initial.code || binding.modifiers != action.initial.modifiers {
+                        Button {
+                            do { try model.shortcuts.reset(action); keyboardError = nil }
+                            catch { keyboardError = (action, error.localizedDescription) }
+                        } label: { Image(systemName: "arrow.counterclockwise") }
+                        .help(L10n.tr("По умолчанию") + " · " + action.initial.title)
+                        .accessibilityLabel(L10n.tr("Сбросить") + " · " + action.title)
+                        .buttonStyle(.plain)
                     }
+                    ShortcutRecorder(value: binding) { value in
+                        do { try model.shortcuts.set(value, for: action); keyboardError = nil }
+                        catch { keyboardError = (action, error.localizedDescription) }
+                    }.frame(width: 112, height: 25).accessibilityLabel(action.title)
+                        .accessibilityValue(binding.title)
+                        .help(shortcutHelp)
+                }
+                if let keyboardError, keyboardError.action == action {
+                    Label(keyboardError.message, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -595,18 +627,36 @@ struct PreferencesView: View {
     private func connectGoogle(selectFolder: Bool = false) {
         guard auth.configured, !googleBusy, !model.temporaryStorage else { return }
         do { try model.saveDeviceName(deviceNameDraft) }
-        catch { feedback(error.localizedDescription, error: true); return }
+        catch {
+            showingDriveDetails = true
+            feedback(error.localizedDescription, error: true)
+            return
+        }
         message = ""
+        model.migrationStatus = ""
         model.onboardingDriveFolder = selectFolder
         Task {
             defer { model.onboardingDriveFolder = false }
             do {
                 try await auth.signIn()
                 if selectFolder {
-                    let selected = await model.chooseDriveFolder()
+                    let selection = await model.chooseDriveFolder()
+                    let selected = selection == .selected
+                    let status = model.migrationStatus
                     if !selected && model.driveLocation.folderID == nil {
-                        try auth.disconnect(); feedback(L10n.tr("Папка не выбрана. Google отключён, локальная история сохранена."), error: true)
-                    } else { model.onboardingDriveFolder = false; feedback(model.migrationStatus); await model.synchronize() }
+                        let failure = selection.failureMessage
+                        do {
+                            try auth.disconnect()
+                            let disconnected = L10n.tr("Папка не выбрана. Google отключён, локальная история сохранена.")
+                            feedback([failure, disconnected].compactMap { $0 }.joined(separator: "\n"), error: true)
+                        } catch {
+                            feedback([failure, error.localizedDescription].compactMap { $0 }.joined(separator: "\n"), error: true)
+                        }
+                        return
+                    }
+                    model.onboardingDriveFolder = false
+                    feedback(selection.failureMessage ?? status, error: !selected)
+                    await model.synchronize()
                 } else { feedback(L10n.tr("Google Drive подключён.")); await model.synchronize() }
             }
             catch { feedback(error.localizedDescription, error: true) }

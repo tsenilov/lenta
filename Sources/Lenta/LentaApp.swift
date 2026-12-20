@@ -294,9 +294,18 @@ final class ClipboardPanel: NSPanel {
         sequenceHotKey.action = { [weak self] in self?.pasteNextInHistory() }
         model.previewRequested = { [weak self] clip in
             guard let self else { return }
+            guard clip.content != nil else { return }
+            let returnToSearch = self.quickSearch.isKeyWindow
+            if returnToSearch { self.quickSearch.suspendForPreview(target: self.pasteTargetGeneration) }
             let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
             self.previewController.show(clip, model: self.model, copy: { [weak self] in _ = self?.model.copy(clip, background: true) }, onClose: { [weak self] in
-                if returnToPanel { self?.panel.makeKeyAndOrderFront(nil) }
+                guard let self else { return }
+                if returnToSearch {
+                    let valid = self.previousApp.map { app in
+                        !app.isTerminated && (self.previousWindow?.isFocused(in: app.processIdentifier) ?? true)
+                    } ?? true
+                    self.quickSearch.resumeAfterPreview(target: self.pasteTargetGeneration, targetValid: valid)
+                } else if returnToPanel { self.panel.makeKeyAndOrderFront(nil) }
             })
         }
         model.shortcuts.validateGlobals = { [weak self] proposed in
@@ -522,7 +531,7 @@ final class ClipboardPanel: NSPanel {
 
     private func showPanel() {
         guard !panel.isVisible else { return }
-        if quickSearch.isVisible { quickSearch.dismiss() }
+        if quickSearch.isVisible || quickSearch.awaitingPreview { quickSearch.dismiss() }
         pasteNotice.dismiss()
         pasteTask?.cancel()
         rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
@@ -631,7 +640,11 @@ final class ClipboardPanel: NSPanel {
     }
     @objc private func applicationActivated(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if quickSearch.isVisible, app?.processIdentifier != previousApp?.processIdentifier { quickSearch.dismiss() }
+        if quickSearch.awaitingPreview, app?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            quickSearch.dismiss()
+        } else if quickSearch.isVisible, app?.processIdentifier != previousApp?.processIdentifier {
+            quickSearch.dismiss()
+        }
         rememberExternalApplication(app)
     }
 
@@ -858,12 +871,8 @@ struct ClipboardView: View {
                 }
                 VStack(spacing: 0) {
                 if let error = model.error {
-                    HStack {
-                        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-                        Text(error).font(.system(size: 11)).lineLimit(2)
-                        Spacer()
-                        Button(L10n.tr("Закрыть")) { model.error = nil }.buttonStyle(.plain)
-                    }.padding(.horizontal, 20).padding(.bottom, 8)
+                    ErrorBanner(message: error, pasteboard: model.pasteboard) { model.error = nil }
+                        .padding(.horizontal, 20).padding(.bottom, 8)
                 }
                 if !model.marked.isEmpty { SelectionToolsView(model: model, pasteSeparated: pasteSeparated) }
                 if let rule = model.activeRule {
@@ -1044,6 +1053,11 @@ struct ClipboardView: View {
             model.focusCard(clip.id); searchFocused = false
             model.previewRequested?(clip)
         }
+        let markTitle = model.marked.contains(clip.id) ? L10n.tr("Снять выделение") : L10n.tr("Выделить карточку")
+        let toggleMark = {
+            model.toggleCardMark(clip.id)
+            searchFocused = false
+        }
         return CardReorderTarget(enabled: model.canReorderCards, target: clip.id, receive: { model.moveCards($0, onto: clip.id) }, receivePositioned: { model.moveCards($0, adjacentTo: clip.id, after: $1) }, cardWidth: width, cardHeight: height, preview: preview, externalDrag: {
             model.focusCard(clip.id); searchFocused = false
             do { return try ClipboardTransfer.dragItems(model.clipsForDrag(clip)) }
@@ -1058,8 +1072,12 @@ struct ClipboardView: View {
                                         .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
                                         .onTapGesture(count: 2) { paste(clip, false) }
                                         .onTapGesture { model.selectCard(clip.id, modifiers: NSEvent.modifierFlags); searchFocused = false }
+                                        .accessibilityAction(.default) { model.selectCard(clip.id); searchFocused = false }
+                                        .accessibilityAction(named: Text(markTitle), toggleMark)
+                                        .accessibilityAction(named: Text(L10n.tr("Вставить"))) { paste(clip, false) }
+                                        .accessibilityAction(named: Text(L10n.tr("Быстрый просмотр")), preview)
                                         .contextMenu {
-                                            Button(L10n.tr("Выделить карточку")) { model.selectCard(clip.id, modifiers: .command) }
+                                            Button(markTitle, action: toggleMark)
                                             Button(L10n.tr("Быстрый просмотр"), action: preview)
                                             Divider()
                                             Button(L10n.tr("Вставить")) { paste(clip, false) }
@@ -1265,15 +1283,6 @@ struct ClipCard: View {
     @State private var previewImage: NSImage?
     private var kind: ClipKind { clip.content?.value.kind ?? .text }
     @StateObject private var textCache = CardPreviewCache()
-    private func cardAccessibilityLabel(_ snippet: CardTextPreview) -> String {
-        if !snippet.label.isEmpty { return snippet.label }
-        switch kind {
-        case .image: return L10n.tr("Изображение")
-        case .files: return "PDF"
-        case .link: return L10n.tr("Ссылки")
-        default: return L10n.tr("Текст")
-        }
-    }
     private var color: Color { switch kind { case .link: return .blue; case .code: return .purple; case .image: return .pink; default: return .orange } }
     private var icon: String { switch kind { case .link: return "link"; case .code: return "chevron.left.forwardslash.chevron.right"; case .image: return "photo"; default: return "text.alignleft" } }
     var body: some View {
@@ -1347,6 +1356,7 @@ struct ClipCard: View {
                 let image = await ClipThumbnail.image(id:clip.id,content:content)
                 guard !Task.isCancelled else { return }; previewImage = image
             }
-            .accessibilityElement(children: .contain).accessibilityLabel(cardAccessibilityLabel(snippet))
+            .accessibilityElement(children: .contain).accessibilityLabel(snippet.accessibleName(kind))
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

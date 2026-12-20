@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>コピーしたものを、もう一度手元に</strong><br>macOS 14+ · 0.5.32 (52) · GPLv3</p>
+<p align="center"><strong>コピーしたものを、もう一度手元に</strong><br>macOS 14+ · 0.5.34 (54) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <strong>日本語</strong> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -22,9 +22,9 @@
 
 記録はいつでも一時停止できます。カードのメニューでコピー元のアプリを除外すると、以後そのアプリからのコピーは記録されません。初期状態では除外対象はありません。履歴は Mac 上で暗号化され、アカウントなしで使えます。Mac 間の暗号化同期を有効にすると、保存した条件の検索語も同期されます。公式の署名済みバージョンでは、同期設定を開き、**Google でログイン**を選び、ブラウザでアクセスを許可します。有効な認証情報がある既存の接続はそのまま利用できます。ローカルビルドでログインできない場合は、下の公式リリースをダウンロードしてください。
 
-Google ドライブで手動選択したすべてのフォルダでは、ペアリングコードを照合し、両方の Mac で鍵の交換を承認してください。以前のバージョンでは鍵が自動的に付与されることがあります。プレビューはバージョン 0.5.30 のものです。 共有フォルダでは信頼できるフォルダであることの確認も必要です。既定の非表示ストレージでは交換は自動で行われます。
+Google ドライブで手動選択したすべてのフォルダでは、ペアリングコードを照合し、両方の Mac で鍵の交換を承認してください。以前のバージョンでは鍵が自動的に付与されることがあります。プレビューはバージョン 0.5.34 のものです。 共有フォルダでは信頼できるフォルダであることの確認も必要です。既定の非表示ストレージでは交換は自動で行われます。
 
-## [macOS 版 Lenta をダウンロード](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/Lenta-0.5.32-macOS.zip) · [SHA256SUMS](https://github.com/tsenilov/lenta-macos/releases/download/v0.5.32/SHA256SUMS)
+## [macOS 版 Lenta をダウンロード](https://github.com/tsenilov/lenta-macos/releases/latest)
 
 ZIP ファイルを展開し、`Lenta.app` を「アプリケーション」に移動します。macOS が起動をブロックした場合は、保護機能を有効にしたままソースコードからビルドしてください。
 

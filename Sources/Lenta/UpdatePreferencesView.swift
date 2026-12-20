@@ -35,7 +35,7 @@ struct UpdatePreferencesView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let progress = updater.progress, !updater.waitingForSync {
-                    ProgressView(value: progress).tint(.orange)
+                    ProgressView(value: progress).tint(.orange).accessibilityLabel(updater.status)
                     if updater.stage == "downloading", updater.expectedBytes > 0 {
                         Text(L10n.tr("{0} из {1}", arguments: [String(describing: ByteCountFormatter.string(fromByteCount: Int64(updater.downloadedBytes), countStyle: .file)), String(describing: ByteCountFormatter.string(fromByteCount: Int64(updater.expectedBytes), countStyle: .file))]))
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -78,7 +78,9 @@ struct UpdatePreferencesView: View {
                 Button(L10n.tr("Проверить обновления")) { Task { await updater.check() } }
                     .buttonStyle(.borderedProminent)
             }
-            if updater.canCancelUpdate { Button(L10n.tr("Отменить")) { updater.cancelCurrentUpdate() } }
+            if updater.canCancelUpdate {
+                Button(L10n.tr("Отменить")) { updater.cancelCurrentUpdate() }.keyboardShortcut(.cancelAction)
+            }
         }
     }
 }

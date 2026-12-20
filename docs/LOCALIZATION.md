@@ -1,31 +1,31 @@
 # Interface localization
 
-Lenta has **22 interface locale choices**, each with all **749 messages** in the runtime catalog. The Russian message keys remain stable source identifiers; the primary repository documentation and release notes are English.
+Lenta has **22 interface locale choices**, each with all **754 messages** in the runtime catalog. The Russian message keys remain stable source identifiers; the primary repository documentation and release notes are English.
 
 | Locale | Interface name | Messages | Guide |
 | --- | --- | ---: | --- |
-| en | English | 749 | [English](../README.md) |
-| ru | Русский | 749 | [Русский](../README.ru.md) |
-| de | Deutsch | 749 | [Deutsch](i18n/de.md) |
-| fr | Français | 749 | [Français](i18n/fr.md) |
-| es | Español | 749 | [Español](i18n/es.md) |
-| it | Italiano | 749 | [Italiano](i18n/it.md) |
-| pt-BR | Português (Brasil) | 749 | [Português (Brasil)](i18n/pt-BR.md) |
-| ja | 日本語 | 749 | [日本語](i18n/ja.md) |
-| ko | 한국어 | 749 | [한국어](i18n/ko.md) |
-| zh-Hans | 简体中文 | 749 | [简体中文](i18n/zh-Hans.md) |
-| pl | Polski | 749 | [Polski](i18n/pl.md) |
-| nl | Nederlands | 749 | [Nederlands](i18n/nl.md) |
-| zh-Hant | 繁體中文 | 749 | [繁體中文](i18n/zh-Hant.md) |
-| tr | Türkçe | 749 | [Türkçe](i18n/tr.md) |
-| id | Bahasa Indonesia | 749 | [Bahasa Indonesia](i18n/id.md) |
-| vi | Tiếng Việt | 749 | [Tiếng Việt](i18n/vi.md) |
-| hi | हिन्दी | 749 | [हिन्दी](i18n/hi.md) |
-| cs | Čeština | 749 | [Čeština](i18n/cs.md) |
-| sv | Svenska | 749 | [Svenska](i18n/sv.md) |
-| da | Dansk | 749 | [Dansk](i18n/da.md) |
-| nb | Norsk (bokmål) | 749 | [Norsk (bokmål)](i18n/nb.md) |
-| kk | Қазақша | 749 | [Қазақша](i18n/kk.md) |
+| en | English | 754 | [English](../README.md) |
+| ru | Русский | 754 | [Русский](../README.ru.md) |
+| de | Deutsch | 754 | [Deutsch](i18n/de.md) |
+| fr | Français | 754 | [Français](i18n/fr.md) |
+| es | Español | 754 | [Español](i18n/es.md) |
+| it | Italiano | 754 | [Italiano](i18n/it.md) |
+| pt-BR | Português (Brasil) | 754 | [Português (Brasil)](i18n/pt-BR.md) |
+| ja | 日本語 | 754 | [日本語](i18n/ja.md) |
+| ko | 한국어 | 754 | [한국어](i18n/ko.md) |
+| zh-Hans | 简体中文 | 754 | [简体中文](i18n/zh-Hans.md) |
+| pl | Polski | 754 | [Polski](i18n/pl.md) |
+| nl | Nederlands | 754 | [Nederlands](i18n/nl.md) |
+| zh-Hant | 繁體中文 | 754 | [繁體中文](i18n/zh-Hant.md) |
+| tr | Türkçe | 754 | [Türkçe](i18n/tr.md) |
+| id | Bahasa Indonesia | 754 | [Bahasa Indonesia](i18n/id.md) |
+| vi | Tiếng Việt | 754 | [Tiếng Việt](i18n/vi.md) |
+| hi | हिन्दी | 754 | [हिन्दी](i18n/hi.md) |
+| cs | Čeština | 754 | [Čeština](i18n/cs.md) |
+| sv | Svenska | 754 | [Svenska](i18n/sv.md) |
+| da | Dansk | 754 | [Dansk](i18n/da.md) |
+| nb | Norsk (bokmål) | 754 | [Norsk (bokmål)](i18n/nb.md) |
+| kk | Қазақша | 754 | [Қазақша](i18n/kk.md) |
 
 Language choices show their native names. Check the layout in the app as well as the message count.
 
@@ -57,7 +57,7 @@ python3 scripts/translations.py export --locale kk
 
 The checker requires a nonempty translation for every active locale, validates numeric/printf placeholders, rejects Russian text in English, and checks literal source calls. Native core tests require complete coverage for every active locale.
 
-The exporter creates working files for the 20 locales other than English and Russian. Each contains all 749 keys, English source, original translations, a source fingerprint and required placeholders. Edit only `translation`, preserving keys, source text, fingerprint and format tokens.
+The exporter creates working files for the 20 locales other than English and Russian. Each contains all 754 keys, English source, original translations, a source fingerprint and required placeholders. Edit only `translation`, preserving keys, source text, fingerprint and format tokens.
 
 ```sh
 python3 scripts/translations.py validate dist/translations/kk.json

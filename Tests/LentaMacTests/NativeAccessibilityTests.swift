@@ -5,6 +5,14 @@ import LentaCore
 @testable import Lenta
 
 final class NativeAccessibilityTests: XCTestCase {
+    @MainActor func testFolderSelectionSeparatesUserCancellationFromFailure() {
+        let reason = "A fixture folder is no longer available"
+        XCTAssertEqual(AppModel.FolderSelection.failed(reason).failureMessage, reason)
+        XCTAssertNotNil(AppModel.FolderSelection.unavailable.failureMessage)
+        XCTAssertNil(AppModel.FolderSelection.cancelled.failureMessage)
+        XCTAssertNil(AppModel.FolderSelection.selected.failureMessage)
+    }
+
     @MainActor func testLocalizedControlsInNativeWindows() async throws {
         guard let helper = ProcessInfo.processInfo.environment["LENTA_AX_READER"] else {
             throw XCTSkip("Requires the native accessibility reader")
@@ -59,7 +67,9 @@ final class NativeAccessibilityTests: XCTestCase {
         }
         let ready = PreferencesView(model: model, auth: auth, page: .sync)
         try await inspect(ready, name: "sync-ready", helper: helper, expecting: [
-            ("AXButton", L10n.tr("Войти через Google"))
+            ("AXButton", L10n.tr("Войти через Google")),
+            ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
+            ("AXStaticText", L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
         ])
         let updates = UpdatePreferencesView(updater: model.updates)
         try await inspect(updates, name: "updates", helper: helper, expecting: [
@@ -138,7 +148,9 @@ final class NativeAccessibilityTests: XCTestCase {
             while let node = pending.popLast(), seen.count < 1500 {
                 guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
                 let role = attribute(node, "accessibilityRole") as? String ?? ""
-                for key in ["accessibilityTitle", "accessibilityLabel"] {
+                var attributes = ["accessibilityTitle", "accessibilityLabel"]
+                if role == "AXStaticText" { attributes.append("accessibilityValue") }
+                for key in attributes {
                     if let label = attribute(node, key) as? String {
                         for (roles, expected) in controls where roles.components(separatedBy: "|").contains(role) && expected == label {
                             found.insert(expected)

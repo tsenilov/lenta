@@ -72,7 +72,7 @@ struct PastePreferencesView: View {
 
     private var diagnostics: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.tr("Диагностика доступа")).font(.headline)
+            Text(L10n.tr("Диагностика доступа")).font(.headline).accessibilityAddTraits(.isHeader)
             status
             PreferenceActions {
                 primaryAction
@@ -83,14 +83,17 @@ struct PastePreferencesView: View {
             }
             recoveryStatus
             Divider()
-            Text(permission.diagnosticText)
-                .font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(permission.diagnosticText)
+                    .font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 126)
             PreferenceActions {
                 Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }
                 Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
             }
             Divider()
-            HStack {
+            PreferenceActions {
                 Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) { confirmReset = true }
                     .confirmationDialog(L10n.tr("Сбросить разрешение только Lenta"), isPresented: $confirmReset) {
                         Button(L10n.tr("Сбросить разрешение только Lenta"), role: .destructive) {
@@ -100,7 +103,6 @@ struct PastePreferencesView: View {
                     } message: {
                         Text(L10n.tr("Используйте сброс, только если обычная проверка и перезапуск не помогли. Новое разрешение подтверждается в настройках macOS."))
                     }
-                Spacer()
                 Button(L10n.tr("Закрыть")) { showOptions = false }.keyboardShortcut(.cancelAction)
             }
         }

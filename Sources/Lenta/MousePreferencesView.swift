@@ -13,8 +13,7 @@ struct MousePreferencesView: View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsCard(L10n.tr("Прокрутка"), icon: "computermouse", help: [
                 L10n.tr("Перед включением выключите другие программы изменения прокрутки, чтобы обработчики не накладывались."),
-                scrollingHelp,
-                reverseTitle + ". " + reverseHelp
+                scrollingHelp
             ]) {
                 let status = mouse.enabled ? mouse.status : L10n.tr("Сейчас прокруткой управляет система.")
                 Toggle(isOn: $mouse.enabled) {
@@ -38,38 +37,28 @@ struct MousePreferencesView: View {
                         PreferenceActionLabel(title: L10n.tr("Открыть Универсальный доступ…"))
                     }
                 }
-                Divider()
-                wheelToggle(reverseTitle, isOn: $mouse.reverse)
-                    .help(reverseHelp)
-                Divider()
-                wheelToggle(L10n.tr("Плавная прокрутка колесом"), isOn: $mouse.smooth)
             }
-            if mouse.smooth {
-                SettingsCard(L10n.tr("Параметры колеса"), icon: "slider.horizontal.3", help: [
-                    L10n.tr("Минимальный шаг") + ". " + L10n.tr("Помогает мышам с мелкими шагами колеса. Ноль сохраняет исходное расстояние; более крупные движения не ограничиваются."),
-                    L10n.tr("Скорость") + ". " + L10n.tr("Чем выше скорость, тем дальше сдвигается страница за один шаг колеса."),
-                    L10n.tr("Плавность колеса") + ". " + L10n.tr("Меньше — быстрее останавливается. Больше — мягче начало и затухание движения.")
-                ]) {
-                    wheelSettings
-                    Divider()
-                    HStack {
-                        Spacer()
-                        Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }
-                    }
+            SettingsCard(L10n.tr("Параметры колеса"), icon: "slider.horizontal.3", help: [
+                reverseTitle + ". " + reverseHelp,
+                L10n.tr("Минимальный шаг") + ". " + L10n.tr("Помогает мышам с мелкими шагами колеса. Ноль сохраняет исходное расстояние; более крупные движения не ограничиваются."),
+                L10n.tr("Скорость") + ". " + L10n.tr("Чем выше скорость, тем дальше сдвигается страница за один шаг колеса."),
+                L10n.tr("Плавность колеса") + ". " + L10n.tr("Меньше — быстрее останавливается. Больше — мягче начало и затухание движения.")
+            ]) {
+                SettingsSwitch(title: reverseTitle, isOn: $mouse.reverse, hint: reverseHelp)
+                Divider()
+                SettingsSwitch(title: L10n.tr("Плавная прокрутка колесом"), isOn: $mouse.smooth, hint: scrollingHelp)
+                if mouse.smooth {
+                    VStack(alignment: .leading, spacing: 10) {
+                        wheelSettings
+                    }.padding(.leading, 14)
                 }
-            } else {
+                Divider()
                 Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             SettingsCard(L10n.tr("Исключения для мыши"), icon: "app.badge", help: L10n.tr("В этих приложениях колесо остаётся системным. Выберите их по имени; изменения сохраняются сразу.")) {
                 ExcludedApplicationsView(value: $mouse.excludedApps)
             }
-        }
-    }
-
-    private func wheelToggle(_ title: String, isOn: Binding<Bool>) -> some View {
-        PreferenceControl(title: title) {
-            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch)
         }
     }
 
@@ -84,14 +73,15 @@ struct MousePreferencesView: View {
     }
 
     private func wheelSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
-        VStack(spacing: 3) {
+        let formatted = String(format: format, locale: L10n.locale, value.wrappedValue)
+        return VStack(spacing: 3) {
             HStack {
                 Text(title).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Text(String(format: format, locale: L10n.locale, value.wrappedValue))
+                Text(formatted)
                     .monospacedDigit().foregroundStyle(.secondary).fixedSize()
             }
-            Slider(value: value, in: range).accessibilityLabel(title)
+            Slider(value: value, in: range).accessibilityLabel(title).accessibilityValue(formatted)
         }
     }
 }

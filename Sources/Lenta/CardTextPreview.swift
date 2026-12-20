@@ -10,6 +10,17 @@ struct CardTextPreview {
     let label: String
     let composite: Bool
 
+    func accessibleName(_ kind: ClipKind) -> String {
+        if !label.isEmpty { return label }
+        switch kind {
+        case .image: return L10n.tr("Изображение")
+        case .files: return L10n.tr("Файлы")
+        case .link: return L10n.tr("Ссылки")
+        case .code: return L10n.tr("Код")
+        case .text: return L10n.tr("Текст")
+        }
+    }
+
     init(_ clip: Clip) {
         let content = clip.content?.value
         let text = Self.prefix(content?.text ?? "", limit: Self.budget)

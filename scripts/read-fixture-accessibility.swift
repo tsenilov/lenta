@@ -37,7 +37,8 @@ repeat {
         while let node = pending.popLast(), visited.count < 1500 {
             guard visited.insert(node).inserted else { continue }
             if let role = attribute(node, "AXRole") as? String {
-                let labels = ["AXTitle", "AXDescription"].compactMap { attribute(node, $0) as? String }
+                let keys = role == "AXStaticText" ? ["AXTitle", "AXDescription", "AXValue"] : ["AXTitle", "AXDescription"]
+                let labels = keys.compactMap { attribute(node, $0) as? String }
                 for i in expected where args[i].components(separatedBy: "|").contains(role) && labels.contains(args[i + 1]) {
                     found.insert(i)
                 }
