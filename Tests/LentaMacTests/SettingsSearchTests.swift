@@ -34,6 +34,77 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsDestination.results(UUID().uuidString).isEmpty)
     }
 
+    @MainActor func testRowTargetsAndBroadSearch() throws {
+        let plain = SettingsDestination.results("  обычным   текстом  ")
+        XCTAssertEqual(plain.map(\.label), [ShortcutAction.plainPaste.title, ShortcutAction.plainSlots.title])
+        XCTAssertEqual(plain.compactMap(\.row), plain.map(\.label))
+        XCTAssertEqual(Set(plain.map(\.id)).count, 2)
+        let keyboard = SettingsDestination.results(L10n.tr("Клавиши")).filter { $0.page == .keyboard }
+        XCTAssertEqual(keyboard.count, 2)
+        XCTAssertTrue(keyboard.allSatisfy { $0.row == nil })
+        let titles: [(PreferencesView.Page, String)] = [
+            (.general, "Язык интерфейса"), (.sync, "Общие настройки на всех Mac"),
+            (.privacy, "Находить текст внутри изображений"), (.mouse, "Скорость колеса"),
+            (.keyboard, "Слот 1–9 обычным текстом"), (.data, "Хранить историю"),
+            (.updates, "Проверять автоматически")
+        ]
+        for (page, key) in titles {
+            let label = L10n.tr(key)
+            XCTAssertTrue(SettingsDestination.results(label).contains { $0.page == page && $0.row == label }, key)
+        }
+        let backups = SettingsDestination.results(L10n.tr("Копии на Google Drive…"))
+        XCTAssertEqual(Set(backups.compactMap(\.rowID)).count, 2)
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("Неделю")).first?.row, L10n.tr("Хранить историю"))
+    }
+
+    @MainActor func testArrowAndReturnRevealShortcutWithoutRecording() async throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
+        let model = AppModel(testDirectory: home, pasteboard: board, deviceID: "settings-rows", updateChannelEnabled: false)
+        let original = model.shortcuts.custom
+        let previews = ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1"
+        for dark in [false, true] {
+            let view = PreferencesView(model: model, auth: model.auth, page: .mouse)
+            let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 500),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+            defer { window.orderOut(nil) }
+            try await Task.sleep(for: .milliseconds(150))
+            func key(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            }
+            XCTAssertTrue(window.performKeyEquivalent(with: try key("f", 3, .command)))
+            try await Task.sleep(for: .milliseconds(120))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.insertText(L10n.language == .en ? "plain text" : "обычным текстом",
+                              replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await Task.sleep(for: .milliseconds(150))
+            window.sendEvent(try key("\u{f701}", 125, [.function, .numericPad]))
+            if !dark { window.sendEvent(try key("\u{f700}", 126, [.function, .numericPad])) }
+            try await Task.sleep(for: .milliseconds(120))
+            let name = dark ? "settings-row-slots" : "settings-row-paste"
+            if previews { try captureSettingsPreview(host, name: name + "-search") }
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await Task.sleep(for: .milliseconds(380))
+            func children(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(children) }
+            let buttons = children(host).compactMap { $0 as? RecorderButton }
+            let expected = model.shortcuts.binding(dark ? .plainSlots : .plainPaste)
+            let button = try XCTUnwrap(buttons.first { $0.value == expected })
+            XCTAssertTrue(button.visibleRect.contains(NSPoint(x: button.bounds.midX, y: button.bounds.midY)))
+            XCTAssertFalse(buttons.contains(where: \.recording))
+            XCTAssertEqual(model.shortcuts.custom, original)
+            if previews { try captureSettingsPreview(host, name: name) }
+        }
+    }
+
     @MainActor func testFindSettingAndJumpToDifferentPage() async throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -63,6 +63,10 @@ import UniformTypeIdentifiers
             catalogRevision += 1
             // Pins can change without a journal revision.
             cleanHistory = nil
+            if case .collection(let id) = sectionSearch, collectionCatalog.isRemoved(id) {
+                leaveMissingSection()
+                return
+            }
             guard let previous = smartCollection(in: section, catalog: oldValue), previous != selectedRule else { return }
             if selectedRule == nil {
                 openSection("История")
@@ -359,6 +363,7 @@ import UniformTypeIdentifiers
     @Published var query = "" {
         didSet {
             guard !openingSection, query != oldValue else { return }
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { sectionSearch = nil }
             if isGlobalSearch { previousSearch = nil }
             refreshTextSearch()
             resetResultSelection()
@@ -379,6 +384,7 @@ import UniformTypeIdentifiers
         openingSection = true
         defer { openingSection = false }
         if isGlobalSearch { previousSearch = query }
+        sectionSearch = nil
         let clearFilter = section.hasPrefix("device:@smart/") || name == Self.inbox || name == Self.frequent || smartCollection(in: name) != nil
         section = name
         query = ""
@@ -557,7 +563,7 @@ import UniformTypeIdentifiers
         if !searching { searching = true }
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
-            guard let (search, input, revision, snapshot, saved, temporary) = await self?.searchInputs(generation: generation) else { return }
+            guard let (search, input, revision, snapshot, saved, temporary, sectionScope) = await self?.searchInputs(generation: generation) else { return }
             do {
                 var index = snapshot
                 let now = Date()
@@ -567,10 +573,10 @@ import UniformTypeIdentifiers
                     }
                     let hits = try index.search(input, query: text.query, rule: text.ruleQuery,
                                                 recognized: text.recognizedText, matches: text.matches)
-                    guard let saved, saved.active else { return hits }
+                    guard saved?.active == true || sectionScope != nil else { return hits }
                     return try hits.filter { clip in
                         try Task.checkCancellation()
-                        return saved.matches(clip, now: now)
+                        return sectionScope?.contains(clip, filter: nil, now: now) != false && saved?.matches(clip, now: now) != false
                     }
                 }
                 let matches = try collect(search)
@@ -587,12 +593,12 @@ import UniformTypeIdentifiers
     }
 
     // Taking the snapshot after debounce avoids copying the replica on each intervening write.
-    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex, SmartFilter?, ClipFilter)? {
+    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex, SmartFilter?, ClipFilter, QuickSearch.Scope?)? {
         guard generation == searchGeneration else { return nil }
         // Earlier OCR completions are already part of this snapshot.
         imagesIndexedDuringSearch.removeAll()
         let input = cachedLibrary.map { HistorySearchIndex.Input.ordered($0.visible) } ?? .cold(replica)
-        return (currentTextSearch, input, revision, historySearchIndex, backgroundRule, filter)
+        return (currentTextSearch, input, revision, historySearchIndex, backgroundRule, filter, sectionSearch)
     }
 
     private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, generation: UUID, temporary: ClipFilter, snapshotRevision: Int, index: HistorySearchIndex) {
@@ -639,7 +645,8 @@ import UniformTypeIdentifiers
               let content = clip.content?.value, textIndex.enabled, let entry = textIndex.entries[id],
               entry.fingerprint == content.fingerprint else { return }
         let search = currentTextSearch
-        guard backgroundRule?.matches(clip) != false else { return }
+        guard sectionSearch?.contains(clip, filter: nil, now: Date()) != false,
+              backgroundRule?.matches(clip) != false else { return }
         // A new literal hit always takes precedence over converted text.
         // Keep both sets separate so a late image never mixes the two.
         if let alternate = search.alternate(),
@@ -738,7 +745,25 @@ import UniformTypeIdentifiers
     var sequenceStarted: Bool { pasteSequence.started }
     var sequenceRemaining: Int { pasteSequence.remaining }
     var sequenceTotal: Int { pasteSequence.total }
+    var sequenceSelectionID: UUID? { pasteSequence.selectionID }
     var nextSequenceClip: Clip? { pasteSequence.next.flatMap { replica.clips[$0.clipID] } }
+    func startMarkedSequence() {
+        let cards = markedClips
+        guard cards.count >= 2 else { return }
+        guard cards.count <= PasteQueue.maximumCount else {
+            error = L10n.tr("Для вставки по одной выберите не более {0} карточек.", arguments: [String(PasteQueue.maximumCount)])
+            return
+        }
+        if pasteSequence.startSelection(cards.map(\.id)) { prunePasteSequence() }
+    }
+
+    // Capture can commit a new external copy and reset the selection while
+    // the hotkey handler is suspended. Only a fresh command can paste it.
+    func sequenceRequestIsCurrent(selectionID: UUID?, changeCount: Int) -> Bool {
+        guard selectionID == sequenceSelectionID else { return false }
+        return selectionID == nil || (!captureInProgress && pasteboard.changeCount == changeCount)
+    }
+
     func prepareNextSequenceEntry() -> PasteQueue.Entry? {
         let records = replica.clips
         let history = pasteSequence.started ? [] : Array((library.devices[deviceID] ?? []).prefix(PasteQueue.maximumCount)).map(\.id)
@@ -847,7 +872,7 @@ import UniformTypeIdentifiers
     private var lastBackupAttempt = Date.distantPast
     let textIndex: LocalTextIndex
     let shortcuts = KeyboardShortcuts()
-    var previewRequested: ((Clip) -> Void)?
+    var previewRequested: ((Clip, String) -> Void)?
     let mouse = MouseScrollController()
     let pastePermission = PastePermission()
     let updates: AppUpdateService
@@ -1146,7 +1171,7 @@ import UniformTypeIdentifiers
             if delete {
                 var candidate = self.collectionCatalog
                 try candidate.remove(identity, device: self.deviceID); try self.saveCatalog(candidate)
-                if self.section == name { self.section = "История"; self.selected = self.clips.first?.id }
+                if self.section == name { self.leaveMissingSection() }
             }
         }
     }
@@ -1421,22 +1446,64 @@ import UniformTypeIdentifiers
         guard !collectionCatalog.isRemoved(id) else { return [] }
         return library.collections[id] ?? []
     }
-    var isGlobalSearch: Bool { !section.hasPrefix("device:@smart/") && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    // A refinement belongs to the current query, never to the saved collection.
+    // Keep the stable collection ID even if sync renames the sidebar item.
+    @Published private(set) var sectionSearch: QuickSearch.Scope?
+    var hasPanelSearch: Bool {
+        !section.hasPrefix("device:@smart/") && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var isGlobalSearch: Bool { hasPanelSearch && sectionSearch == nil }
+    var sectionSearchChoice: (scope: QuickSearch.Scope, name: String)? {
+        guard hasPanelSearch, section != Self.inbox, section != Self.frequent else { return nil }
+        if section == "Избранное" { return (.favorites, L10n.tr("Избранное")) }
+        if section == "История" { return (.device(deviceID), L10n.tr("Этот Mac")) }
+        if section.hasPrefix("device:") {
+            let id = String(section.dropFirst(7))
+            let name = id == deviceID ? L10n.tr("Этот Mac") : otherDevices.first { $0.id == id }?.name
+            return (.device(id), name ?? L10n.tr("Область недоступна"))
+        }
+        // The last card in a legacy collection can disappear before its catalog arrives.
+        if case .collection(let id) = sectionSearch {
+            return (.collection(id), collectionIdentity(section) == id ? section : L10n.tr("Область недоступна"))
+        }
+        guard let id = collectionIdentity(section), !collectionCatalog.isRemoved(id) else { return nil }
+        return (.collection(id), section)
+    }
+    func searchCurrentSection(_ enabled: Bool) {
+        guard hasPanelSearch, enabled != (sectionSearch != nil) else { return }
+        if enabled {
+            guard let choice = sectionSearchChoice else { return }
+            sectionSearch = choice.scope
+        } else {
+            sectionSearch = nil
+        }
+        refreshTextSearch()
+        resetResultSelection()
+    }
+    private func leaveMissingSection() {
+        if sectionSearch != nil {
+            openSection("История")
+        } else {
+            section = "История"
+            selected = clips.first?.id
+        }
+    }
     private var hasTimeFilter: Bool { filter.period != .all || (selectedRule?.filter.period ?? .all) != .all }
     var incompleteImageSearchNotice: String? {
         guard hasTextSearch, !textIndex.unindexedImageIDs.isEmpty else { return nil }
         let savedFilter = selectedRule?.smartFilter
-        if filter.active || savedFilter?.active == true {
+        if sectionSearch != nil || filter.active || savedFilter?.active == true {
             let now = Date()
             let records = replica.clips
             guard textIndex.unindexedImageIDs.contains(where: { id in
                 guard let clip = records[id], !clip.deleted else { return false }
-                return filter.matches(clip, now: now) && savedFilter?.matches(clip, now: now) != false
+                return sectionSearch?.contains(clip, filter: nil, now: now) != false &&
+                    filter.matches(clip, now: now) && savedFilter?.matches(clip, now: now) != false
             }) else { return nil }
         }
         return L10n.tr("Поиск по изображениям пока неполон")
     }
-    var canReorderCards: Bool { !isGlobalSearch && !section.hasPrefix("device:") }
+    var canReorderCards: Bool { !hasPanelSearch && !section.hasPrefix("device:") }
     func savedOrder(in section: String) -> [UUID] { section == "История" ? historyOrder : sectionOrders[collectionIdentity(section) ?? section] ?? [] }
     func hasManualOrder(in section: String) -> Bool { !savedOrder(in: section).isEmpty }
     func orderedRecords(in section: String) -> [Clip] {
@@ -1460,14 +1527,15 @@ import UniformTypeIdentifiers
             matches = (textMatches ?? []).compactMap { previous in
                 guard let current = records[previous.id], !current.deleted,
                       current.content?.stamp == previous.content?.stamp,
-                      current.title?.stamp == previous.title?.stamp else { return nil }
+                      current.title?.stamp == previous.title?.stamp,
+                      sectionSearch?.contains(current, filter: nil, now: now) != false else { return nil }
                 return current
             }
         } else if let textMatches {
             matches = textMatches
         } else {
             let search = currentTextSearch
-            matches = library.visible.filter(search.matches)
+            matches = library.visible.filter { sectionSearch?.contains($0, filter: nil, now: now) != false && search.matches($0) }
             textMatches = matches
         }
         let savedFilter = backgroundRule == nil ? selectedRule?.smartFilter : nil
@@ -1488,7 +1556,7 @@ import UniformTypeIdentifiers
         layoutAlternative = nil
         if result.isEmpty, textSearch, !searching, let alternate = currentTextSearch.alternate() {
             if alternateMatches == nil && !needsBackgroundSearch {
-                alternateMatches = library.visible.filter(alternate.matches)
+                alternateMatches = library.visible.filter { sectionSearch?.contains($0, filter: nil, now: now) != false && alternate.matches($0) }
             }
             if let alternateMatches {
                 result = scoped(alternateMatches)
@@ -1564,7 +1632,7 @@ import UniformTypeIdentifiers
         guard collections.contains(name) else { return }
         try clearSection(name)
         var candidate = collectionCatalog; try candidate.remove(collectionIdentity(name) ?? name, device: deviceID); try saveCatalog(candidate)
-        if section == name { section = "История"; selected = clips.first?.id }
+        if section == name { leaveMissingSection() }
     }
     func setDeviceHidden(_ id: String, hidden: Bool) throws {
         guard id != deviceID, !id.isEmpty, id.utf8.count <= 128 else { throw LentaError.message(L10n.tr("Этот Mac нельзя скрыть.")) }
@@ -1572,7 +1640,7 @@ import UniformTypeIdentifiers
         if hidden { next.insert(id) } else { next.remove(id) }
         guard next.count <= 1000 else { throw LentaError.message(L10n.tr("Слишком много скрытых устройств.")) }
         try secrets.set(JSONEncoder().encode(next),account:"hidden-devices"); hiddenDeviceIDs = next
-        if hidden && section == Self.deviceSection(id) { section = "История"; selected = clips.first?.id }
+        if hidden && section == Self.deviceSection(id) { leaveMissingSection() }
     }
     func saveDeviceName(_ input: String? = nil) throws {
         let name = (input ?? deviceName).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1950,23 +2018,38 @@ import UniformTypeIdentifiers
     @discardableResult func copy(_ clip: Clip, plain: Bool = false, background: Bool = false) -> Bool { copyRecords([clip], plain: plain, background: background) }
     @discardableResult func copyMarked(plain: Bool = false, background: Bool = false) -> Bool { copyRecords(markedClips, plain: plain, background: background) }
     @discardableResult func copyRecords(_ clips: [Clip], plain: Bool = false, background: Bool = false, separator: String = "\n\n") -> Bool {
+        writeRecords(clips, plain: plain, background: background, separator: separator) != nil
+    }
+
+    /// Return the change count owned by this write, before focus or history can change.
+    func writeRecords(_ clips: [Clip], plain: Bool, background: Bool, separator: String,
+                      expectedChangeCount: Int? = nil) -> Int? {
         let items: [NSPasteboardItem]
         do { items = try ClipboardTransfer.pasteboardItems(clips, plain: plain, separator: separator) }
-        catch { self.error = error.localizedDescription; return false }
+        catch { self.error = error.localizedDescription; return nil }
         let pb = pasteboard
         items.first?.setString("1", forType: NSPasteboard.PasteboardType("org.lenta.internal"))
         if clips.count == 1, clips.first?.content?.value.fingerprint == CardTextTools.transientFingerprint {
             items.first?.setString("1", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         }
+        if let expectedChangeCount, pb.changeCount != expectedChangeCount {
+            status = L10n.tr("Буфер изменился до вставки. Повторите команду.")
+            return nil
+        }
         pb.clearContents()
-        guard pb.writeObjects(items) else { error = L10n.tr("Не удалось записать содержимое в буфер обмена."); return false }
-        lastChange = pb.changeCount
+        guard pb.writeObjects(items) else { error = L10n.tr("Не удалось записать содержимое в буфер обмена."); return nil }
+        let writtenChange = pb.changeCount
+        guard pb.types?.contains(.init("org.lenta.internal")) == true, pb.changeCount == writtenChange else {
+            status = L10n.tr("Буфер изменился до вставки. Повторите команду.")
+            return nil
+        }
+        lastChange = writtenChange
         let now = Date()
         for (index, clip) in clips.enumerated() {
             let touch = Change.touch(now.addingTimeInterval(-Double(index) * 0.001))
             if background { requestChange(touch, clip: clip.id) } else { change(touch, clip: clip.id) }
         }
-        return true
+        return writtenChange
     }
 
     /// Renew authorization in place: never disconnect, migrate storage or clear the
@@ -2213,11 +2296,13 @@ import UniformTypeIdentifiers
                 // for unknown cards whose history has yet to download.
                 try merged.removeDeletedPins(in: session.replica, device: deviceID)
                 try saveCatalog(merged)
-                if let id = selectedCollection, !merged.isRemoved(id) { section = collectionName(id) }
+                if let id = selectedCollection {
+                    if !merged.isRemoved(id) { section = collectionName(id) }
+                    else if section != "История" { leaveMissingSection() }
+                }
                 for clip in replica.clips.values where !clip.deleted && clip.content != nil && merged.isRemoved(clip.collection?.value ?? "") {
                     try await session.changeAsync(.collection(""), clipID: clip.id)
                 }
-                if let id = selectedCollection, merged.isRemoved(id) { section = "История"; selected = clips.first?.id }
             } else { transport = nil }
             let report = try await session.synchronize(with: provider, transportCipher: transport) {
                 guard self.session === session, self.canUseGoogleDrive else { throw CancellationError() }
@@ -2632,13 +2717,28 @@ extension AppModel {
         temporaryStorage ? L10n.tr("Удалить навсегда") : L10n.tr("Удаление синхронизируется. На этом Mac записи останутся в корзине на 7 дней.")
     }
 
+    func inboxDeliveryIDs(for clipID: UUID) -> Set<UUID> {
+        let deliveries = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
+        return Set(deliveries.lazy.filter { $0.clip == clipID && !self.dismissedDeliveries.contains($0.id) }.map(\.id))
+    }
+
     func clearInbox() throws {
-        let current = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
         let shown = Set(inboxClips.map(\.id))
-        let hidden = Set(current.filter { shown.contains($0.clip) || dismissedDeliveries.contains($0.id) }.map(\.id))
+        let deliveries = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
+        try dismissInboxDeliveries(Set(deliveries.lazy.filter { shown.contains($0.clip) }.map(\.id)))
+    }
+
+    // Only hide the delivery occurrences shown when the menu opened. A later
+    // delivery of the same card has its own ID and must remain visible.
+    func dismissInboxDeliveries(_ ids: Set<UUID>) throws {
+        let current = collectionCatalog.organization?.deliveries(to: deviceID) ?? []
+        let hidden = Set(current.compactMap { ids.contains($0.id) || dismissedDeliveries.contains($0.id) ? $0.id : nil })
+        guard !hidden.isSubset(of: dismissedDeliveries) else { return }
         try secrets.set(JSONEncoder().encode(hidden), account: "dismissed-deliveries")
         dismissedDeliveries = hidden
         cachedSearch = nil
-        if section == Self.inbox { openSection("История") }
+        guard section == Self.inbox else { return }
+        if inboxClips.isEmpty { openSection("История") }
+        else { reconcileSearchSelection() }
     }
 }

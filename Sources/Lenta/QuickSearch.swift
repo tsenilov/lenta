@@ -167,7 +167,7 @@ enum RecordingPause {
 }
 
 enum QuickCommand: Equatable {
-    case paste, plain, preview, move(Int)
+    case paste, plain, cleanLink, preview, move(Int)
 
     static let previewKey = KeyBinding(code: 16, modifiers: NSEvent.ModifierFlags.command.rawValue, key: "Y")
 
@@ -346,7 +346,12 @@ struct QuickSearchView: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(selection.rows) { clip in
-                                row(clip, accent: style.accent, term: term, input: input, pending: pending)
+                                QuickSearchRow(clip: clip, selected: !pending && selection.id == clip.id,
+                                               accent: style.accent, term: term,
+                                               recognized: index.enabled ? index.entries[clip.id] : nil,
+                                               canPastePlain: plainPaste != nil) { command in
+                                    perform(command, on: clip, input: input)
+                                }
                             }
                         }.padding(7)
                     }
@@ -477,20 +482,56 @@ struct QuickSearchView: View {
         switch command {
         case .paste: paste(latest)
         case .plain: if latest.content?.value.supportsPlainText == true { plainPaste?(latest) }
+        case .cleanLink:
+            guard let content = latest.content?.value, let link = CleanLink.from(content) else { return }
+            plainPaste?(CardTextTools.temporaryCopy(of: latest, text: link))
         case .preview:
-            selection.id = latest.id
-            model.previewRequested?(latest)
+            model.previewRequested?(latest, selection.alternative ?? input.highlightTerm)
         case .move:
             selection.id = latest.id
         }
     }
+}
 
-    private func row(_ clip: Clip, accent: Color, term: String, input: Request, pending: Bool) -> some View {
-        let selected = !pending && selection.id == clip.id
+private struct QuickSearchRow: View {
+    let clip: Clip
+    let selected: Bool
+    let accent: Color
+    let term: String
+    let recognized: LocalTextIndex.Entry?
+    let canPastePlain: Bool
+    let perform: (QuickCommand) -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            pasteButton
+            Button { perform(.preview) } label: {
+                Image(systemName: "magnifyingglass").foregroundStyle(accent)
+                    .frame(width: 36, height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L10n.tr("Быстрый просмотр"))
+            .accessibilityLabel(L10n.tr("Быстрый просмотр"))
+            .opacity(selected || hovered ? 1 : 0)
+            .allowsHitTesting(selected || hovered)
+        }
+        .contentShape(Rectangle())
+        .background(selected ? accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .onHover { hovered = $0 }
+        .contextMenu {
+            if canPastePlain, let content = clip.content?.value, CleanLink.from(content) != nil {
+                Button(L10n.tr("Вставить чистую ссылку")) { perform(.cleanLink) }
+            }
+        }
+    }
+
+    private var pasteButton: some View {
         let content = clip.content?.value
         let origin = SearchExcerpt.sourceLabel(content?.source ?? "", query: term, contrast: contrast)
             + AttributedString(content.map { " · " + $0.deviceName } ?? "")
-        return Button { perform(.paste, on: clip, input: input) } label: {
+        return Button { perform(.paste) } label: {
             HStack(spacing: 10) {
                 Image(systemName: content?.kind == .image ? "photo" : content?.kind == .link ? "link" : "doc.text")
                     .foregroundStyle(accent).frame(width: 20).accessibilityHidden(true)
@@ -499,19 +540,17 @@ struct QuickSearchView: View {
                         .lineLimit(1).privacySensitive()
                         .accessibilityLabel(CardTextPreview(clip).accessibleName(content?.kind ?? .text))
                 } else {
-                    SearchExcerpt(clip: clip, query: term, recognized: index.enabled ? index.entries[clip.id] : nil,
-                                  showsFieldIcon: false)
+                    SearchExcerpt(clip: clip, query: term, recognized: recognized, showsFieldIcon: false)
                         .lineLimit(1).privacySensitive()
                 }
                 Spacer()
                 Text(origin)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 190, alignment: .trailing)
-            }.padding(.horizontal, 10).frame(height: 36).contentShape(Rectangle())
-                .background(selected ? accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            }.padding(.leading, 10).frame(height: 36).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityHint(L10n.tr("Вставить"))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityAction(named: Text(L10n.tr("Выбрать"))) { perform(.move(0), on: clip, input: input) }
-            .accessibilityAction(named: Text(L10n.tr("Быстрый просмотр"))) { perform(.preview, on: clip, input: input) }
+            .accessibilityAction(named: Text(L10n.tr("Выбрать"))) { perform(.move(0)) }
+            .accessibilityAction(named: Text(L10n.tr("Быстрый просмотр"))) { perform(.preview) }
     }
 }

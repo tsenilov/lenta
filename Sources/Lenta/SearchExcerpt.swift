@@ -31,6 +31,19 @@ struct SearchMatch: Sendable {
     let before, hit, after: String
     var cardSummary: String?
 
+    private static func range(in text: String, term: String) -> Range<String.Index>? {
+        guard !Task.isCancelled, !term.isEmpty else { return nil }
+        return text.localizedStandardRange(of: term)
+    }
+
+    // Use only the editor's body. A displayed excerpt may be clipped, redacted
+    // or taken from an entirely different representation of the card.
+    static func previewRange(in text: String, query: String) -> NSRange? {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let hit = range(in: text, term: term), !hit.isEmpty else { return nil }
+        return NSRange(hit, in: text)
+    }
+
     // Both search surfaces already show the application in a dedicated label.
     // Keep distinct card text in the body, without exposing URL parameters or
     // credentials. Inspect the complete token before clipping a long address.
@@ -54,7 +67,7 @@ struct SearchMatch: Sendable {
         guard !term.isEmpty, let content = clip.content?.value else { return nil }
 
         func match(_ value: String?, _ field: Field) -> Self? {
-            guard !Task.isCancelled, let value, let range = value.localizedStandardRange(of: term) else { return nil }
+            guard let value, let range = Self.range(in: value, term: term) else { return nil }
             let left = value[..<range.lowerBound].suffix(10)
             let right = value[range.upperBound...].prefix(64)
             var lower = left.startIndex

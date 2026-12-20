@@ -110,6 +110,7 @@ struct FullArchivePreferencesView: View {
         }
         Divider()
         Text(L10n.tr("Объединить с копией")).fontWeight(.medium).accessibilityAddTraits(.isHeader)
+            .settingsRow(L10n.tr("Объединить с копией"))
         PreferenceActions {
             Button(L10n.tr("На этом Mac…")) { chooseRestore() }.disabled(busy)
             Button(L10n.tr("Копии на Google Drive…")) {
@@ -121,12 +122,12 @@ struct FullArchivePreferencesView: View {
                         model.archiveStatus = L10n.tr("Резервных копий пока нет.")
                     }
                 }
-            }.disabled(!driveReady)
+            }.disabled(!driveReady).settingsRow(L10n.tr("Копии на Google Drive…"))
         }
         Divider()
         Button { confirmingForget = true } label: {
             PreferenceActionLabel(title: L10n.tr("Забыть сохранённый пароль копий"))
-        }.buttonStyle(.borderless).font(.callout).disabled(busy)
+        }.buttonStyle(.borderless).font(.callout).disabled(busy).settingsRow(L10n.tr("Забыть сохранённый пароль копий"))
     }
 
     private var passwordField: some View {

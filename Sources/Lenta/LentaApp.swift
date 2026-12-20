@@ -292,14 +292,14 @@ final class ClipboardPanel: NSPanel {
         quickSearchHotKey.action = { [weak self] in self?.toggleQuickSearch() }
         pauseHotKey.action = { [weak self] in self?.model.toggleRecording() }
         sequenceHotKey.action = { [weak self] in self?.pasteNextInHistory() }
-        model.previewRequested = { [weak self] clip in
+        model.previewRequested = { [weak self] clip, searchQuery in
             guard let self else { return }
             guard clip.content != nil, !self.previewController.resumeEditedDraft() else { return }
             let returnToSearch = self.quickSearch.isKeyWindow
             if returnToSearch { self.quickSearch.suspendForPreview(target: self.pasteTargetGeneration) }
             let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
             let generation = self.pasteTargetGeneration
-            self.previewController.show(clip, model: self.model, paste: { [weak self] item, plain in
+            self.previewController.show(clip, model: self.model, searchQuery: searchQuery, paste: { [weak self] item, plain in
                 guard let self, self.pasteTargetGeneration == generation,
                       !returnToSearch || (self.quickSearch.awaitingPreview && self.quickTargetValid),
                       let current = self.model.replica.clips[clip.id], !current.deleted,
@@ -355,7 +355,7 @@ final class ClipboardPanel: NSPanel {
                 }
             }
             if shortcuts.binding(.preview).matches(event), !(self.panel.firstResponder is NSTextView) {
-                if let selected = self.model.focusedClip { self.model.previewRequested?(selected) }; return nil
+                if let selected = self.model.focusedClip { self.model.previewRequested?(selected, self.model.effectiveSearchQuery) }; return nil
             }
             for action in [ShortcutAction.paste, .plainPaste] where shortcuts.binding(action).matches(event) {
                 if !event.isARepeat { self.pasteSelected(plain: action == .plainPaste) }; return nil
@@ -674,6 +674,8 @@ final class ClipboardPanel: NSPanel {
 
     private func pasteNextInHistory() {
         guard !sequenceDeliveryInFlight, !previewController.resumeEditedDraft() else { return }
+        let selectionID = model.sequenceSelectionID
+        let changeCount = model.pasteboard.changeCount
         if quickSearch.isVisible { quickSearch.dismiss() }
         else if !panel.isVisible { previousApp = NSWorkspace.shared.frontmostApplication }
         let targetGeneration = pasteTargetGeneration
@@ -682,28 +684,32 @@ final class ClipboardPanel: NSPanel {
             guard let self else { return }
             await self.model.captureAsync()
             self.sequenceDeliveryInFlight = false
-            guard targetGeneration == self.pasteTargetGeneration, !self.previewController.resumeEditedDraft() else { return }
+            guard targetGeneration == self.pasteTargetGeneration, !self.previewController.resumeEditedDraft(),
+                  self.model.sequenceRequestIsCurrent(selectionID: selectionID, changeCount: changeCount) else { return }
             guard let entry = self.model.prepareNextSequenceEntry(), let clip = self.model.replica.clips[entry.clipID] else {
                 self.model.status = L10n.tr("Последовательность закончена. Можно начать с последних заново."); return
             }
-            self.pasteRecords([clip], plain: false, sequenceEntryID: entry.id)
+            self.pasteRecords([clip], plain: false, sequenceEntryID: entry.id,
+                              initialChangeCount: selectionID == nil ? nil : changeCount)
         }
     }
     private func pasteSelected(plain: Bool = false) { pasteRecords(model.clipsForSelectedPaste,plain:plain) }
     func paste(_ clip: Clip, plain: Bool) { pasteRecords([clip],plain:plain) }
-    @discardableResult private func pasteRecords(_ clips: [Clip], plain: Bool, separator: String = "\n\n", sequenceEntryID: UUID? = nil) -> Bool {
+    @discardableResult private func pasteRecords(_ clips: [Clip], plain: Bool, separator: String = "\n\n", sequenceEntryID: UUID? = nil,
+                                                initialChangeCount: Int? = nil) -> Bool {
         pasteTask?.cancel()
         pasteNotice.dismiss()
-        guard model.copyRecords(clips, plain: plain, background: true, separator: separator) else { return false }
+        let board = model.pasteboard
+        guard let expectedChangeCount = model.writeRecords(clips, plain: plain, background: true, separator: separator,
+            expectedChangeCount: initialChangeCount ?? board.changeCount) else { return false }
         let fromSequence = sequenceEntryID != nil
         let target = previousApp.flatMap { app in
             app.isTerminated || app.activationPolicy != .regular ? nil : app
         }
         if fromSequence { sequenceDeliveryInFlight = true }
         panel.resignKey(); panel.orderOut(nil)
-        let expectedChangeCount = NSPasteboard.general.changeCount
         let delivery = PasteEventPoster.delivery(to:target,permission:model.pastePermission,window:previousWindow,
-                                                clipboardUnchanged:{ NSPasteboard.general.changeCount == expectedChangeCount })
+                                                clipboardUnchanged:{ board.changeCount == expectedChangeCount })
 
         pasteTask = Task { @MainActor [weak self] in
             let result = await delivery.deliver(to: target?.processIdentifier)
@@ -718,12 +724,12 @@ final class ClipboardPanel: NSPanel {
             case .permissionRequired:
                 await self.model.pastePermission.checkAgain(force: true)
                 guard !Task.isCancelled else { return }
-                guard NSPasteboard.general.changeCount == expectedChangeCount else { return }
+                guard board.changeCount == expectedChangeCount else { return }
                 self.pasteNotice.show(restart: self.model.pastePermission.restartNeeded) { [weak self] in
                     self?.showSettings(.general, showPasteOptions: true)
                 }
             default:
-                self.model.status = NSPasteboard.general.changeCount != expectedChangeCount
+                self.model.status = board.changeCount != expectedChangeCount
                     ? L10n.tr("Буфер изменился до вставки. Повторите команду.")
                     : L10n.tr("Скопировано · нажмите ⌘V в нужном приложении.")
             }
@@ -843,19 +849,26 @@ struct ClipboardView: View {
                     }.padding(.horizontal, 12).frame(minWidth: 150, maxWidth: .infinity).frame(height: 38)
                         .modifier(SearchBackground(style: style))
                     LibraryFilterButton(model: model)
+                    let selectionID = model.sequenceSelectionID
+                    let sequenceTitle = selectionID == nil ? L10n.tr("Вставлять историю с последних") : L10n.tr("Вставить следующее из очереди")
                     Menu {
-                        Button(L10n.tr("Вставлять историю с последних") + " · " + model.shortcuts.binding(.queueNext).title) { sequencePaste?() }
+                        Button(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title) {
+                            if selectionID == model.sequenceSelectionID { sequencePaste?() }
+                        }.disabled(selectionID != nil && model.sequenceRemaining == 0)
                         if let next = model.nextSequenceClip { Text(L10n.tr("Следующее: {0}", arguments:[String(next.displayTitle.prefix(80))])) }
                         if model.sequenceStarted {
                             Text(L10n.tr("Осталось {0} из {1}", arguments:[String(model.sequenceRemaining),String(model.sequenceTotal)]))
-                            Button(L10n.tr("Начать с последних заново")) { model.restartPasteSequence() }
+                            Button(selectionID != nil && model.sequenceRemaining > 0
+                                   ? L10n.tr("Отменить вставку по одной") : L10n.tr("Начать с последних заново")) {
+                                if selectionID == model.sequenceSelectionID { model.restartPasteSequence() }
+                            }
                         }
                     } label: {
                         Label(model.sequenceStarted ? "\(model.sequenceRemaining)" : "", systemImage:"clock.arrow.circlepath")
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         .accessibilityIdentifier("lenta.toolbar.sequence")
-                        .help(L10n.tr("Вставлять историю с последних") + " · " + model.shortcuts.binding(.queueNext).title)
-                        .accessibilityLabel(L10n.tr("Вставлять историю с последних"))
+                        .help(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title)
+                        .accessibilityLabel(sequenceTitle)
                     ViewThatFits(in: .horizontal) {
                         Text(L10n.tr("← → выбрать   {0} / {1}   {2} просмотр", arguments: [String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.slots).title), String(describing: model.shortcuts.binding(.preview).title)])).fixedSize(horizontal: true, vertical: false)
                         Text("← →   \(model.shortcuts.binding(.slots).title)   \(model.shortcuts.binding(.plainSlots).title)").fixedSize(horizontal: true, vertical: false)
@@ -919,9 +932,10 @@ struct ClipboardView: View {
                             Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
                         }
                     }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20).padding(.bottom, 4)
-                } else if model.isGlobalSearch {
-                    HStack {
-                        Text(L10n.tr("Все устройства") + " · " + (model.searching && model.clips.isEmpty ? "…" : String(model.clips.count)))
+                } else if model.hasPanelSearch {
+                    HStack(spacing: 6) {
+                        PanelSearchScope(model: model)
+                        Text(model.searching && model.clips.isEmpty ? "…" : String(model.clips.count)).monospacedDigit()
                         Spacer()
                         if model.filter.active {
                             Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
@@ -1083,8 +1097,8 @@ struct ClipboardView: View {
     }
     private func cardView(_ clip: Clip, index: Int, width: CGFloat, height: CGFloat?, highlighted: Bool) -> some View {
         let preview = {
-            model.focusCard(clip.id); searchFocused = false
-            model.previewRequested?(clip)
+            searchFocused = false
+            model.previewRequested?(clip, model.effectiveSearchQuery)
         }
         let markTitle = model.marked.contains(clip.id) ? L10n.tr("Снять выделение") : L10n.tr("Выделить карточку")
         let toggleMark = {
@@ -1147,6 +1161,13 @@ struct ClipboardView: View {
                                                 }
                                             }
                                             Divider()
+                                            if model.section == AppModel.inbox && !model.isGlobalSearch {
+                                                let deliveries = model.inboxDeliveryIDs(for: clip.id)
+                                                Button(L10n.tr("Убрать из входящих на этом Mac")) {
+                                                    do { try model.dismissInboxDeliveries(deliveries) }
+                                                    catch { model.error = error.localizedDescription }
+                                                }.disabled(deliveries.isEmpty)
+                                            }
                                             CardExclusionAction(model: model, id: clip.id)
                                             Button(L10n.tr("Удалить со всех устройств"), role: .destructive) {
                                                 let alert = NSAlert(); alert.messageText = L10n.tr("Удалить запись со всех устройств?")
@@ -1187,10 +1208,11 @@ struct ClipboardView: View {
     }
     private var searchLabel: String {
         if let rule = model.activeRule { return L10n.tr("Поиск в коллекции") + " · " + rule.name }
+        if model.sectionSearch != nil, let choice = model.sectionSearchChoice { return L10n.tr("Поиск") + " · " + choice.name }
         return L10n.tr("Поиск по всем устройствам и коллекциям")
     }
     private var emptyTitle: String {
-        if model.activeRule != nil || model.isGlobalSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
+        if model.activeRule != nil || model.hasPanelSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
         if model.section == "История" { return L10n.tr("Всё нужное — под рукой") }
         if model.section == "Избранное" { return L10n.tr("Избранное пока пусто") }
         if model.section == AppModel.frequent { return L10n.tr("Часто вставляю") }
@@ -1199,7 +1221,7 @@ struct ClipboardView: View {
     }
     private var emptyDescription: String {
         if model.filter.active { return L10n.tr("Измените тип, приложение или период копирования.") }
-        if model.isGlobalSearch || (model.activeRule != nil && !model.query.isEmpty) { return L10n.tr("Попробуйте другое слово или источник.") }
+        if model.hasPanelSearch || (model.activeRule != nil && !model.query.isEmpty) { return L10n.tr("Попробуйте другое слово или источник.") }
         if model.activeRule != nil { return L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически.") }
         if model.section == "История" { return model.paused ? L10n.tr("Нажмите «Начать запись» — аккаунт и интернет не нужны.") : L10n.tr("Копируйте текст, ссылки, изображения или PDF — они появятся здесь.") }
         if model.section == "Избранное" { return L10n.tr("Нажмите звезду на карточке или перетащите её на «Избранное».") }
@@ -1212,7 +1234,7 @@ struct ClipboardView: View {
             let compact = geometry.size.height < 150
             VStack(spacing: compact ? 8 : 12) {
                 if !compact {
-                    Image(systemName: model.activeRule != nil || model.isGlobalSearch || model.filter.active ? "magnifyingglass" : model.section == "Избранное" ? "star" : model.section == "История" || model.section.hasPrefix("device:") ? "rectangle.stack" : "folder")
+                    Image(systemName: model.activeRule != nil || model.hasPanelSearch || model.filter.active ? "magnifyingglass" : model.section == "Избранное" ? "star" : model.section == "История" || model.section.hasPrefix("device:") ? "rectangle.stack" : "folder")
                         .font(.system(size: 32)).foregroundStyle(.tertiary)
                 }
                 if let imageSearchNotice {
@@ -1231,7 +1253,7 @@ struct ClipboardView: View {
     }
     private var emptyActions: some View {
         HStack {
-            if model.activeRule != nil || model.isGlobalSearch || model.filter.active {
+            if model.activeRule != nil || model.hasPanelSearch || model.filter.active {
                 if model.filter.active { Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() } }
                 if !model.query.isEmpty { Button(L10n.tr("Сбросить поиск")) { model.query = "" } }
                 else if !model.filter.active, let rule = model.activeRule {

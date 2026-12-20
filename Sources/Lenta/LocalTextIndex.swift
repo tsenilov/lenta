@@ -377,7 +377,7 @@ struct OCRPreferencesView: View {
                         try index.clear()
                         error = ""
                     } catch { self.error = error.localizedDescription }
-                }
+                }.settingsRow(L10n.tr("Удалить распознанный индекс"))
             }
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.orange) }
         }

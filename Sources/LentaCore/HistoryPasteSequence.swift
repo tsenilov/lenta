@@ -1,7 +1,7 @@
 import Foundation
 
-/// A bounded, transient LIFO view of ordinary copy history. No capture mode or
-/// payload duplication. The prepared order stays fixed while pasting touches MRU.
+/// A bounded, transient sequence of recent copies or an explicit selection.
+/// The prepared order stays fixed while pasting touches MRU.
 public struct HistoryPasteSequence: Equatable, Sendable {
     private var recentCopies: [UUID] = []
     // Once full, overwrite the oldest occurrence and advance the ring head.
@@ -14,6 +14,8 @@ public struct HistoryPasteSequence: Equatable, Sendable {
     // At most maximumCount IDs are retained. Advancing a slice does not
     // shift the remaining entries or copy its backing storage.
     private var pending: ArraySlice<PasteQueue.Entry> = []
+    /// Remains set even when exhausted, so a hotkey cannot fall through to history.
+    public private(set) var selectionID: UUID?
     public private(set) var started = false
     public private(set) var total = 0
     public var remaining: Int { pending.count }
@@ -21,9 +23,20 @@ public struct HistoryPasteSequence: Equatable, Sendable {
     public init() {}
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.started == rhs.started && lhs.total == rhs.total && lhs.pending == rhs.pending
+        lhs.selectionID == rhs.selectionID && lhs.started == rhs.started && lhs.total == rhs.total && lhs.pending == rhs.pending
             && lhs.recentCopies.count == rhs.recentCopies.count
             && lhs.recentCopiesNewestFirst.elementsEqual(rhs.recentCopiesNewestFirst)
+    }
+
+    /// Replacing the whole selection invalidates pending requests, even if the
+    /// user picked the same cards again. Leave recent copy occurrences intact.
+    public mutating func startSelection(_ orderedIDs: [UUID]) -> Bool {
+        guard (2...PasteQueue.maximumCount).contains(orderedIDs.count) else { return false }
+        selectionID = UUID()
+        pending = orderedIDs.map { PasteQueue.Entry(clipID: $0) }[...]
+        total = pending.count
+        started = true
+        return true
     }
 
     public mutating func observedCopy(_ id: UUID) {
@@ -60,5 +73,5 @@ public struct HistoryPasteSequence: Equatable, Sendable {
         guard pending.first?.id == entryID else { return }
         pending.removeFirst()
     }
-    public mutating func restart() { pending = []; started = false; total = 0 }
+    public mutating func restart() { pending = []; selectionID = nil; started = false; total = 0 }
 }

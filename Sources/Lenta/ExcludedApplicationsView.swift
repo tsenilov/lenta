@@ -59,13 +59,14 @@ struct ExcludedApplicationsView: View {
                 HStack {
                     Button { chooseApplications() } label: {
                         Label(L10n.tr("Добавить приложение…"), systemImage: "plus")
-                    }
+                    }.settingsRow(L10n.tr("Добавить приложение…"))
                     Spacer(minLength: 4)
                     Button { draft = value; message = ""; expanded = true } label: {
                         Image(systemName: "square.and.pencil").frame(width: 20, height: 20)
                     }.buttonStyle(.plain).foregroundStyle(.secondary)
                         .accessibilityLabel(L10n.tr("Ввести идентификаторы вручную"))
                         .help(L10n.tr("Ввести идентификаторы вручную"))
+                        .settingsRow(L10n.tr("Ввести идентификаторы вручную"))
                 }
             }
             if !message.isEmpty && !expanded {

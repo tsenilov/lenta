@@ -14,9 +14,9 @@ struct PastePreferencesView: View {
             status
             PreferenceActions {
                 primaryAction
-                checkButton
+                checkButton.settingsRow(L10n.tr("Проверить доступ"))
                 if !permission.allowed {
-                    Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }
+                    Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
                 }
             }
             recoveryStatus
@@ -29,10 +29,10 @@ struct PastePreferencesView: View {
             }
             Divider()
             PreferenceActions {
-                Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }
-                Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }.settingsRow(L10n.tr("Копировать диагностику"))
+                Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }.settingsRow(L10n.tr("Показать Lenta в Finder"))
             }
-            resetButton
+            resetButton.settingsRow(L10n.tr("Сбросить разрешение только Lenta"))
         }
         .onAppear { permission.refresh() }
         .onReceive(timer) { _ in permission.refresh() }
@@ -56,10 +56,10 @@ struct PastePreferencesView: View {
             Button(L10n.tr("Перезапустить Lenta")) { permission.restartApplication() }
                 .buttonStyle(.borderedProminent)
         } else if !permission.allowed {
-            Button(L10n.tr("Разрешить автовставку…")) { permission.requestAccess() }
+            Button(L10n.tr("Разрешить автовставку…")) { permission.requestAccess() }.settingsRow(L10n.tr("Разрешить автовставку…"))
                 .buttonStyle(.borderedProminent)
         } else {
-            Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }
+            Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
         }
     }
 

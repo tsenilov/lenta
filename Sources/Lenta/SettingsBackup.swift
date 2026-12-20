@@ -177,13 +177,13 @@ struct BackupPreferencesView: View {
             }
             Divider()
             PreferenceActions {
-                Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }
-                Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
+                Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
+                Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }.settingsRow(L10n.tr("Копии на Google Drive…"))
             }.disabled(!driveReady)
             Divider()
             PreferenceActions {
-                Button(L10n.tr("Выгрузить в файл…")) { export() }
-                Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }
+                Button(L10n.tr("Выгрузить в файл…")) { export() }.settingsRow(L10n.tr("Выгрузить в файл…"))
+                Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }.settingsRow(L10n.tr("Восстановить из файла…"))
             }
             Text(L10n.tr("Не отправляйте файл настроек другим людям. Он содержит имя Mac и список исключений."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

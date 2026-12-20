@@ -26,7 +26,7 @@ struct MousePreferencesView: View {
                 .toggleStyle(.switch)
                 .accessibilityLabel(L10n.tr("Управление прокруткой мыши"))
                 .accessibilityHint(status)
-                .help(scrollingHelp)
+                .help(scrollingHelp).settingsRow(L10n.tr("Управление прокруткой мыши"))
 
                 if mouse.enabled && !PastePermission.Snapshot.read().allowed {
                     Button {
@@ -35,7 +35,7 @@ struct MousePreferencesView: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
                     } label: {
                         PreferenceActionLabel(title: L10n.tr("Открыть Универсальный доступ…"))
-                    }
+                    }.settingsRow(L10n.tr("Открыть Универсальный доступ…"))
                 }
             }
             SettingsCard(L10n.tr("Параметры колеса"), icon: "slider.horizontal.3", help: [
@@ -52,7 +52,7 @@ struct MousePreferencesView: View {
                     wheelSettings
                 }.disabled(!mouse.smooth)
                 Divider()
-                Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }
+                Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }.settingsRow(L10n.tr("По умолчанию"))
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
             SettingsCard(L10n.tr("Исключения для мыши"), icon: "app.badge", help: L10n.tr("В этих приложениях колесо остаётся системным. Выберите их по имени; изменения сохраняются сразу.")) {
@@ -81,6 +81,6 @@ struct MousePreferencesView: View {
                     .monospacedDigit().foregroundStyle(.secondary).fixedSize()
             }
             Slider(value: value, in: range).accessibilityLabel(title).accessibilityValue(formatted)
-        }
+        }.settingsRow(title)
     }
 }

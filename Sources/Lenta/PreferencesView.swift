@@ -22,6 +22,7 @@ struct PreferencesView: View {
     @State private var retention = RetentionSelection()
     @State private var settingsQuery = ""
     @State private var jump: SettingsDestination.Jump?
+    @State private var availableRows = Set<SettingsDestination.Row>()
     @FocusState private var finding: Bool
 
     var body: some View {
@@ -65,6 +66,14 @@ struct PreferencesView: View {
         .sheet(isPresented: $showingStorage) { StorageManagementView(model: model) }
     }
 
+    // Conditional actions may be hidden (for example, when signed out).
+    // Only the rows currently rendered can receive the highlight.
+    private var destination: SettingsDestination? {
+        guard var target = jump?.target, target.page == page else { return nil }
+        if let row = target.rowID, !availableRows.contains(row) { target.row = nil }
+        return target
+    }
+
     private var detailPane: some View {
         ScrollViewReader { reader in
             ScrollView {
@@ -81,19 +90,23 @@ struct PreferencesView: View {
                         storage
                         FullArchivePreferencesView(model: model)
                         BackupPreferencesView(model: model)
-                    case .updates: UpdatePreferencesView(updater: model.updates).id(L10n.tr("Обновления"))
+                    case .updates: UpdatePreferencesView(updater: model.updates)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
                     .background(ThinScrollbars(identifier: "lenta.settings.content"))
             }
-            .environment(\.settingsHighlight, jump?.target.page == .updates
-                ? "Lenta \(model.updates.currentVersion)" : jump?.target.heading)
+            .onPreferenceChange(SettingsRowsKey.self) { availableRows = $0 }
+            .environment(\.settingsHighlight, destination)
             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
             .task(id: jump) {
                 guard let ticket = jump, ticket.target.page == page else { return }
                 await Task.yield()
                 guard !Task.isCancelled, jump == ticket else { return }
-                reader.scrollTo(ticket.target.heading, anchor: .top)
+                if let row = destination?.rowID {
+                    reader.scrollTo(row, anchor: .center)
+                } else {
+                    reader.scrollTo(ticket.target.heading, anchor: .top)
+                }
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled, jump == ticket { jump = nil }
             }
@@ -203,7 +216,7 @@ struct PreferencesView: View {
                 L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю."),
                 L10n.tr("Сохранять повторные копии отдельно") + ". " + L10n.tr("Если выключить, повторное копирование поднимет прежнюю карточку в начало истории. Если включить, появится ещё одна карточка.")
             ]) {
-                LoginItemPreference()
+                LoginItemPreference().settingsRow(L10n.tr("Запускать Lenta при входе в систему"))
                 Divider()
                 recording
                 Divider()
@@ -220,11 +233,11 @@ struct PreferencesView: View {
                     Spacer()
                     Text(height)
                         .monospacedDigit().foregroundStyle(.secondary)
-                }
+                }.settingsRow(L10n.tr("Высота панели"))
                 HStack {
                     Slider(value: $model.panelPercent, in: 25...50).accessibilityLabel(L10n.tr("Высота панели")).accessibilityValue(height)
                     Button { model.resetPanelSize() } label: { Image(systemName: "arrow.counterclockwise") }
-                        .help(L10n.tr("Размер по умолчанию")).accessibilityLabel(L10n.tr("Размер по умолчанию"))
+                        .help(L10n.tr("Размер по умолчанию")).accessibilityLabel(L10n.tr("Размер по умолчанию")).settingsRow(L10n.tr("Размер по умолчанию"))
                 }
                 Divider()
                 HotCornerPreferences(model: model)
@@ -253,8 +266,8 @@ struct PreferencesView: View {
             if !model.historyOrder.isEmpty {
                 SettingsCard(L10n.tr("История"), icon: "clock", help: L10n.tr("Ручной порядок сохраняется при переключении сортировки. Новые записи появляются первыми.")) {
                     PreferenceActions {
-                        Button(L10n.tr("Показывать историю по новизне")) { model.resetHistoryOrder() }
-                        Button(L10n.tr("Вернуть мою сортировку")) { model.restoreManualOrder(in: "История") }
+                        Button(L10n.tr("Показывать историю по новизне")) { model.resetHistoryOrder() }.settingsRow(L10n.tr("Показывать историю по новизне"))
+                        Button(L10n.tr("Вернуть мою сортировку")) { model.restoreManualOrder(in: "История") }.settingsRow(L10n.tr("Вернуть мою сортировку"))
                     }
                 }
             }
@@ -275,6 +288,7 @@ struct PreferencesView: View {
         .accessibilityHint(model.pauseUntil.map {
             L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale))
         } ?? "")
+        .settingsRow(L10n.tr("Записывать историю"))
         if let failure = model.storageWarning ?? model.fatalError {
             Text(failure).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
             Button(L10n.tr("Повторить сохранение на диск")) {
@@ -370,21 +384,21 @@ struct PreferencesView: View {
         } else if auth.connected {
             if model.sharedFolderNeedsConsent {
                 Button(L10n.tr("Доверять этой папке")) { Task { await model.approveSharedFolder() } }
-                    .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
+                    .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Доверять этой папке"))
             } else if let pending = model.pendingDriveLocation, pending.folderID != nil {
                 Button { Task { await model.chooseDriveFolder(join: true) } } label: {
                     PreferenceActionLabel(title: L10n.tr("Подключить «{0}» на этом Mac…", arguments: [pending.name]))
                 }.buttonStyle(.borderedProminent).disabled(googleBusy)
             } else {
                 Button(model.syncing ? L10n.tr("Обмен…") : L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }
-                    .buttonStyle(.borderedProminent).disabled(googleBusy)
+                    .buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
             }
         } else if auth.configured {
             if auth.needsFreshSignIn {
                 caption(L10n.tr("Войдите снова в прежний Google-аккаунт. Локальная история сохранена."))
             }
             Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
-                .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
+                .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Войти через Google"))
         } else {
             Link(L10n.tr("Для входа через Google установите официальную версию Ленты."),
                  destination: URL(string: "https://github.com/tsenilov/lenta/releases/latest")!)
@@ -434,6 +448,7 @@ struct PreferencesView: View {
             }
             .accessibilityLabel(L10n.tr("Общие настройки на всех Mac"))
             .accessibilityIdentifier("lenta.settings.shared")
+            .settingsRow(L10n.tr("Общие настройки на всех Mac"))
             if !model.sharesSettings {
                 caption(L10n.tr("Настройки этого Mac не передаются другим устройствам."))
             } else if !auth.connected {
@@ -467,6 +482,7 @@ struct PreferencesView: View {
                         if model.canUseGoogleDrive { Task { await model.synchronize() } }
                     } catch { feedback(error.localizedDescription, error: true) }
                 }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
+                .settingsRow(L10n.tr("Сохранить имя Mac"))
             }
             SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
                 if model.canUseGoogleDrive {
@@ -477,14 +493,14 @@ struct PreferencesView: View {
                     }
                     Button { Task { await model.chooseDriveFolder() } } label: {
                         PreferenceActionLabel(title: L10n.tr("Синхронизировать конкретную папку…"))
-                    }.disabled(googleBusy)
+                    }.disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать конкретную папку…"))
                     if model.pendingDriveLocation?.folderID != nil && !model.sharedFolderNeedsConsent {
                         Button(L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }.disabled(googleBusy)
                     }
                 } else {
                     caption(L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска»."))
                     Button { connectGoogle(selectFolder: true) } label: { PreferenceActionLabel(title: L10n.tr("Подключить с выбором папки…")) }
-                        .disabled(googleBusy || model.temporaryStorage)
+                        .disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Подключить с выбором папки…"))
                 }
                 if !model.sharedFolderNeedsConsent && model.pairingReview == nil { trustWarning }
             }.disabled(!canConfigureDrive)
@@ -519,9 +535,9 @@ struct PreferencesView: View {
                 PreferenceActions {
                     if model.canUseGoogleDrive {
                         Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Переподключить Google Drive…")) }
-                            .disabled(googleBusy || model.temporaryStorage)
+                            .disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Переподключить Google Drive…"))
                     }
-                    googleDisconnectButton
+                    googleDisconnectButton.settingsRow(L10n.tr("Отключить"))
                 }
             }
         }
@@ -640,7 +656,7 @@ struct PreferencesView: View {
                     Label(keyboardError.message, systemImage: "exclamationmark.triangle")
                         .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-            }
+            }.settingsRow(action.title)
         }
     }
 
@@ -723,7 +739,7 @@ struct PreferenceControl<Control: View>: View {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
                 control().frame(maxWidth: .infinity, alignment: .trailing)
             }
-        }
+        }.settingsRow(title)
     }
 }
 

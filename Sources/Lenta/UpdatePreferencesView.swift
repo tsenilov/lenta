@@ -13,7 +13,7 @@ struct UpdatePreferencesView: View {
         if updater.channelEnabled {
             updateControls
         } else {
-            SettingsCard("Lenta \(updater.currentVersion)", icon: "desktopcomputer") {
+            SettingsCard("Lenta \(updater.currentVersion)", icon: "desktopcomputer", searchHeading: L10n.tr("Обновления")) {
                 LabeledContent(L10n.tr("Обновления"), value: updater.status)
             }
         }
@@ -21,7 +21,7 @@ struct UpdatePreferencesView: View {
 
     private var updateControls: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsCard("Lenta \(updater.currentVersion)", icon: badge.symbol, help: schedule) {
+            SettingsCard("Lenta \(updater.currentVersion)", icon: badge.symbol, help: schedule, searchHeading: L10n.tr("Обновления")) {
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         status.fixedSize()
@@ -76,7 +76,7 @@ struct UpdatePreferencesView: View {
                     .accessibilityHint(updater.installHint)
             } else if !busy {
                 Button(L10n.tr("Проверить обновления")) { Task { await updater.check() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent).settingsRow(L10n.tr("Проверить обновления"))
             }
             if updater.canCancelUpdate {
                 Button(L10n.tr("Отменить")) { updater.cancelCurrentUpdate() }.keyboardShortcut(.cancelAction)

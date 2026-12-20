@@ -332,7 +332,7 @@ final class RegressionTests: XCTestCase {
         defer { board.releaseGlobally() }
         let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "drag-ui")
         var previews = 0
-        model.previewRequested = { _ in previews += 1 }
+        model.previewRequested = { _, _ in previews += 1 }
         let ids = (0..<3).map { _ in UUID() }
         for (index, id) in ids.enumerated() {
             var value = content("Native drag card \(index)"); value.copiedAt = Date(timeIntervalSince1970: Double(index + 1))

@@ -8,7 +8,14 @@ struct SettingsDestination: Identifiable, Equatable {
     let page: PreferencesView.Page
     let heading: String
     let label: String
-    var id: String { page.rawValue + "/" + heading }
+    var row: String?
+    var id: String { page.rawValue + "/" + heading + "/" + (row ?? "") }
+
+    struct Row: Hashable {
+        let heading: String
+        let label: String
+    }
+    var rowID: Row? { row.map { Row(heading: heading, label: $0) } }
 
     struct Jump: Equatable {
         let target: SettingsDestination
@@ -18,14 +25,16 @@ struct SettingsDestination: Identifiable, Equatable {
     private struct Group {
         let page: PreferencesView.Page
         let heading: String
-        let labels: [String]
+        let labels: [(key: String, title: String)]
+        let titles: [String]
         let words: String
 
         init(_ page: PreferencesView.Page, _ title: String, _ labels: [String], _ aliases: String = "") {
             self.page = page
             heading = L10n.tr(title)
-            self.labels = labels.map { L10n.tr($0) }
-            words = ([heading, L10n.tr(page.rawValue), aliases, title] + self.labels + labels)
+            self.labels = labels.map { ($0, L10n.tr($0)) }
+            titles = [heading, title, page.rawValue, L10n.tr(page.rawValue)]
+            words = (titles + [aliases] + self.labels.map { $0.title } + labels)
                 .joined(separator: " ").lowercased()
         }
     }
@@ -47,20 +56,20 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.sync, "Папка Google Drive", ["Синхронизировать конкретную папку…", "Подключить с выбором папки…"], "folder"),
         Group(.sync, "Хранилище устройств", [], "устройства скрыть devices"),
         Group(.privacy, "Запись истории", ["Записывать историю"], "пауза pause recording"),
-        Group(.privacy, "Исключённые приложения", [], "исключения пароли exclusions passwords"),
+        Group(.privacy, "Исключённые приложения", ["Добавить приложение…", "Ввести идентификаторы вручную"], "исключения пароли exclusions passwords"),
         Group(.privacy, "Поиск по фотографиям", ["Находить текст внутри изображений", "Удалить распознанный индекс"],
             "ocr распознавание картинок фото screenshot"),
         Group(.mouse, "Прокрутка", ["Управление прокруткой мыши", "Открыть Универсальный доступ…"], "scroll"),
         Group(.mouse, "Параметры колеса", ["Реверс колеса мыши", "Плавная прокрутка колесом", "Скорость колеса",
             "Минимальный шаг колеса", "Плавность колеса", "По умолчанию"], "инверсия направление wheel smooth speed"),
-        Group(.mouse, "Исключения для мыши", [], "приложения exclusions"),
-        Group(.keyboard, "В любом приложении", ShortcutAction.allCases.filter { $0.global }.map(\.title),
+        Group(.mouse, "Исключения для мыши", ["Добавить приложение…", "Ввести идентификаторы вручную"], "приложения exclusions"),
+        Group(.keyboard, "В любом приложении", ShortcutAction.allCases.filter { $0.global }.map(\.titleKey),
               "горячие клавиши сочетания shortcuts hotkeys"),
-        Group(.keyboard, "В открытой ленте", ShortcutAction.allCases.filter { !$0.global }.map(\.title),
+        Group(.keyboard, "В открытой ленте", ShortcutAction.allCases.filter { !$0.global }.map(\.titleKey),
               "горячие клавиши сочетания слоты поиск и просмотр вставка shortcuts hotkeys"),
         Group(.data, "Хранение на этом Mac", ["Хранить историю", "Лимит обычной истории", "Без лимита", "Бессрочно", "Сутки", "Неделю", "Месяц",
-            "Три месяца", "Год", "Обычные записи", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…", "Дубликаты"],
-            "срок хранения автоочистка корзина лимит удаление retention trash storage duplicates"),
+            "Три месяца", "Год", "Обычные записи", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…"],
+            L10n.tr("Дубликаты") + " дубликаты срок хранения автоочистка корзина лимит удаление retention trash storage duplicates"),
         Group(.data, "Архив истории", ["Каждый день на Google Drive", "Полная резервная копия", "Объединить с копией",
             "Забыть сохранённый пароль копий", "Создать копию", "Копии на Google Drive…"], "экспорт импорт восстановление backup restore"),
         Group(.data, "Только настройки", ["Каждый день на Google Drive", "Создать копию сейчас", "Копии на Google Drive…",
@@ -68,20 +77,42 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.updates, "Обновления", ["Проверять автоматически", "Проверить обновления"], "версия автопроверка updates version")
     ]
 
+    // Picker values and accessibility descriptions lead to the owning control.
+    private static let controls = [
+        "Диагностика доступа": "Проверить доступ",
+        "Бессрочно": "Хранить историю", "Сутки": "Хранить историю", "Неделю": "Хранить историю",
+        "Месяц": "Хранить историю", "Три месяца": "Хранить историю", "Год": "Хранить историю",
+        "Без лимита": "Лимит обычной истории", "Очистить историю сейчас": "Обычные записи",
+        "Место на диске и корзина…": "Управление диском", "Создать копию": "Полная резервная копия"
+    ]
+
     static func results(_ query: String, manualOrder: Bool = true) -> [Self] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let term = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !term.isEmpty else { return [] }
         func find(_ text: String) -> [Self] {
             let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
-            let hits: [Self] = groups.compactMap { group in
+            var hits: [Self] = []
+            for group in groups {
                 guard manualOrder || group.page != .general || group.heading != L10n.tr("История"),
-                      tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { return nil }
-                let match = group.labels.first { $0.localizedStandardContains(text) }
-                // The diagnosis itself is generated only when the user runs the check.
-                let label = match == L10n.tr("Диагностика доступа") ? L10n.tr("Проверить доступ") : match
-                return Self(page: group.page, heading: group.heading, label: label ?? group.heading)
+                      tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { continue }
+                let matches = group.labels.filter { $0.key.localizedStandardContains(text) || $0.title.localizedStandardContains(text) }
+                let exact = matches.filter { $0.key.localizedCaseInsensitiveCompare(text) == .orderedSame ||
+                                             $0.title.localizedCaseInsensitiveCompare(text) == .orderedSame }
+                let broad = group.titles.contains { $0.localizedStandardContains(text) } ||
+                            (tokens.count == 1 && matches.count > 1)
+                var seen = Set<String>()
+                if !exact.isEmpty || !broad {
+                    for match in (exact.isEmpty ? matches : exact) {
+                        let row = L10n.tr(controls[match.key] ?? match.key)
+                        guard seen.insert(row).inserted else { continue }
+                        let label = match.key == "Диагностика доступа" ? row : match.title
+                        hits.append(Self(page: group.page, heading: group.heading, label: label, row: row))
+                    }
+                }
+                if seen.isEmpty {
+                    hits.append(Self(page: group.page, heading: group.heading, label: group.heading))
+                }
             }
-            // Prefer a visible setting over a synonym on a different page.
             return hits.sorted { left, right in
                 left.label.localizedStandardContains(text) && !right.label.localizedStandardContains(text)
             }
@@ -93,10 +124,10 @@ struct SettingsDestination: Identifiable, Equatable {
 }
 
 private struct SettingsHighlightKey: EnvironmentKey {
-    static let defaultValue: String? = nil
+    static let defaultValue: SettingsDestination? = nil
 }
 extension EnvironmentValues {
-    var settingsHighlight: String? {
+    var settingsHighlight: SettingsDestination? {
         get { self[SettingsHighlightKey.self] }
         set { self[SettingsHighlightKey.self] = newValue }
     }

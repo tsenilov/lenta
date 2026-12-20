@@ -16,6 +16,7 @@ import LentaCore
     @Published private(set) var replacementError: String?
     private var snapshot: String?
     private var search: Task<Void, Never>?
+    private var initialMatch: Task<Void, Never>?
     private var invalidated = false
     private static let highlightLimit = 500
     // Bound both the result buffer and the number of Foundation searches on dense text.
@@ -23,15 +24,42 @@ import LentaCore
 
     init(editor: NSTextView) { self.editor = editor }
 
-    deinit { search?.cancel() }
+    deinit { search?.cancel(); initialMatch?.cancel() }
 
     func invalidate() {
         invalidated = true
+        clearInitialMatch()
         search?.cancel()
         search = nil
     }
 
+    /// One temporary decoration, independent of the Find/Replace query and selection.
+    func revealInitialMatch(in text: String, query: String, isCurrent: @escaping () -> Bool) {
+        guard !invalidated, !visible, !query.isEmpty else { return }
+        clearInitialMatch()
+        initialMatch = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) {
+                SearchMatch.previewRange(in: text, query: query)
+            }
+            let hit = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, let self, let hit, isCurrent(), !editor.hasMarkedText(),
+                  editor.selectedRange() == NSRange(location: 0, length: 0),
+                  editor.string.utf8.elementsEqual(text.utf8) else { return }
+            paint(hit, current: true)
+            editor.scrollRangeToVisible(hit)
+        }
+    }
+
+    func clearInitialMatch() {
+        guard let initialMatch else { return }
+        initialMatch.cancel()
+        self.initialMatch = nil
+        editor.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: editor.fullRange)
+    }
+
     func show(replacing: Bool = false) {
+        clearInitialMatch()
         self.replacing = replacing
         visible = true
         focusRequest += 1

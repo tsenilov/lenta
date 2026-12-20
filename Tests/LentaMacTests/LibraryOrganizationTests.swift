@@ -167,6 +167,51 @@ final class LibraryOrganizationTests: XCTestCase {
         }
     }
 
+    @MainActor func testOneInboxDismissalIsLocalSurvivesRestartAndAllowsRedelivery() async throws {
+        try await fixture { sender, root, board in
+            let home = root.appendingPathComponent("receiver")
+            let receiver = AppModel(testDirectory: home, pasteboard: board, deviceID: "right")
+            let cloud = AccountCloud()
+            for model in [sender, receiver] { model.provider = cloud; model.auth.connected = true }
+            let first = add("first", to: sender, kind: .text)
+            let other = add("other", to: sender, kind: .text)
+            let count = board.changeCount
+            await sender.synchronize()
+            await receiver.synchronize()
+            await sender.synchronize()
+            for id in [first, other] { try sender.sendCard(id, to: receiver.deviceID) }
+            await sender.synchronize()
+            await receiver.synchronize()
+            receiver.openSection(AppModel.inbox)
+            XCTAssertEqual(Set(receiver.clips.map(\.id)), [first, other])
+            let old = receiver.inboxDeliveryIDs(for: first)
+            XCTAssertEqual(old.count, 1)
+            receiver.markAll()
+            let catalog = receiver.collectionCatalog
+            try receiver.dismissInboxDeliveries(old)
+            XCTAssertEqual(receiver.collectionCatalog, catalog)
+            XCTAssertEqual(receiver.clips.map(\.id), [other])
+            XCTAssertEqual(receiver.marked, [other])
+            XCTAssertEqual(receiver.clipsForSelectedPaste.map(\.id), [other])
+            XCTAssertEqual(Set(receiver.library.visible.map(\.id)), [first, other])
+            let reopened = AppModel(testDirectory: home, pasteboard: board, deviceID: "right")
+            XCTAssertEqual(reopened.inboxClips.map(\.id), [other])
+            await receiver.synchronize()
+            await sender.synchronize()
+            XCTAssertEqual(Set(sender.library.visible.map(\.id)), [first, other])
+            try sender.sendCard(first, to: receiver.deviceID)
+            await sender.synchronize()
+            await receiver.synchronize()
+            try receiver.dismissInboxDeliveries(old)
+            XCTAssertEqual(Set(receiver.clips.map(\.id)), [first, other])
+            XCTAssertTrue(old.isDisjoint(with: receiver.inboxDeliveryIDs(for: first)))
+            for id in [first, other] { try receiver.dismissInboxDeliveries(receiver.inboxDeliveryIDs(for: id)) }
+            XCTAssertTrue(receiver.inboxClips.isEmpty)
+            XCTAssertEqual(receiver.section, "История")
+            XCTAssertEqual(board.changeCount, count)
+        }
+    }
+
     @MainActor func testNamesPinsAndInboxSyncWithoutChangingClipboard() async throws {
         try await fixture { left, root, board in
             let rightPath = root.appendingPathComponent("right")
@@ -333,6 +378,66 @@ final class LibraryOrganizationTests: XCTestCase {
                 else { await model.captureAsync(sourceApplication: nil) }
                 XCTAssertEqual(model.library.visible.count, [1, 1, 2, 3][index])
             }
+        }
+    }
+
+    @MainActor func testMarkedQueueFromSearchSurvivesClearingQueryAndSelection() async throws {
+        try await fixture { model, _, board in
+            let ticket = "ICE 714"
+            add("ICE 721 · Hamburg", to: model, kind: .text)
+            for value in ["Berlin Hbf", "08:45", "A-217"] {
+                add(ticket + " · " + value, to: model, source: "Tickets", kind: .text)
+            }
+            model.query = ticket
+            let ordered = model.clips.map(\.id)
+            XCTAssertEqual(ordered.count, 3)
+            let previous = board.changeCount
+            model.markAll()
+            model.startMarkedSequence()
+            XCTAssertEqual(model.sequenceRemaining, 3)
+            if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
+                model.sidebarCollapsed = true
+                let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
+                try await render(panel, name: "marked-sequence", width: 1060, height: 384)
+            }
+            model.query = ""
+            XCTAssertTrue(model.marked.isEmpty)
+            XCTAssertEqual(board.changeCount, previous)
+            for id in ordered {
+                let entry = try XCTUnwrap(model.prepareNextSequenceEntry())
+                XCTAssertEqual(entry.clipID, id)
+                model.finishSequenceEntry(entry.id)
+            }
+            XCTAssertNil(model.prepareNextSequenceEntry())
+        }
+    }
+
+    @MainActor func testScopedPanelPreservesIdentityAndNeverBroadensAfterDeletion() async throws {
+        try await fixture { model, _, _ in
+            let name = L10n.language == .ru ? "Билеты" : "Tickets"
+            let term = L10n.language == .ru ? "Берлин" : "Berlin"
+            try model.createCollection(name)
+            let identity = try XCTUnwrap(model.collectionIdentity(name))
+            let id = add("🚆  " + term + " · 08:45", to: model, kind: .text)
+            XCTAssertTrue(model.change(.collection(identity), clip: id))
+            add(term + " · 11:15", to: model, kind: .text)
+            model.query = term
+            XCTAssertEqual(model.clips.count, 2)
+            model.searchCurrentSection(true)
+            XCTAssertEqual(model.clips.map(\.id), [id])
+            if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
+                model.sidebarCollapsed = false
+                let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
+                try await render(panel, name: "section-search", width: 992, height: 360)
+            }
+            try model.renameCollection(name, to: "Trips")
+            XCTAssertEqual(model.sectionSearch, .collection(identity))
+            XCTAssertEqual(model.clips.map(\.id), [id])
+            try model.deleteCollection("Trips")
+            XCTAssertNil(model.sectionSearch)
+            XCTAssertEqual(model.section, "История")
+            XCTAssertTrue(model.query.isEmpty)
+            XCTAssertNil(model.previousSearch)
         }
     }
 

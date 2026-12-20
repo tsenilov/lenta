@@ -24,11 +24,12 @@ struct KeyBinding: Codable, Equatable {
 
 enum ShortcutAction: String, CaseIterable, Codable {
     case open, quickSearch, favorites, pause, queueNext, paste, plainPaste, preview, search, sidebar, slots, plainSlots
-    var title: String {
-        switch self { case .open: return L10n.tr("Открыть ленту"); case .favorites: return L10n.tr("Открыть избранное"); case .pause: return L10n.tr("Пауза / продолжить запись")
-        case .quickSearch: return L10n.tr("Быстрый поиск")
-        case .queueNext: return L10n.tr("Начать с последней карточки"); case .paste: return L10n.tr("Вставить выбранное"); case .plainPaste: return L10n.tr("Вставить обычным текстом"); case .preview: return L10n.tr("Быстрый просмотр")
-        case .search: return L10n.tr("Перейти к поиску"); case .sidebar: return L10n.tr("Свернуть / развернуть левое меню"); case .slots: return L10n.tr("Вставить слот 1–9"); case .plainSlots: return L10n.tr("Слот 1–9 обычным текстом") }
+    var title: String { L10n.tr(titleKey) }
+    var titleKey: String {
+        switch self { case .open: return "Открыть ленту"; case .favorites: return "Открыть избранное"; case .pause: return "Пауза / продолжить запись"
+        case .quickSearch: return "Быстрый поиск"
+        case .queueNext: return "Начать с последней карточки"; case .paste: return "Вставить выбранное"; case .plainPaste: return "Вставить обычным текстом"; case .preview: return "Быстрый просмотр"
+        case .search: return "Перейти к поиску"; case .sidebar: return "Свернуть / развернуть левое меню"; case .slots: return "Вставить слот 1–9"; case .plainSlots: return "Слот 1–9 обычным текстом" }
     }
     var global: Bool { [.open, .quickSearch, .favorites, .pause, .queueNext].contains(self) }
     var initial: KeyBinding {

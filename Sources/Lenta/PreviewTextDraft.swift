@@ -121,6 +121,7 @@ import LentaCore
     }
 
     func textDidChange(_ notification: Notification) {
+        find.clearInitialMatch()
         if error != nil { error = nil }
         if find.visible { find.refresh(scroll: false) }
         refreshColors(immediate: false)

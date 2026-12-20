@@ -19,7 +19,8 @@ import LentaCore
     }
 
     func registerCloseHandler(_ handler: @escaping () -> Void) { onClose = handler }
-    func show(_ clip: Clip, model: AppModel, paste: @escaping (Clip, Bool) throws -> Void,
+    func show(_ clip: Clip, model: AppModel, searchQuery: String = "",
+              paste: @escaping (Clip, Bool) throws -> Void,
               onClose: @escaping () -> Void = {}) {
         guard let content = clip.content?.value, !resumeEditedDraft() else { return }
         currentDraft?.invalidate()
@@ -63,6 +64,11 @@ import LentaCore
         if let draft {
             window?.contentView?.layoutSubtreeIfNeeded()
             window?.makeFirstResponder(draft.editor)
+            draft.find.revealInitialMatch(in: content.text, query: searchQuery) { [weak model] in
+                guard let current = model?.replica.clips[clip.id], !current.deleted else { return false }
+                return current.content?.stamp == clip.content?.stamp &&
+                    current.content?.value.fingerprint == content.fingerprint
+            }
         }
     }
     func windowWillClose(_ notification: Notification) {

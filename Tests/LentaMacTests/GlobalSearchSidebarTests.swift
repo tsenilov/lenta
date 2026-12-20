@@ -376,6 +376,53 @@ final class GlobalSearchSidebarTests: XCTestCase {
         }
     }
 
+    @MainActor func testSectionSearchRestrictsBothLayoutsAndLateOCR() async throws {
+        for background in [false, true] {
+            try await withOCRSearch { model, index, gate, started in
+                if background { insertUnrelatedCards(256, in: model) }
+                let inside = UUID(), outside = UUID(), image = UUID()
+                for (id, value) in [(inside, "привет"), (outside, "ghbdtn")] {
+                    XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: value, source: "Fixture",
+                        deviceName: "Mac", fingerprint: id.uuidString)), clip: id))
+                }
+                XCTAssertTrue(model.change(.collection("Work"), clip: inside))
+                XCTAssertTrue(model.change(.insert(ClipContent(kind: .image, text: "Scan", source: "Fixture",
+                    deviceName: "Mac", fingerprint: "scan", representations: ["public.png": Data([1])])), clip: image))
+                model.openSection("Work")
+                model.query = "ghbdtn"
+                try await waitForSearch(model)
+                XCTAssertEqual(model.clips.map(\.id), [outside])
+                model.markAll()
+                model.searchCurrentSection(true)
+                XCTAssertTrue(model.marked.isEmpty)
+                XCTAssertFalse(model.canReorderCards)
+                if background { XCTAssertTrue(model.clipsForSelectedPaste.isEmpty) }
+                try await waitForSearch(model)
+                XCTAssertEqual(model.clips.map(\.id), [inside])
+                XCTAssertEqual(model.effectiveSearchQuery, "привет")
+                model.query = "needle"
+                index.enabled = true
+                index.schedule(model.library.visible)
+                await fulfillment(of: [started], timeout: 3)
+                try await waitForSearch(model)
+                XCTAssertNil(model.incompleteImageSearchNotice)
+                try await finishOCR(gate, index)
+                XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+                model.searchCurrentSection(false)
+                try await waitForSearch(model)
+                XCTAssertEqual(model.clips.map(\.id), [image])
+                model.searchCurrentSection(true)
+                model.searchCurrentSection(false)
+                model.searchCurrentSection(true)
+                try await waitForSearch(model)
+                XCTAssertTrue(model.clips.isEmpty)
+                model.query = ""
+                XCTAssertNil(model.sectionSearch)
+                XCTAssertEqual(model.clips.map(\.id), [inside])
+            }
+        }
+    }
+
     @MainActor func testSearchCrossesDevicesFavoritesAndCollectionsWithoutDuplicateCards() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -390,6 +437,14 @@ final class GlobalSearchSidebarTests: XCTestCase {
             a.section = section; a.query = "needle"
             XCTAssertEqual(Set(a.clips.map(\.id)),Set([local,remote])); XCTAssertEqual(a.clips.count,2)
             XCTAssertFalse(a.canReorderCards,"Global results must not overwrite the current section's manual order")
+            a.filter.source = "Test"
+            a.searchCurrentSection(true)
+            XCTAssertFalse(a.isGlobalSearch)
+            XCTAssertEqual(a.clips.map(\.id), [section == AppModel.deviceSection("b") ? remote : local])
+            a.searchCurrentSection(false)
+            XCTAssertEqual(a.query, "needle")
+            XCTAssertEqual(a.filter.source, "Test")
+            XCTAssertEqual(Set(a.clips.map(\.id)), [local, remote])
         }
         a.query = ""; a.section = "История"; XCTAssertEqual(a.clips.map(\.id),[local])
         a.section = AppModel.deviceSection("b"); XCTAssertEqual(a.clips.map(\.id),[remote])

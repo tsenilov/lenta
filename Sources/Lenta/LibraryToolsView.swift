@@ -19,7 +19,7 @@ struct LibraryFilterButton: View {
             Divider()
             if let rule = model.activeRule {
                 Button(L10n.tr("Изменить условия…")) { model.editingRule = rule }
-            } else {
+            } else if model.sectionSearch == nil {
                 Button(L10n.tr("Сохранить как умную коллекцию…")) { model.beginSmartCollection() }
                     .disabled(!model.filter.active && !model.isGlobalSearch)
             }
@@ -47,6 +47,10 @@ struct SelectionToolsView: View {
             Button(L10n.tr("Скопировать")) { _ = model.copyMarked(background: true) }
             Menu(L10n.tr("Действия")) {
                 let cards = model.markedClips
+                if cards.count > 1 {
+                    Button(L10n.tr("Вставлять по одной")) { model.startMarkedSequence() }
+                        .accessibilityIdentifier("lenta.selection.sequence")
+                }
                 if let pasteSeparated, cards.count > 1, cards.count <= 256,
                    cards.allSatisfy({ $0.content?.value.supportsPlainText == true }) {
                     let ids = cards.map(\.id)
@@ -94,7 +98,10 @@ struct SelectionToolsView: View {
                 }
             }.fixedSize()
             Spacer()
-            Text(L10n.tr("⌘V — вместе · перетаскивание — группой")).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+            Text(model.sequenceSelectionID != nil && model.sequenceRemaining > 0
+                 ? L10n.tr("Перейдите в нужное поле и нажмите {0}", arguments: [model.shortcuts.binding(.queueNext).title])
+                 : L10n.tr("⌘V — вместе · перетаскивание — группой"))
+                .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
             Button { model.marked = [] } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel(L10n.tr("Снять выделение")).help(L10n.tr("Снять выделение"))
         }.font(.system(size: 11)).controlSize(.small).padding(.horizontal, 20).padding(.vertical, 5)
     }

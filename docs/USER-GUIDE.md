@@ -90,7 +90,7 @@ A regular mouse wheel over the card viewport scrolls it horizontally; over the
 sidebar it scrolls the whole destination list vertically. Trackpad axes remain native.
 The optional mouse module’s own smoothed wheel frames also follow this routing.
 
-Available settings are visible on their pages. Press **⌘F** to focus the local search in the left pane. Selecting a result opens and highlights its group. Escape clears the search.
+Available settings are visible on their pages. Press **⌘F** to focus the local search in the left pane. Type “plain text”, choose the paste action or slots 1–9 with the arrow keys and press **Return**. The matching row is highlighted without starting shortcut recording. General queries still lead to groups. Escape clears the search.
 
 Hover over **?** next to a settings group for a short tip. Click **?** for the full explanation. Press Esc or click outside to close it.
 
@@ -183,17 +183,19 @@ explicitly deleting a card; read the confirmation for the chosen action.
 
 **⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings. Use the scope menu to search everywhere, in favorites, in a regular or smart collection, or in a device’s history. Matches are highlighted.
 
-Press **⌘Y** to preview a result. Close the preview to return to your search. **⇧↵** pastes plain text by default and follows the binding in Shortcuts.
+Hover over a result and click the magnifying glass, or press **⌘Y** for the selected card. If the match is in the text, preview scrolls to it and highlights it. **⌘↵** pastes the full text unless you select a passage yourself. Close the preview to return to your search. **⇧↵** pastes plain text by default and follows the binding in Shortcuts.
+
+Right-click a supported URL with tracking parameters and choose **Paste clean link**. The original card stays intact. **Return** still pastes the original URL.
 
 If there are no direct matches, search tries the other keyboard layout, Russian or English. Your typed query stays unchanged.
 
-Search spans all loaded histories, favorites and collections. Each card appears once.
+Search spans all loaded histories, favorites and collections. Each card appears once. Click the current collection, Favorites or Mac next to **Everywhere** to narrow results without retyping. Clearing the query restores the default scope. In a smart collection, your query refines the saved rule.
 Select a section to clear the query or use the arrow in the search field to restore it.
 Long text searches run in the background even in small libraries.
 
 The filter menu restricts type, source app and copy period (all/day/week/month).
 Active filters remain effective until reset. With no query, they narrow the
-selected section; with a query, they narrow global results. OCR matches are
+selected section. During search they apply within the chosen scope. OCR matches are
 included only if the local OCR index is enabled and the card has been indexed.
 
 If an image within the search filters still needs OCR, Lenta shows
@@ -233,6 +235,8 @@ shows the number of cards. Text is a joined fragment; image/file groups carry
 multiple native drag items. Internal drops retain all selected card identities.
 The selection toolbar still supports favorites, collections and explicit deletion.
 Bulk deletion includes selected favorites, asks for confirmation and synchronizes.
+
+To fill several fields, select 2–1,000 cards and choose **Actions → Paste one at a time**. Cards follow their order on screen. Focus the first field and press **⌃⌘B**, then move to the next field and repeat. Use the sequential paste menu to check the next card, see how many remain or cancel. Copying in another app resets the sequence.
 
 **Sequential paste is a separate global shortcut: ⌃⌘B by default**, customizable in
 Shortcuts settings. Copy normally; no collection mode needs enabling. Copy A, B, C,
@@ -313,7 +317,7 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history stays available offline.
 
-Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Clearing the inbox keeps the original cards. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
+Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
 Local features work without Google. To sync, name the Mac and connect the same
 Google account on each device. On first enrollment, keep the new Mac and at least

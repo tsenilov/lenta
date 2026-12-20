@@ -62,6 +62,55 @@ struct SettingsHelpContent: View {
     }
 }
 
+private struct SettingsHeadingKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+private extension EnvironmentValues {
+    var settingsHeading: String {
+        get { self[SettingsHeadingKey.self] }
+        set { self[SettingsHeadingKey.self] = newValue }
+    }
+}
+
+struct SettingsRowsKey: PreferenceKey {
+    static let defaultValue = Set<SettingsDestination.Row>()
+    static func reduce(value: inout Set<SettingsDestination.Row>, nextValue: () -> Set<SettingsDestination.Row>) {
+        value.formUnion(nextValue())
+    }
+}
+
+private struct SettingsRow: ViewModifier {
+    let label: String
+    @Environment(\.settingsHeading) private var heading
+    @Environment(\.settingsHighlight) private var highlight
+    @Environment(\.settingsTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AccessibilityFocusState private var found
+
+    func body(content: Content) -> some View {
+        let row = SettingsDestination.Row(heading: heading, label: label)
+        let selected = highlight?.rowID == row
+        content
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: theme.controlRadius)
+                        .strokeBorder(ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast).accent, lineWidth: 2)
+                        .padding(-3).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .accessibilityFocused($found)
+            .onChange(of: selected, initial: true) { if selected { found = true } }
+            .preference(key: SettingsRowsKey.self, value: [row])
+            .id(row)
+    }
+}
+
+extension View {
+    func settingsRow(_ label: String) -> some View { modifier(SettingsRow(label: label)) }
+}
+
 struct SettingsCard<Content: View>: View {
     @Environment(\.settingsHighlight) private var highlight
     @AccessibilityFocusState private var found
@@ -69,12 +118,14 @@ struct SettingsCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     private let title: String
+    private let searchHeading: String?
     private let icon: String
     private let help: String?
     private let content: Content
 
-    init(_ title: String, icon: String, help: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, icon: String, help: String? = nil, searchHeading: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.searchHeading = searchHeading
         self.icon = icon
         self.help = help
         self.content = content()
@@ -86,6 +137,8 @@ struct SettingsCard<Content: View>: View {
 
     var body: some View {
         let style = ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast)
+        let heading = searchHeading ?? title
+        let selected = highlight?.heading == heading && highlight?.row == nil
         let shape = RoundedRectangle(cornerRadius: theme.cardRadius * 0.75, style: .continuous)
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
@@ -93,7 +146,7 @@ struct SettingsCard<Content: View>: View {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($found)
                     .onChange(of: highlight, initial: true) {
-                        if highlight == title { found = true }
+                        if selected { found = true }
                     }
                 Spacer(minLength: 0)
                 if let help { SettingsHelp(title: title, message: help) }
@@ -101,15 +154,16 @@ struct SettingsCard<Content: View>: View {
             .font(theme.typeface(13, weight: .semibold)).frame(minHeight: 22)
             .padding(.horizontal, 3)
             VStack(alignment: .leading, spacing: 8) { content }
+                .environment(\.settingsHeading, heading)
                 .font(theme.typeface(13, weight: .regular))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14).padding(.vertical, 11)
                 .background(style.surface, in: shape)
-                .overlay(shape.strokeBorder(highlight == title ? style.accent : style.border,
-                                            lineWidth: highlight == title ? 2 : 1).allowsHitTesting(false))
+                .overlay(shape.strokeBorder(selected ? style.accent : style.border,
+                                            lineWidth: selected ? 2 : 1).allowsHitTesting(false))
         }
         .toggleStyle(.switch)
-        .id(title)
+        .id(heading)
     }
 }
 
@@ -125,5 +179,6 @@ struct SettingsSwitch: View {
         }
         .toggleStyle(.switch).accessibilityLabel(title).accessibilityHint(hint)
         .help(hint.isEmpty ? title : hint)
+        .settingsRow(title)
     }
 }
