@@ -10,6 +10,33 @@ final class CardPreviewTests: XCTestCase {
         return try XCTUnwrap(replica.clips[id])
     }
 
+    func testInvalidTextRepresentationFallsBackToPlainTextInCompositePreview() throws {
+        let content = ClipContent(kind: .text, text: "original", source: "fixture", deviceName: "test",
+            fingerprint: "mixed", representations: ["public.utf8-plain-text": Data([0x61, 0xff])],
+            additionalItems: [ClipItem(representations: [:], text: "second")])
+        XCTAssertEqual(CardTextPreview(try clip(content)).body, "original\nsecond")
+    }
+
+    @MainActor func testRestartClearsAbandonedOCRButLeavesLiveSaveAndOtherFiles() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try LocalSecretStore(directory: dir)
+        let data = Data("fixture".utf8)
+        let live = try await store.stage(data, account: "ocr-index")
+        let abandoned = dir.appendingPathComponent(".ocr-write-" + UUID().uuidString)
+        let other = dir.appendingPathComponent(".ocr-write-other")
+        for file in [abandoned, other] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]))
+        }
+        let link = dir.appendingPathComponent(".ocr-write-" + UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+        let reopened = try LocalSecretStore(directory: dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+        XCTAssertEqual(try Data(contentsOf: link), data)
+        try live.publish()
+        XCTAssertEqual(try reopened.get("ocr-index"), data)
+    }
+
     @MainActor func testLongUnicodePreviewLimitsAndInvalidation() throws {
         let source = String(repeating: "猫", count: 100_000)
         var item = try clip(ClipContent(kind: .text, text: source, source: "fixture",
@@ -55,7 +82,7 @@ final class CardPreviewTests: XCTestCase {
         let staged = try await store.stage(Data("second".utf8), account: key)
         try staged.publish()
         XCTAssertEqual(try store.get(key), Data("second".utf8))
-        let residue = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".write-") }
+        let residue = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix(".write-") || $0.hasPrefix(".ocr-write-") }
         XCTAssertTrue(residue.isEmpty)
     }
 }

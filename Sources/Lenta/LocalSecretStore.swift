@@ -50,6 +50,7 @@ import LentaCore
             try PrivateFile.write(key, to: keyURL, createOnly: true)
         }
         cipher = try Vault(rawKey: key)
+        PrivateFile.clearAbandonedOCR(in: directory, root: root)
     }
     private func url(_ account: String) throws -> URL {
         guard !account.isEmpty, account.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
@@ -132,9 +133,30 @@ private enum PrivateFile {
         try staged.publish(createOnly: createOnly)
     }
 
+    private static let ocrPrefix = ".ocr-write-"
+
+    // A staged OCR save holds an exclusive lock from creation until publication
+    // or discard. Never reclaim a live save, user files or ordinary key writes.
+    static func clearAbandonedOCR(in directory: URL, root: Int32) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+        for name in names where name.hasPrefix(ocrPrefix) {
+            let suffix = String(name.dropFirst(ocrPrefix.count))
+            guard UUID(uuidString: suffix)?.uuidString == suffix else { continue }
+            let fd = openat(root, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK)
+            guard fd >= 0 else { continue }
+            defer { Darwin.close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o7777 == 0o600 else { continue }
+            _ = unlinkat(root, name, 0)
+        }
+    }
+
     static func stage(_ data: Data, to url: URL, sync: Bool = false) throws -> StagedSecret {
-        let tmp = url.deletingLastPathComponent().appendingPathComponent(".write-" + UUID().uuidString)
-        let fd = Darwin.open(tmp.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        let ocr = url.lastPathComponent == "ocr-index.secret"
+        let tmp = url.deletingLastPathComponent().appendingPathComponent((ocr ? ocrPrefix : ".write-") + UUID().uuidString)
+        let flags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW
+        let fd = Darwin.open(tmp.path, ocr ? flags | O_EXLOCK | O_NONBLOCK : flags, 0o600)
         guard fd >= 0 else { throw failure }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var prepared = false
@@ -144,9 +166,9 @@ private enum PrivateFile {
         try secure(fd)
         try handle.write(contentsOf: data)
         if sync { try handle.synchronize() }
-        try handle.close()
+        if !ocr { try handle.close() }
         prepared = true
-        return StagedSecret(temp: tmp, destination: url)
+        return StagedSecret(temp: tmp, destination: url, lock: ocr ? handle : nil)
     }
 }
 
@@ -155,7 +177,10 @@ final class StagedSecret: Sendable {
     private let temp: URL
     private let destination: URL
 
-    fileprivate init(temp: URL, destination: URL) {
+    private let lock: FileHandle?
+
+    fileprivate init(temp: URL, destination: URL, lock: FileHandle?) {
+        self.lock = lock
         self.temp = temp
         self.destination = destination
     }
@@ -166,5 +191,6 @@ final class StagedSecret: Sendable {
         guard renamex_np(temp.path, destination.path, createOnly ? UInt32(RENAME_EXCL) : 0) == 0 else {
             throw PrivateFile.failure
         }
+        try lock?.close()
     }
 }

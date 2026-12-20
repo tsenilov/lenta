@@ -36,13 +36,15 @@ struct CardTextPreview {
 
         var parts = [String]()
         var remaining = Self.budget
-        func add(_ string: String?, _ representations: [String: Data]) {
+        func add(_ string: String?, _ representations: [String: Data], fallback: String? = nil) {
             if !parts.isEmpty { remaining -= 1 }
             guard remaining > 0 else { return }
             let snippet: String
             if let string { snippet = Self.prefix(string, limit: remaining) }
             else if let bytes = representations["public.utf8-plain-text"] {
-                snippet = Self.decode(bytes.prefix(remaining))
+                let decoded = bytes.count <= remaining
+                    ? String(data: bytes, encoding: .utf8) : Self.decode(bytes.prefix(remaining))
+                snippet = decoded ?? fallback ?? ""
             } else { return }
             if !snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 parts.append(snippet)
@@ -50,7 +52,7 @@ struct CardTextPreview {
             }
         }
         let primary: String? = [.text, .link, .code].contains(content.kind) ? text : nil
-        add(content.representations["public.utf8-plain-text"] == nil ? primary : nil, content.representations)
+        add(content.representations["public.utf8-plain-text"] == nil ? primary : nil, content.representations, fallback: primary)
         for part in (content.additionalItems ?? []).prefix(128) {
             guard remaining > 1 else { break }
             add(part.text, part.representations)
@@ -61,10 +63,10 @@ struct CardTextPreview {
 
     private static func prefix(_ value: String, limit: Int) -> String {
         if value.utf8.count <= limit { return value }
-        return decode(value.utf8.prefix(limit))
+        return decode(value.utf8.prefix(limit)) ?? ""
     }
 
-    private static func decode<Bytes: Collection>(_ bytes: Bytes) -> String where Bytes.Element == UInt8 {
+    private static func decode<Bytes: Collection>(_ bytes: Bytes) -> String? where Bytes.Element == UInt8 {
         // A byte boundary can fall in the middle of a Unicode scalar.
         var data = Array(bytes)
         for _ in 0..<4 {
@@ -72,7 +74,7 @@ struct CardTextPreview {
             if data.isEmpty { break }
             data.removeLast()
         }
-        return ""
+        return nil
     }
 }
 
