@@ -22,6 +22,7 @@ import LentaCore
         }
         window?.title = clip.title?.value ?? (content.supportsPlainText ? L10n.tr("Быстрый просмотр") : content.text)
         let draft = PreviewTextDraft(clip)
+        (window as? QuickPreviewWindow)?.find = draft?.find
         window?.contentView = NSHostingView(rootView: ThemedPreview(model: model) { [weak self] theme in
             ClipPreviewView(theme: theme, content: content, copy: {
                 guard let draft else { _ = model.copy(clip, background: true); return }
@@ -89,15 +90,18 @@ struct ClipPreviewView: View {
                         .accessibilityAddTraits(liveText ? .isSelected : [])
                         .help(L10n.tr("Выделить текст на изображении"))
                 }
-                Button(L10n.tr("Скопировать"), action: copy)
-                if draft != nil, let paste {
-                    Button(L10n.tr("Вставить"), action: paste)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .buttonStyle(.borderedProminent)
-                        .help(L10n.tr("Вставить") + " (⌘↩)")
+                if let draft, let paste {
+                    PreviewTextActions(draft: draft, copy: copy, paste: paste)
+                } else {
+                    Button(L10n.tr("Скопировать"), action: copy)
                 }
                 Button { fullscreen() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }.accessibilityLabel(L10n.tr("На весь экран")).help(L10n.tr("На весь экран"))
-                Button(L10n.tr("Закрыть"), action: close).keyboardShortcut(.cancelAction)
+                if draft != nil {
+                    Button(action: close) { Image(systemName: "xmark") }
+                        .accessibilityLabel(L10n.tr("Закрыть")).help(L10n.tr("Закрыть"))
+                } else {
+                    Button(L10n.tr("Закрыть"), action: close).keyboardShortcut(.cancelAction)
+                }
             }.padding(12)
                 .background(theme == .system ? Color.clear : style.surface)
             Divider()
@@ -106,6 +110,7 @@ struct ClipPreviewView: View {
                     .font(.caption).foregroundStyle(.orange).padding(10)
             }
             if let draft {
+                PreviewFindBar(find: draft.find)
                 PreviewTextEditor(draft: draft, theme: theme).frame(maxWidth: .infinity, maxHeight: .infinity)
                 PreviewDraftError(draft: draft)
             } else if content.isComposite {
@@ -125,7 +130,9 @@ struct ClipPreviewView: View {
         }.frame(minWidth: 400, minHeight: 260).background(style.canvas)
             .tint(theme == .system ? nil : style.accent)
             .environment(\.locale, L10n.locale)
-            .onExitCommand(perform: close)
+            .onExitCommand {
+                if let find = draft?.find, find.visible { find.close() } else { close() }
+            }
             .onKeyPress(.space) {
                 guard draft == nil else { return .ignored }
                 close()
@@ -216,6 +223,23 @@ final class FittedPreviewImageView: NSView {
 }
 
 private final class QuickPreviewWindow: NSWindow {
+    weak var find: PreviewFind?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let find, event.type == .keyDown {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if modifiers == .command, event.keyCode == 3 {
+                find.show()
+                return true
+            }
+            if find.visible, event.keyCode == 5, modifiers == .command || modifiers == [.command, .shift] {
+                find.step(backwards: modifiers.contains(.shift))
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, [UInt16(49), 53].contains(event.keyCode), event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty {
             if let text = firstResponder as? NSTextView, text.isEditable,
@@ -223,7 +247,11 @@ private final class QuickPreviewWindow: NSWindow {
                 super.sendEvent(event)
                 return
             }
-            if !event.isARepeat { close() }; return
+            if !event.isARepeat {
+                if event.keyCode == 53, let find, find.visible { find.close() }
+                else { close() }
+            }
+            return
         }
         super.sendEvent(event)
     }

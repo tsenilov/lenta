@@ -341,7 +341,7 @@ import UniformTypeIdentifiers
         openingSection = true
         defer { openingSection = false }
         if isGlobalSearch { previousSearch = query }
-        let clearFilter = section.hasPrefix("device:@smart/") || name == Self.inbox || smartCollection(in: name) != nil
+        let clearFilter = section.hasPrefix("device:@smart/") || name == Self.inbox || name == Self.frequent || smartCollection(in: name) != nil
         section = name
         query = ""
         if clearFilter { filter = ClipFilter() }
@@ -366,6 +366,10 @@ import UniformTypeIdentifiers
     @Published var syncing = false
     @Published private(set) var revision = 0 {
         didSet {
+            if needsUsagePruning {
+                needsUsagePruning = false
+                if pasteUsage.prune(replica.clips) { savePasteUsage() }
+            }
             historySearchIndex = HistorySearchIndex()
             cachedSearch = nil
             scheduleOCRUpdate()
@@ -828,7 +832,10 @@ import UniformTypeIdentifiers
         session.snapshotCommitted = { [weak self] record in
             self?.cachedSearch = nil
             self?.cachedLibrary?.apply(record)
-            if record.unavailableForPaste { self?.prunePasteSequence() }
+            if record.unavailableForPaste {
+                self?.needsUsagePruning = true
+                self?.prunePasteSequence()
+            }
         }
         session.editCleanupFailed = { [weak self] error in
             self?.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription])
@@ -1190,6 +1197,8 @@ import UniformTypeIdentifiers
         textIndex.useStore(store, prepared: ocr)
         rawKey = key; vault = nextVault; session = loaded; temporaryStorage = false; storageWarning = nil
         observe(loaded)
+        pasteUsage = (try? store.get(PasteUsage.account).map { try PasteUsage(data: $0) }) ?? PasteUsage()
+        needsUsagePruning = true
         cachedLibrary = library
         fatalError = nil; error = nil
         paused = shouldPause
@@ -1214,7 +1223,46 @@ import UniformTypeIdentifiers
         status = L10n.tr("Временная история · до выхода из приложения")
     }
 
+    static let frequent = "device:@frequent"
+    private var pasteUsage = PasteUsage()
+    private var needsUsagePruning = false
+    var frequentClips: [Clip] {
+        let records = replica.clips
+        return pasteUsage.frequent.compactMap { id in
+            guard let clip = records[id], !clip.deleted, clip.content != nil else { return nil }
+            return clip
+        }
+    }
+
+    func recordPasted(_ ids: [UUID]) {
+        let records = replica.clips
+        let live = ids.filter { records[$0]?.deleted == false && records[$0]?.content != nil }
+        guard !live.isEmpty else { return }
+        objectWillChange.send()
+        pasteUsage.record(live)
+        cachedSearch = nil
+        savePasteUsage()
+    }
+
+    func resetPasteUsage() {
+        do { if !temporaryStorage { try secrets.remove(PasteUsage.account) } }
+        catch { self.error = error.localizedDescription; return }
+        objectWillChange.send()
+        pasteUsage = PasteUsage()
+        cachedSearch = nil
+        if section == Self.frequent { openSection("История") }
+    }
+
+    private func savePasteUsage() {
+        guard !temporaryStorage else { return }
+        do {
+            if let data = try pasteUsage.encoded { try secrets.set(data, account: PasteUsage.account) }
+            else { try secrets.remove(PasteUsage.account) }
+        } catch { self.error = error.localizedDescription }
+    }
+
     func records(in section: String) -> [Clip] {
+        if section == Self.frequent { return frequentClips }
         if section == Self.inbox { return inboxClips }
         if section.hasPrefix("device:@smart/") { return library.visible }
         if section == "История" { return library.devices[deviceID] ?? [] }

@@ -2,12 +2,16 @@ import AppKit
 import SwiftUI
 import LentaCore
 
-/// One in-memory editor per preview. Only read the full text on Copy or Paste.
+/// One in-memory editor per preview. Decorations never enter the pasteboard or undo history.
 @MainActor final class PreviewTextDraft: NSObject, ObservableObject, NSTextViewDelegate {
     private let original: Clip
     private let undo = UndoManager()
     let scroll = NSTextView.scrollableTextView()
     let editor: NSTextView
+    let find: PreviewFind
+    private var coloring: Task<Void, Never>?
+    @Published private(set) var hasSelection = false
+    @Published private(set) var language: PreviewSyntax.Language?
     @Published private(set) var error: String?
 
     init?(_ clip: Clip) {
@@ -17,6 +21,7 @@ import LentaCore
               let textView = scroll.documentView as? NSTextView else { return nil }
         original = clip
         editor = textView
+        find = PreviewFind(editor: textView)
         super.init()
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
@@ -34,7 +39,8 @@ import LentaCore
         editor.setAccessibilityLabel(L10n.tr("Редактировать копию…"))
         editor.textContainerInset = NSSize(width: 19, height: 22)
         editor.textColor = .textColor
-        if content.kind == .code {
+        language = PreviewSyntax.detect(content.text)
+        if content.kind == .code || language != nil {
             editor.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
             editor.isHorizontallyResizable = true
             editor.textContainer?.widthTracksTextView = false
@@ -48,10 +54,11 @@ import LentaCore
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         editor.delegate = self
         editor.allowsUndo = true
+        if language != nil { refreshColors(immediate: true) }
     }
 
     func applyFont(_ theme: LentaTheme) {
-        guard original.content?.value.kind != .code else { return }
+        guard !editor.isHorizontallyResizable else { return }
         let system = NSFont.systemFont(ofSize: 16)
         let font: NSFont
         switch theme {
@@ -64,16 +71,54 @@ import LentaCore
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? { undo }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        let selection = editor.selectedRange().length > 0
+        if selection != hasSelection { hasSelection = selection }
+    }
+
     func textDidChange(_ notification: Notification) {
         if error != nil { error = nil }
+        if find.visible { find.refresh(scroll: false) }
+        refreshColors(immediate: false)
+    }
+
+    private func refreshColors(immediate: Bool) {
+        coloring?.cancel()
+        if editor.fullRange.length > PreviewSyntax.maxLength {
+            if language != nil {
+                language = nil
+                editor.layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: editor.fullRange)
+            }
+            return
+        }
+        coloring = Task { [weak self] in
+            if !immediate { try? await Task.sleep(for: .milliseconds(140)) }
+            guard !Task.isCancelled, let text = self?.editor.string else { return }
+            let initialMode = immediate ? self?.language : nil
+            let worker = Task.detached(priority: .userInitiated) {
+                let mode = initialMode ?? PreviewSyntax.detect(text)
+                return (mode, mode.map { PreviewSyntax.tokens(in: text, language: $0) } ?? [])
+            }
+            let (mode, tokens) = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, let self, mode != nil || language != nil,
+                  editor.string.utf8.elementsEqual(text.utf8) else { return }
+            if language != mode { language = mode }
+            guard let layout = editor.layoutManager else { return }
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: editor.fullRange)
+            for token in tokens {
+                layout.addTemporaryAttribute(.foregroundColor, value: token.kind.color, forCharacterRange: token.range)
+            }
+        }
     }
 
     /// Keep rich clipboard representations only when their text is still exact.
     func send(_ deliver: (Clip, Bool) throws -> Void) {
         guard !editor.hasMarkedText(), let initialText = original.content?.value.text else { return }
-        let text = editor.string
+        let ranges = editor.selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+        let source = editor.string as NSString
+        let text = ranges.isEmpty ? editor.string : ranges.map { source.substring(with: $0) }.joined(separator: "\n")
         do {
-            if text.utf8.elementsEqual(initialText.utf8) {
+            if (ranges.isEmpty || ranges == [editor.fullRange]) && text.utf8.elementsEqual(initialText.utf8) {
                 try deliver(original, false)
             } else {
                 guard CardText.valid(text) else {
@@ -102,5 +147,30 @@ struct PreviewDraftError: View {
         if let message = draft.error {
             Text(message).font(.callout).foregroundStyle(.secondary).padding(8)
         }
+    }
+}
+
+struct PreviewTextActions: View {
+    @ObservedObject var draft: PreviewTextDraft
+    let copy: () -> Void
+    let paste: () -> Void
+
+    var body: some View {
+        let label = draft.hasSelection ? L10n.tr("Вставить выбранное") : L10n.tr("Вставить")
+        if let language = draft.language {
+            Text(language.rawValue).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        Button { draft.find.show() } label: { Image(systemName: "magnifyingglass") }
+            .accessibilityLabel(L10n.tr("Поиск")).help(L10n.tr("Поиск") + " (⌘F)")
+        Button(action: copy) { Image(systemName: "doc.on.doc") }
+            .accessibilityLabel(L10n.tr("Скопировать")).help(L10n.tr("Скопировать"))
+        Button(action: paste) {
+            ViewThatFits(in: .horizontal) {
+                Text(label).fixedSize()
+                Image(systemName: "doc.on.clipboard")
+            }
+        }.keyboardShortcut(.return, modifiers: .command)
+            .buttonStyle(.borderedProminent)
+            .accessibilityLabel(label).help(label + " (⌘↩)")
     }
 }

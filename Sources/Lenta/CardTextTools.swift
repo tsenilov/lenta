@@ -105,6 +105,9 @@ struct CardTextTools: View {
     var body: some View {
         if let content = clip.content?.value, content.supportsPlainText {
             Button(L10n.tr("Редактировать копию…")) { edit(content.plainText) }
+            if let link = CleanLink.from(content) {
+                Button(L10n.tr("Вставить чистую ссылку")) { deliver(link) }
+            }
             Menu(L10n.tr("Преобразовать и вставить")) {
                 action(L10n.tr("Без форматирования"), .plain)
                 Divider()

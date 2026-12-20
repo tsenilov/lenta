@@ -14,6 +14,12 @@ The app checks ownership and rejects symbolic links and hard-linked local keys.
 Another program running with your user permissions can access both data and key.
 Full-disk encryption remains an operating-system setting.
 
+Frequently pasted uses encrypted local counters for up to 256 card IDs in
+order of use. These counters contain no clipboard text, timestamps or target
+app names. They do not sync. Right-click the section to reset the counts.
+Quick Preview search, syntax highlighting and link cleanup run on your Mac.
+Lenta does not open links to remove tracking parameters.
+
 You can pause recording, exclude apps, set retention or clear history. Automatic
 retention preserves favorites, pinned cards and cards in regular collections. Deletion does not promise
 forensic erasure from SSDs, other applications or existing backup archives.

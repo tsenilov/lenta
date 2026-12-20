@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.35 · build 55**
+**Development version based on Lenta 0.5.35 · build 55**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -103,6 +103,20 @@ to the original app or **Copy** to put it on the clipboard. Edited text is
 sent as plain text. The original card stays intact. To create a separate card,
 choose **Text → Edit a copy…** from the original card’s menu.
 
+Select part of the text and choose **Paste selected** (⌘↩) or the copy button.
+Both actions use just the selection. Click in the text to clear the selection
+and work with the entire card again.
+
+Press **⌘F** to highlight matches. Use **⌘G** and **⇧⌘G** to move between them.
+Escape closes the search bar first. Searching leaves your text selection intact.
+
+Lenta automatically detects Swift, Python, JavaScript, TypeScript, SQL, JSON
+and Shell in short code snippets. Syntax colors appear only in the preview.
+
+To paste a link without known tracking parameters, choose **Text → Paste clean
+link** in the card menu. This option appears when Lenta recognizes parameters
+such as `utm_source` or `gclid`. The original link stays in history.
+
 Escape closes the preview and discards the draft. Space also closes read-only
 previews. Photos fit inside the window without cropping.
 
@@ -117,6 +131,12 @@ separate option described below.
 Live Text in the image preview stops when you turn it off or close the window. After an error, turn it off and on to retry.
 
 ## 5. Favorites, collections and ordering
+
+After you automatically paste the same card twice, **Frequently pasted** appears
+in the sidebar. It shows up to 20 cards, with recent pastes first among ties.
+Lenta keeps counts on this Mac for the 256 most recently used cards. Copying
+and pressing ⌘V manually do not count. To start over, right-click the section
+and choose **Reset paste counts**. Your cards stay in history.
 
 Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** keeps a card at the start of History across connected Macs. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
 

@@ -700,6 +700,7 @@ final class ClipboardPanel: NSPanel {
             guard result != .cancelled else { return }
             switch result {
             case .sent:
+                self.model.recordPasted(clips.map(\.id))
                 if let sequenceEntryID { self.model.finishSequenceEntry(sequenceEntryID) }
                 self.model.status = L10n.tr("Вставлено в {0}", arguments: [String(describing: target?.localizedName ?? L10n.tr("приложение"))])
             case .permissionRequired:
@@ -989,6 +990,7 @@ struct ClipboardView: View {
                 VStack(spacing: 4) {
                     sidebar("История", icon: "clock", color: .blue, count: nil, systemSection: true, iconsOnly: true)
                     sidebar("Избранное", icon: "star.fill", color: .orange, count: nil, systemSection: true, iconsOnly: true)
+                    FrequentDestination(model: model, compact: true)
                     ForEach(model.otherDevices) { device in
                         SidebarDestination(model: model, title: device.name, icon: "laptopcomputer", color: .blue,
                             count: nil, sectionID: AppModel.deviceSection(device.id), acceptsDrop: false, iconsOnly: true)
@@ -1025,6 +1027,7 @@ struct ClipboardView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         sidebar("История", icon: "clock", color: .blue, count: model.historySidebarCount, systemSection: true)
                         sidebar("Избранное", icon: "star.fill", color: .orange, count: model.favoriteCount, systemSection: true)
+                        FrequentDestination(model: model)
                         ForEach(model.otherDevices) { device in
                             SidebarDestination(model: model, title: device.name, icon: "laptopcomputer", color: .blue,
                                 count: model.historyCount(on: device.id), sectionID: AppModel.deviceSection(device.id), acceptsDrop: false)
@@ -1079,7 +1082,7 @@ struct ClipboardView: View {
             model.selectCard(clip.id,modifiers:NSEvent.modifierFlags); searchFocused = false
         }) {
         ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
-                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil)
+                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil)
                                         .clipped()
                                         .help(L10n.tr("Control + перетаскивание вверх скрывает Lenta и открывает поле под ней"))
                                         .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
@@ -1172,6 +1175,7 @@ struct ClipboardView: View {
         if model.activeRule != nil || model.isGlobalSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
         if model.section == "История" { return L10n.tr("Всё нужное — под рукой") }
         if model.section == "Избранное" { return L10n.tr("Избранное пока пусто") }
+        if model.section == AppModel.frequent { return L10n.tr("Часто вставляю") }
         if model.section.hasPrefix("device:") { return L10n.tr("История этого Mac пока пуста") }
         return L10n.tr("Коллекция пока пуста")
     }
@@ -1181,6 +1185,7 @@ struct ClipboardView: View {
         if model.activeRule != nil { return L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически.") }
         if model.section == "История" { return model.paused ? L10n.tr("Нажмите «Начать запись» — аккаунт и интернет не нужны.") : L10n.tr("Копируйте текст, ссылки, изображения или PDF — они появятся здесь.") }
         if model.section == "Избранное" { return L10n.tr("Нажмите звезду на карточке или перетащите её на «Избранное».") }
+        if model.section == AppModel.frequent { return L10n.tr("Здесь появятся карточки, которые вы вставляли хотя бы дважды.") }
         if model.section.hasPrefix("device:") { return L10n.tr("Проверьте запись на том Mac и дождитесь обмена через Google Drive.") }
         return L10n.tr("Добавляйте карточки из истории перетаскиванием или через меню карточки.")
     }
@@ -1217,7 +1222,7 @@ struct ClipboardView: View {
             } else if model.section == "История" {
                 if model.paused { Button(L10n.tr("Начать запись")) { model.toggleRecording() }.buttonStyle(.borderedProminent) }
                 if !model.auth.connected || model.googleRecoveryRequired != nil { Button(driveActionTitle, action: connectMac) }
-            } else if model.section.hasPrefix("device:") {
+            } else if model.section.hasPrefix("device:"), model.section != AppModel.frequent {
                 Button(driveActionTitle, action: synchronize).disabled(model.syncing)
             } else { Button(L10n.tr("Открыть историю")) { model.section = "История"; model.selected = model.clips.first?.id } }
         }
