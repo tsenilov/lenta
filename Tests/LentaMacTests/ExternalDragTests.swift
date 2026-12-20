@@ -60,7 +60,9 @@ final class ExternalDragTests: XCTestCase {
             let ready = directory.appendingPathComponent("ready")
             for _ in 0..<80 { if FileManager.default.fileExists(atPath: ready.path) { break }; try await Task.sleep(nanoseconds: 50_000_000) }
             let state = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: ready)) as? [String: Any])
-            XCTAssertEqual(state["pid"] as? Int32, receiver.processIdentifier)
+            guard receiver.isRunning, state["pid"] as? Int32 == receiver.processIdentifier else {
+                return XCTFail("The synthetic drag receiver did not identify its own process")
+            }
             let target = CGPoint(x: try XCTUnwrap(state["x"] as? Double), y: screen.frame.maxY - (try XCTUnwrap(state["y"] as? Double)))
             print("LENTA_DRAG_STAGE receiver-ready"); fflush(stdout)
             for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.processIdentifier != receiver.processIdentifier {
@@ -70,7 +72,9 @@ final class ExternalDragTests: XCTestCase {
                 XCTFail("The synthetic receiver could not become active; native drag requires an interactive desktop")
                 return
             }
-            let model = AppModel(testDirectory: directory.appendingPathComponent("history"), pasteboard: .withUniqueName(), deviceID: mode), id = UUID(), oldSidebar = model.sidebarCollapsed
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let model = AppModel(testDirectory: directory.appendingPathComponent("history"), pasteboard: board, deviceID: mode), id = UUID(), oldSidebar = model.sidebarCollapsed
             defer { model.sidebarCollapsed = oldSidebar }
             model.sidebarCollapsed = false
             let text = "Lenta external drag text"
@@ -121,6 +125,8 @@ final class ExternalDragTests: XCTestCase {
             }
             let sourceTop = screen.frame.maxY - window.frame.maxY - 45
             let sourcePID = ProcessInfo.processInfo.processIdentifier
+            guard InteractiveTestScreen.require() != nil else { return }
+            guard receiver.isRunning else { return XCTFail("The synthetic drag receiver exited before input") }
             let input = DispatchGroup()
             input.enter()
             DispatchQueue.global(qos: .userInitiated).async {

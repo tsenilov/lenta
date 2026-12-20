@@ -98,8 +98,19 @@ final class PresentationTests: XCTestCase {
             event.setIntegerValueField(.mouseEventClickState, value: 1)
             return event
         }
+        func canPostToRow() -> Bool {
+            guard InteractiveTestScreen.require() != nil else { return false }
+            guard window.isKeyWindow,
+                  NSWindow.windowNumber(at: NSPoint(x: rect.midX, y: rect.midY), belowWindowWithWindowNumber: 0) == window.windowNumber else {
+                XCTFail("The collection row must remain in the foreground before input")
+                return false
+            }
+            return true
+        }
+        guard canPostToRow() else { return }
         events[0].post(tap: .cgSessionEventTap)
         try await Task.sleep(nanoseconds: 120_000_000)
+        guard canPostToRow() else { return }
         events[1].post(tap: .cgSessionEventTap)
         events[2].post(tap: .cgSessionEventTap)
         let deadline = clock.now + .seconds(3)

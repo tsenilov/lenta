@@ -304,8 +304,8 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(b.deviceStorage.first?.bytes, old.text.utf8.count)
     }
     @MainActor func testRealCardDragInNonactivatingPanelChangesOrder() async throws {
+        guard let screen = InteractiveTestScreen.require() else { return }
         _ = NSApplication.shared; _ = NSApp.setActivationPolicy(.accessory)
-        guard PastePermission.Snapshot.read().allowed, let screen = NSScreen.main else { throw XCTSkip("A real mouse drag needs CI Accessibility and a display") }
         // The real drag uses the system pointer. Wait before putting up any
         // windows so that a person using the mouse retains control.
         let deadline = ProcessInfo.processInfo.systemUptime + 300
@@ -328,7 +328,9 @@ final class RegressionTests: XCTestCase {
             mouseEvents.append("\(event.type.rawValue):\(event.windowNumber)"); return event
         }
         defer { ClipDropView.dragTrace = nil; if let monitor { NSEvent.removeMonitor(monitor) } }
-        let model = AppModel(testDirectory: root, deviceID: "drag-ui")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "drag-ui")
         var previews = 0
         model.previewRequested = { _ in previews += 1 }
         let ids = (0..<3).map { _ in UUID() }
@@ -365,6 +367,7 @@ final class RegressionTests: XCTestCase {
         }
         let start = CGPoint(x: startCenter.x, y: primary.frame.maxY - startCenter.y)
         let end = CGPoint(x: cards[1].midX + cards[1].width * 0.25, y: primary.frame.maxY - cards[1].midY)
+        guard InteractiveTestScreen.require() != nil else { return }
         let dragTask = Task.detached {
             let source = CGEventSource(stateID: .combinedSessionState)
             func event(_ type: CGEventType, _ point: CGPoint) {
@@ -414,6 +417,7 @@ final class RegressionTests: XCTestCase {
             return event
         }
         let down = try mouse(.leftMouseDown), up = try mouse(.leftMouseUp)
+        guard InteractiveTestScreen.require() != nil else { return }
         try mouse(.mouseMoved).post(tap: .cgSessionEventTap)
         try await Task.sleep(nanoseconds: 100_000_000)
         guard NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == window.windowNumber,
@@ -422,6 +426,7 @@ final class RegressionTests: XCTestCase {
             return XCTFail("Could not establish a stationary pointer over the current test card")
         }
         mouseEvents.removeAll()
+        guard InteractiveTestScreen.require() != nil else { return }
         down.post(tap: .cgSessionEventTap)
         let release = Task.detached {
             try? await Task.sleep(nanoseconds: 1_100_000_000)

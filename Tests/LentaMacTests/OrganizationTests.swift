@@ -383,6 +383,7 @@ final class OrganizationTests: XCTestCase {
     }
 
     @MainActor func testRecordingAnExistingShortcutDoesNotInvokeItsAction() async throws {
+        guard InteractiveTestScreen.require() != nil else { return }
         let watchdog = RecorderWatchdog()
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { watchdog.expire() }
         defer { watchdog.finish() }
@@ -439,6 +440,7 @@ final class OrganizationTests: XCTestCase {
             return event
         }
         let down = try target(.leftMouseDown), up = try target(.leftMouseUp)
+        guard InteractiveTestScreen.require() != nil else { return }
         let click = Task.detached {
             down.postToPid(pid)
             try? await Task.sleep(nanoseconds: 80_000_000)

@@ -46,6 +46,27 @@ enum InteractiveTestScreen {
 }
 
 final class InteractiveTestScreenTests: XCTestCase {
+    @MainActor func testRechecksSessionAfterWaitingForTheTarget() {
+        let uid: UInt32 = 560
+        var session: [String: Any] = [kCGSessionUserIDKey as String: uid,
+                                      kCGSessionOnConsoleKey as String: true,
+                                      kCGSessionLoginDoneKey as String: true]
+        var probes = 0
+        func readiness() -> Result<String, InteractiveTestScreen.Failure> {
+            InteractiveTestScreen.check(session: session, uid: uid, screen: {
+                probes += 1
+                return "display"
+            }, canPostEvent: { true })
+        }
+        XCTAssertEqual(readiness(), .success("display"))
+        session[kCGSessionOnConsoleKey as String] = false
+        XCTAssertEqual(readiness(), .failure(.noConsole))
+        session[kCGSessionOnConsoleKey as String] = true
+        session[kCGSessionLoginDoneKey as String] = false
+        XCTAssertEqual(readiness(), .failure(.noConsole))
+        XCTAssertEqual(probes, 1)
+    }
+
     @MainActor func testDistinguishesConsoleDisplayAndEventPostingBeforeInput() {
         let uid: UInt32 = 560
         var console: [String: Any] = [kCGSessionUserIDKey as String: uid,

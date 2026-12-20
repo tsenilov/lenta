@@ -85,7 +85,7 @@ final class WheelFramePumpTests: XCTestCase {
         guard let executable = ProcessInfo.processInfo.environment["LENTA_WHEEL_RECEIVER"] else {
             throw XCTSkip("Requires the separately compiled synthetic wheel receiver")
         }
-        guard CGPreflightPostEventAccess() else { throw XCTSkip("Existing event-posting permission is required") }
+        guard InteractiveTestScreen.require() != nil else { return }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Lenta-wheel-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: root) }
@@ -104,7 +104,9 @@ final class WheelFramePumpTests: XCTestCase {
         }
         let info = try XCTUnwrap(ready, "Owned receiver readiness: running=\(process.isRunning), status=\(process.isRunning ? -1 : process.terminationStatus)")
         let pid = try XCTUnwrap(info["pid"] as? Int32)
-        XCTAssertEqual(pid, process.processIdentifier)
+        guard process.isRunning, pid == process.processIdentifier else {
+            return XCTFail("The synthetic wheel receiver did not identify its own process")
+        }
         let x = try XCTUnwrap(info["x"] as? Double), y = try XCTUnwrap(info["y"] as? Double)
         let window = try XCTUnwrap(info["window"] as? Int64)
         let seed = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
@@ -115,6 +117,8 @@ final class WheelFramePumpTests: XCTestCase {
         seed.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: window)
         // Route only to the spawned receiver and its reported window. Do not
         // inject a session-wide event or move the owner\'s pointer.
+        guard InteractiveTestScreen.require() != nil else { return }
+        guard process.isRunning else { return XCTFail("The wheel receiver exited before the seed") }
         seed.postToPid(pid)
         var template: CGEvent?
         for _ in 0..<100 {
@@ -129,7 +133,8 @@ final class WheelFramePumpTests: XCTestCase {
             event.postToPid(recipient); return true
         })
         defer { pump.shutdown() }
-        let screen = try XCTUnwrap(NSScreen.main)
+        guard let screen = InteractiveTestScreen.require() else { return }
+        guard process.isRunning else { return XCTFail("The wheel receiver exited before frame delivery") }
         pump.install(screen.displayLink(target: pump, selector: #selector(WheelFramePump.displayFrame(_:))))
         XCTAssertTrue(pump.submit(ScrollVector(y: -90.72), template: captured, recipient: pid, response: WheelTuning.response))
         occupyUI(for: 0.060)
