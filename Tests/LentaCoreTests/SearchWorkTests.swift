@@ -76,7 +76,7 @@ extension SearchWorkTests {
         XCTAssertEqual(checks, 26)
         try search("0")
         XCTAssertEqual(checks, 26)
-        for _ in 0..<2 { try search(String(repeating: "я", count: 600)) }
+        for _ in 0..<2 { try search(String(repeating: "界", count: 600)) }
         XCTAssertEqual(checks, 28)
     }
 
