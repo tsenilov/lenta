@@ -95,3 +95,56 @@ extension SearchWorkTests {
         } catch is CancellationError {}
     }
 }
+
+extension SearchWorkTests {
+    func testScopedSearchPreservesAllCachedHitsAndTieOrder() throws {
+        var replica = Replica(device: "test")
+        for i in 0..<12 {
+            let id = UUID()
+            let content = ClipContent(kind: .text, text: "common", source: "fixture", deviceName: "mac",
+                                      copiedAt: Date(timeIntervalSince1970: Double(i / 3)), fingerprint: String(i))
+            replica.make(.insert(content), clipID: id)
+            if i.isMultiple(of: 3) { replica.make(.favorite(true), clipID: id) }
+        }
+        let visible = replica.visible
+        let inputs: [HistorySearchIndex.Input] = [.cold(replica), .ordered(visible)]
+        for initial in inputs {
+            var index = HistorySearchIndex()
+            let scoped = try index.search(initial, query: "common", rule: "", scope: { $0.isFavorite },
+                                          recognized: { _ in nil }, matches: { _ in true })
+            XCTAssertEqual(scoped.map(\.id), visible.filter(\.isFavorite).map(\.id))
+            for input in inputs {
+                let miss = { (_: Clip) -> Bool in
+                    XCTFail("Expected all text hits to be cached")
+                    return false
+                }
+                let other = try index.search(input, query: "common", rule: "", scope: { !$0.isFavorite },
+                                             recognized: { _ in nil }, matches: miss)
+                XCTAssertEqual(other.map(\.id), visible.filter { !$0.isFavorite }.map(\.id))
+                let all = try index.search(input, query: "common", rule: "", recognized: { _ in nil }, matches: miss)
+                XCTAssertEqual(all.map(\.id), visible.map(\.id))
+            }
+        }
+    }
+
+    func testCancellationDuringCachedScopeFiltering() async throws {
+        let task = Task {
+            var replica = Replica(device: "test")
+            for i in 0..<3 {
+                replica.make(.insert(ClipContent(kind: .text, text: "x", source: "fixture",
+                                                 deviceName: "mac", fingerprint: String(i))), clipID: UUID())
+            }
+            let input = HistorySearchIndex.Input.ordered(replica.visible)
+            var index = HistorySearchIndex()
+            _ = try index.search(input, query: "x", rule: "", recognized: { _ in nil }, matches: { _ in true })
+            _ = try index.search(input, query: "x", rule: "", scope: { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return false
+            }, recognized: { _ in nil }, matches: { _ in false })
+        }
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+}

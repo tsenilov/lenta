@@ -28,7 +28,7 @@ enum ShortcutAction: String, CaseIterable, Codable {
     var titleKey: String {
         switch self { case .open: return "Открыть ленту"; case .favorites: return "Открыть избранное"; case .pause: return "Пауза / продолжить запись"
         case .quickSearch: return "Быстрый поиск"
-        case .queueNext: return "Начать с последней карточки"; case .paste: return "Вставить выбранное"; case .plainPaste: return "Вставить обычным текстом"; case .preview: return "Быстрый просмотр"
+        case .queueNext: return "Вставить следующее из очереди"; case .paste: return "Вставить выбранное"; case .plainPaste: return "Вставить обычным текстом"; case .preview: return "Быстрый просмотр"
         case .search: return "Перейти к поиску"; case .sidebar: return "Свернуть / развернуть левое меню"; case .slots: return "Вставить слот 1–9"; case .plainSlots: return "Слот 1–9 обычным текстом" }
     }
     var global: Bool { [.open, .quickSearch, .favorites, .pause, .queueNext].contains(self) }

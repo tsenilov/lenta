@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Mac के लिए डाउनलोड करें</strong></a> · <a href="#install">इंस्टॉल करें</a> · <a href="https://tsenilov.github.io/lenta/">वेबसाइट (अंग्रेज़ी)</a> · <a href="../USER-GUIDE.md">गाइड (अंग्रेज़ी)</a></p>
 
-<p align="center">मुफ़्त · macOS 14 या बाद का संस्करण · Apple Silicon और Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.38">0.5.38</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">मुफ़्त · macOS 14 या बाद का संस्करण · Apple Silicon और Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.39">0.5.39</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta का अंग्रेज़ी डेमो। क्लिपबोर्ड में पहले कॉपी की गई सामग्री ढूँढें और पेस्ट करें।](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 

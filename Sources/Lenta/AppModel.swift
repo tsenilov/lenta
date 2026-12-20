@@ -571,12 +571,18 @@ import UniformTypeIdentifiers
                     if text.query.isEmpty, text.ruleQuery.isEmpty, let saved {
                         return try AppModel.matchingRule(input, rule: saved, now: now)
                     }
+                    let scope: ((Clip) -> Bool)?
+                    if let sectionScope {
+                        scope = { sectionScope.contains($0, filter: nil, now: now) }
+                    } else {
+                        scope = nil
+                    }
                     let hits = try index.search(input, query: text.query, rule: text.ruleQuery,
-                                                recognized: text.recognizedText, matches: text.matches)
-                    guard saved?.active == true || sectionScope != nil else { return hits }
+                                                scope: scope, recognized: text.recognizedText, matches: text.matches)
+                    guard let saved, saved.active else { return hits }
                     return try hits.filter { clip in
                         try Task.checkCancellation()
-                        return sectionScope?.contains(clip, filter: nil, now: now) != false && saved?.matches(clip, now: now) != false
+                        return saved.matches(clip, now: now)
                     }
                 }
                 let matches = try collect(search)
@@ -742,6 +748,7 @@ import UniformTypeIdentifiers
     }
     @Published var marked: Set<UUID> = []
     @Published private var pasteSequence = HistoryPasteSequence()
+    private var selectionPasteboardVersion = 0
     var sequenceStarted: Bool { pasteSequence.started }
     var sequenceRemaining: Int { pasteSequence.remaining }
     var sequenceTotal: Int { pasteSequence.total }
@@ -754,14 +761,18 @@ import UniformTypeIdentifiers
             error = L10n.tr("Для вставки по одной выберите не более {0} карточек.", arguments: [String(PasteQueue.maximumCount)])
             return
         }
-        if pasteSequence.startSelection(cards.map(\.id)) { prunePasteSequence() }
+        if pasteSequence.startSelection(cards.map(\.id)) {
+            selectionPasteboardVersion = pasteboard.changeCount
+            prunePasteSequence()
+        }
     }
 
     // Capture can commit a new external copy and reset the selection while
     // the hotkey handler is suspended. Only a fresh command can paste it.
     func sequenceRequestIsCurrent(selectionID: UUID?, changeCount: Int) -> Bool {
         guard selectionID == sequenceSelectionID else { return false }
-        return selectionID == nil || (!captureInProgress && pasteboard.changeCount == changeCount)
+        return selectionID == nil || (!captureInProgress && changeCount == selectionPasteboardVersion &&
+                                      pasteboard.changeCount == changeCount)
     }
 
     func prepareNextSequenceEntry() -> PasteQueue.Entry? {
@@ -1849,9 +1860,12 @@ import UniformTypeIdentifiers
     }
 
     private func readCapture(sourceApplication: NSRunningApplication?) -> (() -> Bool)? {
-        if resumeIfNeeded() { return nil }
         let pb = pasteboard
         let count = pb.changeCount
+        // Cancel a manual queue even when recording is paused or the new copy is private.
+        // Observe only the version here, before any access to clipboard types or data.
+        if sequenceSelectionID != nil, count != selectionPasteboardVersion { restartPasteSequence() }
+        if resumeIfNeeded() { return nil }
         let sourceID = sourceApplication?.bundleIdentifier
         guard captureSource.shouldCapture(changeCount: count, lastChange: &lastChange,
                                           foreground: sourceID, excludedApps: excludedApps),
@@ -2044,6 +2058,7 @@ import UniformTypeIdentifiers
             return nil
         }
         lastChange = writtenChange
+        if sequenceSelectionID != nil { selectionPasteboardVersion = writtenChange }
         let now = Date()
         for (index, clip) in clips.enumerated() {
             let touch = Change.touch(now.addingTimeInterval(-Double(index) * 0.001))

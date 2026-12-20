@@ -92,6 +92,31 @@ final class MarkedPasteSequenceTests: XCTestCase {
         }
     }
 
+    @MainActor func testPrivateOrPausedCopyInvalidatesManualQueueWithoutRecording() async throws {
+        try await withSelection { model, board, _ in
+            let previous = Set(model.replica.clips.keys)
+            for mode in ["paused", "concealed", "excluded"] {
+                model.paused = mode == "paused"
+                model.excludedApps = mode == "excluded" ? "example.excluded" : ""
+                model.startMarkedSequence()
+                let id = try XCTUnwrap(model.sequenceSelectionID)
+                board.clearContents()
+                XCTAssertTrue(board.setString("Ignored", forType: .string))
+                if mode == "concealed" {
+                    XCTAssertTrue(board.setString("1", forType: .init("org.nspasteboard.ConcealedType")))
+                }
+                let revision = board.changeCount
+                XCTAssertFalse(model.sequenceRequestIsCurrent(selectionID: id, changeCount: revision))
+                await model.captureAsync(sourceApplication: nil)
+                XCTAssertNil(model.sequenceSelectionID)
+                XCTAssertFalse(model.sequenceRequestIsCurrent(selectionID: id, changeCount: revision))
+                XCTAssertEqual(model.sequenceRemaining, 0)
+                XCTAssertEqual(Set(model.replica.clips.keys), previous)
+                XCTAssertEqual(board.changeCount, revision)
+            }
+        }
+    }
+
     @MainActor func testCancelAndReplaceRejectCommandsAlreadyInProgress() async throws {
         try await withSelection { model, board, _ in
             let count = board.changeCount

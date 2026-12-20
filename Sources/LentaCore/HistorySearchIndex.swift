@@ -87,9 +87,24 @@ package struct HistorySearchIndex: Sendable {
     private var recent: [(key: Key, ids: [UUID], offsets: [Int]?)] = []
 
     /// Called off the main actor. For a cold replica, keep sorting only hits.
+    /// Scope affects only returned clips. Cached IDs and offsets always cover all text hits.
     package mutating func search(_ input: Input, query: String, rule: String,
+                                 scope: ((Clip) -> Bool)? = nil,
                                  recognized: (Clip) -> String?, matches: (Clip) -> Bool) throws -> [Clip] {
         try Task.checkCancellation()
+        func materialize(_ positions: [Int], in clips: [Clip]) throws -> [Clip] {
+            guard let scope else {
+                return try positions.map { offset in
+                    try Task.checkCancellation()
+                    return clips[offset]
+                }
+            }
+            return try positions.compactMap { offset in
+                try Task.checkCancellation()
+                let clip = clips[offset]
+                return scope(clip) ? clip : nil
+            }
+        }
         let key = Key(query, rule)
         if let key, let position = recent.firstIndex(where: { $0.key == key }) {
             var hit = recent.remove(at: position)
@@ -98,7 +113,8 @@ package struct HistorySearchIndex: Sendable {
                 recent.append(hit)
                 return try hit.ids.compactMap { id in
                     try Task.checkCancellation()
-                    return replica.clips[id]
+                    guard let clip = replica.clips[id], scope?(clip) != false else { return nil }
+                    return clip
                 }
             case .ordered(let clips):
                 if hit.offsets == nil {
@@ -109,10 +125,7 @@ package struct HistorySearchIndex: Sendable {
                     }
                 }
                 recent.append(hit)
-                return try (hit.offsets ?? []).map { offset in
-                    try Task.checkCancellation()
-                    return clips[offset]
-                }
+                return try materialize(hit.offsets ?? [], in: clips)
             }
         }
 
@@ -132,20 +145,48 @@ package struct HistorySearchIndex: Sendable {
         }
         let result: [Clip]
         var offsets: [Int]?
+        var ids: [UUID]?
         switch input {
         case .cold(let replica):
-            result = try replica.visible(matching: candidate)
+            if let scope {
+                // Preserve Replica.visible order in the global cache using lightweight keys.
+                var keys: [(id: UUID, date: Date)] = []
+                for clip in replica.clips.values {
+                    try Task.checkCancellation()
+                    guard !clip.deleted, clip.content != nil, try candidate(clip) else { continue }
+                    keys.append((clip.id, clip.lastUsed))
+                }
+                var comparisons = 0
+                try keys.sort { lhs, rhs in
+                    comparisons += 1
+                    if comparisons.isMultiple(of: 1024) { try Task.checkCancellation() }
+                    if lhs.date != rhs.date { return lhs.date > rhs.date }
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
+                result = try keys.compactMap { item in
+                    try Task.checkCancellation()
+                    guard let clip = replica.clips[item.id], scope(clip) else { return nil }
+                    return clip
+                }
+                if key != nil, keys.count <= 50_000 { ids = keys.map(\.id) }
+            } else {
+                result = try replica.visible(matching: candidate)
+                if key != nil, result.count <= 50_000 { ids = result.map(\.id) }
+            }
         case .ordered(let clips):
             let positions = try clips.indices.filter { try candidate(clips[$0]) }
-            result = positions.map { clips[$0] }
-            offsets = positions
+            result = try materialize(positions, in: clips)
+            if key != nil, positions.count <= 50_000 {
+                offsets = positions
+                ids = positions.map { clips[$0].id }
+            }
         }
         try Task.checkCancellation()
-        if let key, result.count <= 50_000 {
-            while recent.count >= 24 || recent.reduce(result.count, { $0 + $1.ids.count }) > 200_000 {
+        if let key, let ids {
+            while recent.count >= 24 || recent.reduce(ids.count, { $0 + $1.ids.count }) > 200_000 {
                 recent.removeFirst()
             }
-            recent.append((key, result.map(\.id), offsets))
+            recent.append((key, ids, offsets))
         }
         return result
     }

@@ -34,6 +34,18 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsDestination.results(UUID().uuidString).isEmpty)
     }
 
+    @MainActor func testQueueAliasesRevealTheGlobalShortcut() {
+        let title = L10n.tr("Вставить следующее из очереди")
+        XCTAssertEqual(ShortcutAction.queueNext.title, title)
+        for query in ["Начать с последней карточки", "Start with the Last Card", L10n.tr("Начать с последней карточки"),
+                      "очередь", "очереди", "по одной", "queue", L10n.tr("Вставлять по одной")] {
+            let hits = SettingsDestination.results(query).filter { $0.page == .keyboard }
+            XCTAssertEqual(hits.map(\.label), [title], query)
+            XCTAssertEqual(hits.first?.row, title, query)
+            XCTAssertEqual(hits.first?.heading, L10n.tr("В любом приложении"), query)
+        }
+    }
+
     @MainActor func testRowTargetsAndBroadSearch() throws {
         let plain = SettingsDestination.results("  обычным   текстом  ")
         XCTAssertEqual(plain.map(\.label), [ShortcutAction.plainPaste.title, ShortcutAction.plainSlots.title])

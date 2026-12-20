@@ -857,7 +857,7 @@ struct ClipboardView: View {
                         }.disabled(selectionID != nil && model.sequenceRemaining == 0)
                         if let next = model.nextSequenceClip { Text(L10n.tr("Следующее: {0}", arguments:[String(next.displayTitle.prefix(80))])) }
                         if model.sequenceStarted {
-                            Text(L10n.tr("Осталось {0} из {1}", arguments:[String(model.sequenceRemaining),String(model.sequenceTotal)]))
+                            Text(model.sequenceProgress)
                             Button(selectionID != nil && model.sequenceRemaining > 0
                                    ? L10n.tr("Отменить вставку по одной") : L10n.tr("Начать с последних заново")) {
                                 if selectionID == model.sequenceSelectionID { model.restartPasteSequence() }
@@ -869,6 +869,7 @@ struct ClipboardView: View {
                         .accessibilityIdentifier("lenta.toolbar.sequence")
                         .help(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title)
                         .accessibilityLabel(sequenceTitle)
+                        .accessibilityValue(model.sequenceStarted ? model.sequenceProgress : "")
                     ViewThatFits(in: .horizontal) {
                         Text(L10n.tr("← → выбрать   {0} / {1}   {2} просмотр", arguments: [String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.slots).title), String(describing: model.shortcuts.binding(.preview).title)])).fixedSize(horizontal: true, vertical: false)
                         Text("← →   \(model.shortcuts.binding(.slots).title)   \(model.shortcuts.binding(.plainSlots).title)").fixedSize(horizontal: true, vertical: false)

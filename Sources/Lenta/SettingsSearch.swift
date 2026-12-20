@@ -25,16 +25,22 @@ struct SettingsDestination: Identifiable, Equatable {
     private struct Group {
         let page: PreferencesView.Page
         let heading: String
-        let labels: [(key: String, title: String)]
+        let labels: [(key: String, title: String, aliases: [String])]
         let titles: [String]
         let words: String
 
         init(_ page: PreferencesView.Page, _ title: String, _ labels: [String], _ aliases: String = "") {
             self.page = page
             heading = L10n.tr(title)
-            self.labels = labels.map { ($0, L10n.tr($0)) }
+            self.labels = labels.map { key in
+                let aliases = key == ShortcutAction.queueNext.titleKey
+                    ? ["Начать с последней карточки", "Start with the Last Card", L10n.tr("Начать с последней карточки"),
+                       "Вставлять по одной", L10n.tr("Вставлять по одной"), "очередь", "queue"] : []
+                return (key, L10n.tr(key), aliases)
+            }
             titles = [heading, title, page.rawValue, L10n.tr(page.rawValue)]
-            words = (titles + [aliases] + self.labels.map { $0.title } + labels)
+            let searchable = self.labels.flatMap { [$0.key, $0.title] + $0.aliases }
+            words = (titles + [aliases] + searchable)
                 .joined(separator: " ").lowercased()
         }
     }
@@ -95,7 +101,10 @@ struct SettingsDestination: Identifiable, Equatable {
             for group in groups {
                 guard manualOrder || group.page != .general || group.heading != L10n.tr("История"),
                       tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { continue }
-                let matches = group.labels.filter { $0.key.localizedStandardContains(text) || $0.title.localizedStandardContains(text) }
+                let matches = group.labels.filter {
+                    $0.key.localizedStandardContains(text) || $0.title.localizedStandardContains(text) ||
+                    $0.aliases.contains { $0.localizedStandardContains(text) }
+                }
                 let exact = matches.filter { $0.key.localizedCaseInsensitiveCompare(text) == .orderedSame ||
                                              $0.title.localizedCaseInsensitiveCompare(text) == .orderedSame }
                 let broad = group.titles.contains { $0.localizedStandardContains(text) } ||

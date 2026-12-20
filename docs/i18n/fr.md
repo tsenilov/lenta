@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Télécharger pour Mac</strong></a> · <a href="#installation">Installation</a> · <a href="https://tsenilov.github.io/lenta/">Site web</a> · <a href="../USER-GUIDE.md">Guide en anglais</a></p>
 
-<p align="center">Gratuit · macOS 14 ou version ultérieure · Apple Silicon et Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.38">0.5.38</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">Gratuit · macOS 14 ou version ultérieure · Apple Silicon et Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.39">0.5.39</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta en action. Recherche dans l’historique, regroupement des billets de train et collage d’une fiche](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 

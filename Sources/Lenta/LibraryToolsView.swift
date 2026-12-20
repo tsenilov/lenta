@@ -38,22 +38,48 @@ struct LibraryFilterButton: View {
             .help(L10n.tr("Тип, приложение и время копирования"))
     }
 }
+extension AppModel {
+    var sequenceProgress: String {
+        L10n.tr("Осталось {0} из {1}", arguments: [String(sequenceRemaining), String(sequenceTotal)])
+    }
+}
+
 struct SelectionToolsView: View {
     @ObservedObject var model: AppModel
     var pasteSeparated: (([UUID], String) -> Void)? = nil
+    @State private var launch: (queue: UUID, cards: [UUID])?
+
+    private func selectionHint(_ ids: [UUID]) -> String {
+        guard let queue = model.sequenceSelectionID, model.sequenceRemaining > 0 else {
+            return L10n.tr("⌘V — вместе · перетаскивание — группой")
+        }
+        let key = model.shortcuts.binding(.queueNext).title
+        if launch?.queue == queue, launch?.cards == ids, model.sequenceRemaining == model.sequenceTotal {
+            return L10n.tr("Перейдите в нужное поле и нажмите {0}", arguments: [key])
+        }
+        return model.sequenceProgress + " · " + key
+    }
+
     var body: some View {
+        let cards = model.markedClips
+        let ids = cards.map(\.id)
         HStack(spacing: 12) {
-            Text(L10n.tr("Выбрано: {0}", arguments: [String(describing: model.markedClips.count)])).monospacedDigit()
+            Text(L10n.tr("Выбрано: {0}", arguments: [String(cards.count)])).monospacedDigit()
             Button(L10n.tr("Скопировать")) { _ = model.copyMarked(background: true) }
             Menu(L10n.tr("Действия")) {
-                let cards = model.markedClips
                 if cards.count > 1 {
-                    Button(L10n.tr("Вставлять по одной")) { model.startMarkedSequence() }
+                    Button(L10n.tr("Вставлять по одной")) {
+                        guard ids == model.markedClips.map(\.id) else { return }
+                        let previous = model.sequenceSelectionID
+                        model.startMarkedSequence()
+                        if let queue = model.sequenceSelectionID, queue != previous {
+                            launch = (queue, ids)
+                        }
+                    }
                         .accessibilityIdentifier("lenta.selection.sequence")
                 }
                 if let pasteSeparated, cards.count > 1, cards.count <= 256,
                    cards.allSatisfy({ $0.content?.value.supportsPlainText == true }) {
-                    let ids = cards.map(\.id)
                     Menu(L10n.tr("Вставить текст с разделителем")) {
                         Button(L10n.tr("Новая строка")) { pasteSeparated(ids, "\n") }
                         Button(L10n.tr("Запятая и пробел")) { pasteSeparated(ids, ", ") }
@@ -98,9 +124,8 @@ struct SelectionToolsView: View {
                 }
             }.fixedSize()
             Spacer()
-            Text(model.sequenceSelectionID != nil && model.sequenceRemaining > 0
-                 ? L10n.tr("Перейдите в нужное поле и нажмите {0}", arguments: [model.shortcuts.binding(.queueNext).title])
-                 : L10n.tr("⌘V — вместе · перетаскивание — группой"))
+            Text(selectionHint(ids))
+                .onChange(of: ids) { launch = nil }
                 .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
             Button { model.marked = [] } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel(L10n.tr("Снять выделение")).help(L10n.tr("Снять выделение"))
         }.font(.system(size: 11)).controlSize(.small).padding(.horizontal, 20).padding(.vertical, 5)
