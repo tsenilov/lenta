@@ -368,9 +368,12 @@ final class ClipboardPanel: NSPanel {
             do {
                 try await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let button = statusItem.button, !button.isHidden,
-                      panel.isVisible, let content = panel.contentView,
+                      let content = panel.contentView,
                       model.fatalError == nil, !model.temporaryStorage else {
-                    throw LentaError.message("Normal startup did not reach a visible, usable panel")
+                    throw LentaError.message("Normal startup did not reach a usable application")
+                }
+                guard panel.isVisible else {
+                    throw LentaError.message("The launch panel was hidden before verification")
                 }
                 content.layoutSubtreeIfNeeded()
                 guard content.bounds.width > 0, content.bounds.height > 0,
@@ -462,8 +465,12 @@ final class ClipboardPanel: NSPanel {
         window.contentView = editor
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(nanoseconds: 200_000_000)
-        guard window.makeFirstResponder(editor), NSApp.keyWindow === window,
+        // WindowServer can finish activating a replacement process asynchronously.
+        let focusDeadline = ProcessInfo.processInfo.systemUptime + 2
+        while (!NSApp.isActive || NSApp.keyWindow !== window) && ProcessInfo.processInfo.systemUptime < focusDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard NSApp.isActive, window.makeFirstResponder(editor), NSApp.keyWindow === window,
               window.firstResponder === editor else {
             throw LentaError.message("The packaged editing fixture could not obtain keyboard focus")
         }

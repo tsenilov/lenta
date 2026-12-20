@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from launch_report import launch_report
+from launch_report import launch_report, verify_when_idle
 
 
 class LaunchReportTests(unittest.TestCase):
@@ -13,6 +13,26 @@ class LaunchReportTests(unittest.TestCase):
             path = Path(root) / "report.json"
             path.write_text(json.dumps(record))
             return launch_report(path, "restart holder")
+
+    def test_retries_only_interrupted_focus_or_panel_visibility(self):
+        for reason in ("keyboard focus", "panel hidden"):
+            outcomes = iter([False, True])
+            def probe():
+                if not next(outcomes):
+                    raise SystemExit("replacement: " + reason)
+                return True
+            times = iter([15, 0, 15])
+            self.assertTrue(verify_when_idle(probe, lambda: next(times)))
+            with self.assertRaises(SystemExit):
+                verify_when_idle(lambda: self.fail_launch(reason), lambda: 60)
+        with self.assertRaises(SystemExit):
+            verify_when_idle(lambda: self.fail_launch("panel startup"), lambda: 60)
+        times = iter([15, 0, 15, 0, 15])
+        with self.assertRaises(SystemExit):
+            verify_when_idle(lambda: self.fail_launch("keyboard focus"), lambda: next(times))
+
+    def fail_launch(self, reason):
+        raise SystemExit("replacement: " + reason)
 
     def test_valid(self):
         report = {"result": "LENTA_NORMAL_LAUNCH_OK", "pid": 42, "hotKeyRegistered": False}
