@@ -2,15 +2,15 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.34 · build 54**
+**Lenta 0.5.35 · build 55**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
-This guide and its [screenshots](MEDIA.md) describe 0.5.34 (build 54). Downloads are available from the latest published release.
+The [screenshots](MEDIA.md) show 0.5.34. If you have 0.5.34 or earlier, [install the latest ZIP once](../README.md#install) to switch to the new update channel.
 
 ## 1. Start with local history
 
-1. On macOS 14 or later, download the app ZIP and SHA256SUMS from the [latest published release](https://github.com/tsenilov/lenta-macos/releases/latest). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
+1. On macOS 14 or later, download the app ZIP and SHA256SUMS from the [latest published release](https://github.com/tsenilov/lenta/releases/latest). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
 2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS cannot verify the developer, read the [first-launch instructions](../README.md#install) or [build from reviewed source](../CONTRIBUTING.md#build-the-app).
 3. Choose **Start recording**. Copy a test sentence, press **⌃⌘V**, select the card and press **Return**. If prompted, finish with **⌘V**.
 
@@ -268,7 +268,7 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 ![Sync settings with Google sign-in](media/en/sync.png)
 
-When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta-macos/releases/latest). Local history stays available offline.
+When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history stays available offline.
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Clearing the inbox keeps the original cards. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
@@ -402,7 +402,7 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 |---|---|
 | Card copies but does not paste | Check Accessibility, focus the target app, release shortcut keys; try manual ⌘V |
 | A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
-| Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta-macos/releases/latest). Local history is available offline. |
+| Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |
 | Google 403 | Status alone does not reveal the reason. Record app version and the visible message; do not assume reconnecting solves it |
 | permission/scope denial | Recheck folder access; reselect the same folder or renew the requested consent as directed |

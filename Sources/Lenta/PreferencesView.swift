@@ -343,7 +343,7 @@ struct PreferencesView: View {
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
         } else {
             Link(L10n.tr("Для входа через Google установите официальную версию Ленты."),
-                 destination: URL(string: "https://github.com/tsenilov/lenta-macos/releases/latest")!)
+                 destination: URL(string: "https://github.com/tsenilov/lenta/releases/latest")!)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

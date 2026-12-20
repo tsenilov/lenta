@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>随时找回剪贴板里的内容</strong><br>macOS 14+ · 0.5.34 (54) · GPLv3</p>
+<p align="center"><strong>随时找回剪贴板里的内容</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <a href="pt-BR.md">Português (Brasil)</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <strong>简体中文</strong> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -10,7 +10,7 @@
 
 [![Lenta · 随时找回剪贴板里的内容](../media/guides/zh-Hans.png)](../media/guides/zh-Hans.png)
 
-[深色模式](../media/en/panel-dark.png) · [紧凑视图](../media/en/panel-compact.png) · [设置](../media/en/settings.png) · [视频 (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [视频 (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
+[深色模式](../media/en/panel-dark.png) · [紧凑视图](../media/en/panel-compact.png) · [设置](../media/en/settings.png) · [视频 (EN)](https://tsenilov.github.io/lenta/#demo) · [视频 (RU)](https://tsenilov.github.io/lenta/ru.html#demo)
 
 ## 把最近七天的链接放在一起
 
@@ -22,9 +22,9 @@
 
 你可以暂停记录，也可以在卡片菜单中排除来源应用，以后从该应用复制的内容就不会再被记录。默认不排除任何应用。本地历史记录经过加密，无需账号即可使用。如果开启 Mac 之间的加密同步，已保存规则中的搜索词也会同步。在官方签名版本中，打开同步设置，选择**使用 Google 登录**，然后在浏览器中授权访问。现有连接只要授权仍有效，就可以继续使用。如果本地构建的版本无法登录，请下载下方的官方版本。
 
-在所有手动选择的 Google Drive 文件夹中，请核对配对代码，并在两台 Mac 上批准密钥交换。旧版可能会自动发放密钥。预览来自 0.5.34 版。 共享文件夹还需要确认信任。默认的隐藏存储中会自动交换密钥。
+在所有手动选择的 Google Drive 文件夹中，请核对配对代码，并在两台 Mac 上批准密钥交换。旧版可能会自动发放密钥。预览来自 0.5.35 版。 共享文件夹还需要确认信任。默认的隐藏存储中会自动交换密钥。
 
-## [下载 macOS 版 Lenta](https://github.com/tsenilov/lenta-macos/releases/latest)
+## [下载 macOS 版 Lenta](https://github.com/tsenilov/lenta/releases/latest)
 
 解压 ZIP 文件，将 `Lenta.app` 移到“应用程序”文件夹。如果 macOS 阻止启动，请保持系统保护功能开启，并从源代码构建应用。
 

@@ -20,7 +20,7 @@ wheel settings and keyboard shortcuts. No desktop or audio is recorded.
 
 ## A weekend in Porto
 
-The [English demo](https://tsenilov.github.io/lenta-macos/#demo) and [Russian demo](https://tsenilov.github.io/lenta-macos/ru.html#demo) use isolated native windows from 0.5.34 with a fictional itinerary. The pointer, captions and illustrated background are added for the tour. Both silent 20-second videos have 480 frames at 1680 × 864. Playback respects reduced motion and browser autoplay settings.
+The [English demo](https://tsenilov.github.io/lenta/#demo) and [Russian demo](https://tsenilov.github.io/lenta/ru.html#demo) use isolated native windows from 0.5.34 with a fictional itinerary. The pointer, captions and illustrated background are added for the tour. Both silent 20-second videos have 480 frames at 1680 × 864. Playback respects reduced motion and browser autoplay settings.
 
 | English | Русский |
 |---|---|

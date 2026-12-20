@@ -9,7 +9,7 @@ tokens and signing keys out of public reports.
 
 ## Installation and updates
 
-Use the [project releases](https://github.com/tsenilov/lenta-macos/releases) or
+Use the [project releases](https://github.com/tsenilov/lenta/releases) or
 [build from reviewed source](CONTRIBUTING.md#build-and-test).
 For a manual download, check the ZIP against `SHA256SUMS` from the same
 release. This detects a damaged or mismatched download. Both files come

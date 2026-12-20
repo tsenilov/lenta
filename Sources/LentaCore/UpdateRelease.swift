@@ -48,7 +48,7 @@ public struct ReleaseVersion: Comparable, Equatable, Sendable {
 }
 
 public enum LentaUpdateChannel {
-    public static let repository = "tsenilov/lenta-macos"
+    public static let repository = "tsenilov/lenta"
     private static let releases = "https://api.github.com/repos/\(repository)/releases"
     public static let latest = URL(string: "\(releases)/latest")!
     public static func assetURL(_ id: Int64) -> URL { URL(string: "\(releases)/assets/\(id)")! }

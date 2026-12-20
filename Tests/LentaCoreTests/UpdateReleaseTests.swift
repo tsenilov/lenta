@@ -8,15 +8,15 @@ final class UpdateReleaseTests: XCTestCase {
         for value in ["", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "1.-2.3", "1.2.x", "1..3"] { XCTAssertNil(ReleaseVersion(value)) }
     }
     func testPublicChannelUsesOnlyCanonicalReleaseAssetAddresses() {
-        let releases = "https://api.github.com/repos/tsenilov/lenta-macos/releases"
+        let releases = "https://api.github.com/repos/tsenilov/lenta/releases"
         XCTAssertEqual(LentaUpdateChannel.latest.absoluteString, releases + "/latest")
         XCTAssertEqual(LentaUpdateChannel.assetURL(123).absoluteString, releases + "/assets/123")
         XCTAssertTrue(LentaUpdateChannel.isAssetURL(LentaUpdateChannel.assetURL(123)))
-        for value in ["http://api.github.com/repos/tsenilov/lenta-macos/releases/assets/1",
-                      "https://api.github.com.evil.test/repos/tsenilov/lenta-macos/releases/assets/1",
+        for value in ["http://api.github.com/repos/tsenilov/lenta/releases/assets/1",
+                      "https://api.github.com.evil.test/repos/tsenilov/lenta/releases/assets/1",
                       "https://api.github.com/repos/another/repo/releases/assets/1",
-                      "https://user@api.github.com/repos/tsenilov/lenta-macos/releases/assets/1",
-                      "https://api.github.com:443/repos/tsenilov/lenta-macos/releases/assets/1",
+                      "https://user@api.github.com/repos/tsenilov/lenta/releases/assets/1",
+                      "https://api.github.com:443/repos/tsenilov/lenta/releases/assets/1",
                       releases + "/assets/1?download=1", releases + "/assets/1#fragment",
                       releases + "/assets/-1", releases + "/assets/0", releases + "/assets/01",
                       releases + "/assets/%31", releases + "/assets/1/", releases + "/assets/1/other"] {

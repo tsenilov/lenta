@@ -45,7 +45,7 @@ Background writers, helpers and delayed or missed activation notifications can c
 ## Checking for updates
 
 Both the release ZIP and the default source build check
-[GitHub Releases](https://github.com/tsenilov/lenta-macos/releases) on launch and every six hours.
+[GitHub Releases](https://github.com/tsenilov/lenta/releases) on launch and every six hours.
 Opening **Settings → Updates** can trigger a fresh check after five minutes.
 Turn off **Check automatically** there to limit checks to manual requests.
 

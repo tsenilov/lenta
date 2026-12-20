@@ -1,6 +1,6 @@
 <p align="center"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Seu histórico da área de transferência, sempre à mão</strong><br>macOS 14+ · 0.5.34 (54) · GPLv3</p>
+<p align="center"><strong>Seu histórico da área de transferência, sempre à mão</strong><br>macOS 14+ · 0.5.35 (55) · GPLv3</p>
 
 <p align="center"><a href="../../README.md">English</a> · <a href="../../README.ru.md">Русский</a> · <a href="de.md">Deutsch</a> · <a href="fr.md">Français</a> · <a href="es.md">Español</a> · <a href="it.md">Italiano</a> · <strong>Português (Brasil)</strong> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="zh-Hans.md">简体中文</a> · <a href="pl.md">Polski</a> · <a href="nl.md">Nederlands</a> · <a href="zh-Hant.md">繁體中文</a> · <a href="tr.md">Türkçe</a> · <a href="id.md">Bahasa Indonesia</a> · <a href="vi.md">Tiếng Việt</a> · <a href="hi.md">हिन्दी</a> · <a href="cs.md">Čeština</a> · <a href="sv.md">Svenska</a> · <a href="da.md">Dansk</a> · <a href="nb.md">Norsk (bokmål)</a> · <a href="kk.md">Қазақша</a></p>
 
@@ -10,7 +10,7 @@ Escolha <strong>Iniciar gravação</strong> e copie algo. Abra o painel com <kbd
 
 [![Lenta · Seu histórico da área de transferência, sempre à mão](../media/guides/pt-BR.png)](../media/guides/pt-BR.png)
 
-[Modo escuro](../media/en/panel-dark.png) · [Painel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Vídeo (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
+[Modo escuro](../media/en/panel-dark.png) · [Painel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](https://tsenilov.github.io/lenta/#demo) · [Vídeo (RU)](https://tsenilov.github.io/lenta/ru.html#demo)
 
 ## Encontre os links dos últimos sete dias
 
@@ -22,9 +22,9 @@ Veja uma prévia dos temas antes de escolher. Ao abrir o Lenta pela primeira vez
 
 Pause a gravação ou use o menu de um cartão para excluir o app de origem das próximas gravações. Por padrão, nenhum app fica de fora. O histórico local é criptografado e funciona sem conta. A sincronização criptografada entre seus Macs é opcional e inclui os termos de busca das regras salvas. Na versão oficial assinada, abra os ajustes de sincronização, escolha **Fazer login com o Google** e autorize o acesso no navegador. As conexões já existentes com autorização válida continuam funcionando. Se o login não estiver disponível na sua versão compilada localmente, baixe a versão oficial abaixo.
 
-Em todas as pastas do Google Drive selecionadas manualmente, confira os códigos de emparelhamento e aprove a troca de chaves nos dois Macs. Versões anteriores podem fornecer as chaves automaticamente. As prévias são da versão 0.5.34. Pastas compartilhadas também exigem a confirmação de confiança. No armazenamento oculto padrão, a troca é automática.
+Em todas as pastas do Google Drive selecionadas manualmente, confira os códigos de emparelhamento e aprove a troca de chaves nos dois Macs. Versões anteriores podem fornecer as chaves automaticamente. As prévias são da versão 0.5.35. Pastas compartilhadas também exigem a confirmação de confiança. No armazenamento oculto padrão, a troca é automática.
 
-## [Baixar o Lenta para macOS](https://github.com/tsenilov/lenta-macos/releases/latest)
+## [Baixar o Lenta para macOS](https://github.com/tsenilov/lenta/releases/latest)
 
 Descompacte o ZIP e mova `Lenta.app` para Aplicativos. Se o macOS bloquear a abertura, mantenha as proteções ativas e compile o app a partir do código-fonte.
 
