@@ -145,14 +145,18 @@ import UniformTypeIdentifiers
         didSet { settingsDefaults.set(keepDuplicates, forKey: "history.keepDuplicates") }
     }
     private(set) var editingRuleStamp: Stamp?
+    private(set) var newRuleID: UUID?
     @Published var editingRule: SmartCollection? {
         didSet {
+            if editingRule?.id != newRuleID { newRuleID = nil }
             editingRuleStamp = editingRule.flatMap { collectionCatalog.organization?.smartCollectionStamp(id: $0.id) }
         }
     }
     func beginSmartCollection(name: String = "") {
         let rule = selectedRule
-        editingRule = SmartCollection(name: name, query: rule?.query ?? query, filter: rule?.filter ?? filter)
+        let draft = SmartCollection(name: name, query: rule?.query ?? query, filter: rule?.filter ?? filter)
+        newRuleID = draft.id
+        editingRule = draft
     }
     @Published var editingCollectionName = false
     @Published var retentionDays = UserDefaults.standard.integer(forKey: "retentionDays") {
@@ -383,7 +387,13 @@ import UniformTypeIdentifiers
         resetResultSelection()
     }
     @Published var section = "История" { didSet { if section != oldValue { marked = [] } } }
-    @Published var selected: UUID?
+    private enum SearchSelection { case literal, converted, needsSelection }
+    private var searchSelection: SearchSelection?
+    @Published var selected: UUID? {
+        didSet {
+            if selected != nil { searchSelection = layoutAlternative == nil ? .literal : .converted }
+        }
+    }
     private let recordingDefaults: UserDefaults
     @Published var pauseUntil: Date?
     @Published var paused = true {
@@ -604,13 +614,21 @@ import UniformTypeIdentifiers
             objectWillChange.send()
         } else {
             searching = false
-            if !marked.isEmpty { marked.formIntersection(clips.map(\.id)) }
         }
         reconcileSearchSelection()
     }
 
     private func reconcileSearchSelection() {
+        // A background scan hides converted matches until it has ruled out
+        // literal ones. Only reconcile marks against a completed result set.
+        guard !searching else { return }
         let visible = clips
+        if searchSelection == .needsSelection {
+            if !marked.isEmpty { marked = [] }
+            if selected != nil { selected = nil }
+            return
+        }
+        if !marked.isEmpty { marked.formIntersection(visible.map(\.id)) }
         if !visible.contains(where: { $0.id == selected }) { selected = visible.first?.id }
     }
 
@@ -653,7 +671,7 @@ import UniformTypeIdentifiers
                   let current = self.replica.clips[id], !current.deleted,
                   current.content?.stamp == clip.content?.stamp else { return }
             self.insertSearchMatch(current)
-            if self.selected == nil { self.selected = self.clips.first?.id }
+            if self.selected == nil || self.layoutAlternative != nil { self.reconcileSearchSelection() }
             self.objectWillChange.send()
         }
     }
@@ -680,7 +698,7 @@ import UniformTypeIdentifiers
                 imagesIndexedDuringSearch.insert(id)
             } else if textMatches != nil {
                 includeRecognizedImage(id)
-                if selected == nil { selected = clips.first?.id }
+                if selected == nil || layoutAlternative != nil { reconcileSearchSelection() }
             } else if hasTextSearch {
                 cachedSearch = nil
                 reconcileSearchSelection()
@@ -705,13 +723,14 @@ import UniformTypeIdentifiers
     }
     func resetResultSelection() {
         if !marked.isEmpty { marked = [] }
+        searchSelection = nil
         selected = clips.first?.id
     }
     @discardableResult func cancelMarkedSelection() -> Bool {
         guard !marked.isEmpty else { return false }
         let focus = focusedClip?.id
         marked = []
-        selected = focus ?? clips.first?.id
+        selected = searchSelection == .needsSelection ? nil : (focus ?? clips.first?.id)
         return true
     }
     @Published var marked: Set<UUID> = []
@@ -736,11 +755,13 @@ import UniformTypeIdentifiers
     }
     var focusedClip: Clip? {
         let candidates = marked.isEmpty ? clips : markedClips
+        guard searchSelection != .needsSelection else { return nil }
         return candidates.first { $0.id == selected } ?? candidates.first
     }
     var clipsForSelectedPaste: [Clip] {
-        if !marked.isEmpty { return markedClips }
-        let visible = clips
+        let visible = marked.isEmpty ? clips : markedClips
+        guard searchSelection != .needsSelection else { return [] }
+        if !marked.isEmpty { return visible }
         if let clip = visible.first(where: { $0.id == selected }) { return [clip] }
         return searching ? [] : Array(visible.prefix(1))
     }
@@ -771,7 +792,7 @@ import UniformTypeIdentifiers
             }
             marked.insert(id)
         } else if !marked.isEmpty { marked = [] }
-        if selected != id { selected = id }
+        if selected != id || searchSelection == .needsSelection { selected = id }
     }
     func toggleCardMark(_ id: UUID) {
         // Explicit marking starts with only the requested card, regardless of focus.
@@ -782,7 +803,7 @@ import UniformTypeIdentifiers
     }
     func markAll() {
         marked = Set(clips.map(\.id))
-        selected = focusedClip?.id
+        selected = focusedClip?.id ?? clips.first?.id
     }
     func changeMarked(_ change: Change, confirmedIDs: [UUID]? = nil) {
         let ids = confirmedIDs ?? markedClips.map(\.id)
@@ -1474,6 +1495,12 @@ import UniformTypeIdentifiers
                 if !result.isEmpty { layoutAlternative = alternate.query }
             }
         }
+        // A late OCR hit or a history update can replace the entire result set
+        // without any user input. Keep Return disabled until a card is chosen.
+        if textSearch, !result.isEmpty, let searchSelection,
+           searchSelection != (layoutAlternative == nil ? .literal : .converted) {
+            self.searchSelection = .needsSelection
+        }
         if section == "История", !textSearch, let ids = collectionCatalog.organization?.pinnedIDs, !ids.isEmpty {
             let pins = ids.compactMap { replica.clips[$0] }.filter {
                 !$0.deleted && $0.content != nil && filter.matches($0, now: now)
@@ -1626,6 +1653,15 @@ import UniformTypeIdentifiers
     }
     var favoriteCount: Int { library.favorites.count }
 
+    func refreshTimedSearch() {
+        guard hasTimeFilter else { return }
+        if backgroundRule != nil { refreshTextSearch(historyChanged: true) }
+        cachedSearch = nil
+        // Expiration can remove an unselected row without changing focus or marks.
+        if !searching { objectWillChange.send() }
+        reconcileSearchSelection()
+    }
+
     func start() {
         guard monitor == nil else { return }
         observeActivations()
@@ -1633,12 +1669,7 @@ import UniformTypeIdentifiers
         requestPruneHistory()
         maintenanceTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                if let self, self.hasTimeFilter {
-                    if self.backgroundRule != nil { self.refreshTextSearch(historyChanged: true) }
-                    self.cachedSearch = nil
-                    self.marked.formIntersection(self.clips.map(\.id))
-                    self.reconcileSearchSelection()
-                }
+                self?.refreshTimedSearch()
                 await self?.pruneHistoryAsync()
                 if let self, self.textIndex.needsRetry { self.textIndex.schedule(self.library.visible) }
             }

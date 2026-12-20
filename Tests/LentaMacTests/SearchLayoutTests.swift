@@ -62,6 +62,97 @@ final class SearchLayoutTests: XCTestCase {
         XCTAssertEqual(model.smartCollections, [rule])
     }
 
+    @MainActor func testLayoutReplacementRequiresAnotherSelectionInMainPanel() async throws {
+        for background in [false, true] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let board = NSPasteboard.withUniqueName()
+            defer {
+                board.releaseGlobally()
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let model = AppModel(testDirectory: directory, pasteboard: board, deviceID: "layout", updateChannelEnabled: false)
+            @MainActor func add(_ text: String) -> UUID {
+                let id = UUID()
+                XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: text, source: "Fixture",
+                    deviceName: "Mac", fingerprint: id.uuidString)), clip: id))
+                return id
+            }
+            @MainActor func settle() async throws {
+                for _ in 0..<300 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertFalse(model.searching)
+            }
+            if background { for _ in 0..<255 { _ = add("unrelated") } }
+            let converted = add("привет")
+            var filter = ClipFilter()
+            filter.period = .week
+            try model.saveRule(SmartCollection(name: "Weekly", query: "", filter: filter))
+            model.query = "ghbdtn"
+            XCTAssertEqual(model.searching, background)
+            try await settle()
+            XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [converted])
+
+            model.markAll()
+            model.refreshTimedSearch()
+            XCTAssertEqual(model.marked, [converted])
+            try await settle()
+            XCTAssertEqual(model.marked, [converted])
+            XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [converted])
+            XCTAssertTrue(model.cancelMarkedSelection())
+
+            let literal = add("ghbdtn")
+            try await settle()
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            XCTAssertNil(model.focusedClip)
+            XCTAssertEqual(model.clips.map(\.id), [literal])
+            _ = add("unrelated")
+            try await settle()
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            model.selectCard(literal)
+            XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [literal])
+
+            XCTAssertTrue(model.change(.delete, clip: literal))
+            try await settle()
+            XCTAssertEqual(model.clips.map(\.id), [converted])
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            model.query = "привет"
+            try await settle()
+            XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [converted])
+        }
+    }
+
+    @MainActor func testLateLiteralOCRDropsConvertedMarksWithoutAutoPasting() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let previous = UserDefaults.standard.object(forKey: "search.ocr.enabled")
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { _ in "ghbdtn" }, isLowPower: { false })
+        defer {
+            index.enabled = false
+            UserDefaults.standard.set(previous, forKey: "search.ocr.enabled")
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = AppModel(testDirectory: directory, pasteboard: board, deviceID: "layout",
+                             testTextIndex: index, updateChannelEnabled: false)
+        let image = UUID(), converted = UUID()
+        XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: "привет", source: "Fixture",
+            deviceName: "Mac", fingerprint: "converted")), clip: converted))
+        XCTAssertTrue(model.change(.insert(ClipContent(kind: .image, text: "scan", source: "Fixture",
+            deviceName: "Mac", fingerprint: "scan", representations: ["public.png": Data([1])])), clip: image))
+        index.enabled = true
+        index.schedule(model.library.visible)
+        model.query = "ghbdtn"
+        model.markAll()
+        XCTAssertEqual(model.marked, [converted])
+        for _ in 0..<300 where index.entries[image] == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.clips.map(\.id), [image])
+        XCTAssertTrue(model.marked.isEmpty)
+        XCTAssertNil(model.selected)
+        XCTAssertNil(model.focusedClip)
+        XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+        model.focusCard(image)
+        XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [image])
+    }
+
     @MainActor func testDomainAndWeekSearchWithoutTextAndRuleSwitch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

@@ -5,6 +5,42 @@ import LentaCore
 @testable import Lenta
 
 final class QuickSearchViewTests: XCTestCase {
+    @MainActor func testSourceOnlyHitsKeepDistinctSafeCardLabels() throws {
+        var replica = Replica(device: "mac")
+        func result(_ text: String, title: String? = nil) throws -> SearchMatch {
+            let id = UUID()
+            let content = ClipContent(kind: .text, text: text, source: "Safari", deviceName: "Mac",
+                                      fingerprint: id.uuidString)
+            replica.make(.insert(content), clipID: id)
+            if let title { replica.make(.title(title), clipID: id) }
+            let clip = try XCTUnwrap(replica.clips[id])
+            return try XCTUnwrap(SearchMatch.find(clip, query: "safari"))
+        }
+        XCTAssertEqual(try result("First\ncard").cardSummary, "First card")
+        XCTAssertEqual(try result("Second card").cardSummary, "Second card")
+        XCTAssertEqual(try result("Body", title: "My title").cardSummary, "My title")
+        XCTAssertNil(try result("Safari in the body").cardSummary)
+        let link = "https://user:SECRET" + String(repeating: "a", count: 1000) + "@example.org/page?key=PRIVATE#fragment"
+        XCTAssertEqual(try result(link).cardSummary, "example.org/page…")
+        let source = SearchExcerpt.sourceLabel("Safari", query: "far", contrast: .increased)
+        XCTAssertEqual(String(source.characters), "Safari")
+        XCTAssertEqual(source.runs.count, 3)
+    }
+
+    @MainActor func testHintsOnlyOfferActionsForCurrentSelection() {
+        let text = ClipContent(kind: .text, text: "hello", source: "Notes", deviceName: "Mac", fingerprint: "t")
+        let photo = ClipContent(kind: .image, text: "photo", source: "Photos", deviceName: "Mac", fingerprint: "i")
+        let key = "⇧↵"
+        XCTAssertTrue(QuickSearchView.commandHint(for: nil, preview: true, plainKey: key).isEmpty)
+        XCTAssertTrue(QuickSearchView.commandHint(for: text, preview: false, plainKey: key).contains(key))
+        let hint = QuickSearchView.commandHint(for: photo, preview: true, plainKey: key)
+        XCTAssertFalse(hint.contains(key))
+        XCTAssertTrue(hint.contains("⌘Y"))
+        XCTAssertTrue(hint.contains("↵"))
+        XCTAssertFalse(QuickSearchView.commandHint(for: photo, preview: false, plainKey: key).contains("⌘Y"))
+        XCTAssertFalse(QuickSearchView.commandHint(for: text, preview: true, plainKey: nil).contains(key))
+    }
+
     @MainActor func testRefinementInSmartScopePreviewAndBothPasteActions() async throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

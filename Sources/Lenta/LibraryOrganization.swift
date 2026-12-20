@@ -31,10 +31,16 @@ extension AppModel {
     }
 
     func ruleConflict(for id: UUID) -> RuleConflict? {
-        guard editingRule?.id == id else { return nil }
-        let current = collectionCatalog.organization?.smartCollectionStamp(id: id)
-        guard current != editingRuleStamp else { return nil }
-        return current == nil ? .deleted : .changed
+        guard let original = editingRule, original.id == id else { return nil }
+        let catalog = collectionCatalog.organization
+        // A menu can still hold the old rule when synchronization completes
+        // before its action opens the editor and captures the current stamp.
+        guard let current = catalog?.smartCollection(id: id) else {
+            return newRuleID == id ? nil : .deleted
+        }
+        guard newRuleID != id, current == original,
+              catalog?.smartCollectionStamp(id: id) == editingRuleStamp else { return .changed }
+        return nil
     }
 
     func saveRule(_ draft: SmartCollection, asCopy: Bool = false) throws {

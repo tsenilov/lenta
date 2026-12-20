@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Tutte le lingue</a></p>
-<p align="center"><strong>La cronologia degli appunti a portata di mano</strong><br>macOS 14+ · 0.5.37 (57) · GPLv3</p>
+<p align="center"><strong>La cronologia degli appunti a portata di mano</strong><br>macOS 14+ · 0.5.38 (57) · GPLv3</p>
 
 Il link di ieri, una frase da citare, l’immagine per il prossimo messaggio. Lenta raccoglie testi, link, immagini e PDF copiati in una fila di schede in fondo allo schermo.
 

@@ -34,10 +34,13 @@ enum QuickSearch {
             term.isEmpty ? (rule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : term
         }
 
-        func refreshDelay(for rows: [Clip], now: Date) -> TimeInterval? {
+        func refreshDelay(for rows: [Clip], startedAt: Date, now: Date) -> TimeInterval? {
             guard let period = rule?.filter.period, period != .all else { return nil }
             let lifetime = Double(period.rawValue) * 86400
-            let earliest = rows.compactMap { $0.content?.value.copiedAt }.min()
+            // An "any" rule can keep an old row through another condition.
+            // Only deadlines crossed during this scan need an immediate retry.
+            let cutoff = startedAt.addingTimeInterval(-lifetime)
+            let earliest = rows.lazy.compactMap { $0.content?.value.copiedAt }.filter { $0 >= cutoff }.min()
             guard let earliest else { return 60 }
             return min(60, max(0.1, earliest.timeIntervalSince(now) + lifetime + 0.1))
         }
@@ -385,19 +388,32 @@ struct QuickSearchView: View {
                 try await Task.sleep(for: .milliseconds(200))
                 if input == request && selection.completed != input { slow = true }
             }
+            let startedAt = Date()
             await refresh(input)
             timer.cancel()
-            guard let delay = input.refreshDelay(for: selection.rows, now: Date()) else { return }
+            guard !Task.isCancelled, input == request,
+                  let delay = input.refreshDelay(for: selection.rows, startedAt: startedAt, now: Date()) else { return }
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, input == request else { return }
             periodTick += 1
         }
     }
 
+    static func commandHint(for content: ClipContent?, preview: Bool, plainKey: String?) -> String {
+        guard let content else { return "" }
+        guard let plainKey, content.supportsPlainText else {
+            let paste = "↵ " + L10n.tr("Вставить")
+            return preview ? "⌘Y " + L10n.tr("Быстрый просмотр") + " · " + paste : paste
+        }
+        return preview
+            ? L10n.tr("⌘Y просмотр · ↵ вставить · {0} обычный текст", arguments: [plainKey])
+            : L10n.tr("↵ вставить · {0} обычный текст", arguments: [plainKey])
+    }
+
     private func footer(_ input: Request, pending: Bool) -> some View {
-        let hint = QuickCommand.previewAvailable(model.shortcuts)
-            ? L10n.tr("⌘Y просмотр · ↵ вставить · {0} обычный текст", arguments: [model.shortcuts.binding(.plainPaste).title])
-            : L10n.tr("↵ вставить · {0} обычный текст", arguments: [model.shortcuts.binding(.plainPaste).title])
+        let current = pending ? nil : selection.rows.first { $0.id == selection.id }?.content?.value
+        let hint = Self.commandHint(for: current, preview: QuickCommand.previewAvailable(model.shortcuts),
+                                    plainKey: plainPaste == nil ? nil : model.shortcuts.binding(.plainPaste).title)
         return HStack {
             if pending {
                 if slow { Text(L10n.tr("Поиск…")) }
@@ -472,7 +488,8 @@ struct QuickSearchView: View {
     private func row(_ clip: Clip, accent: Color, term: String, input: Request, pending: Bool) -> some View {
         let selected = !pending && selection.id == clip.id
         let content = clip.content?.value
-        let origin = [content?.source, content?.deviceName].compactMap { $0 }.joined(separator: " · ")
+        let origin = SearchExcerpt.sourceLabel(content?.source ?? "", query: term, contrast: contrast)
+            + AttributedString(content.map { " · " + $0.deviceName } ?? "")
         return Button { perform(.paste, on: clip, input: input) } label: {
             HStack(spacing: 10) {
                 Image(systemName: content?.kind == .image ? "photo" : content?.kind == .link ? "link" : "doc.text")
@@ -487,11 +504,12 @@ struct QuickSearchView: View {
                         .lineLimit(1).privacySensitive()
                 }
                 Spacer()
-                Text(verbatim: origin)
+                Text(origin)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 190, alignment: .trailing)
             }.padding(.horizontal, 10).frame(height: 36).contentShape(Rectangle())
                 .background(selected ? accent.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
+            .accessibilityHint(L10n.tr("Вставить"))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityAction(named: Text(L10n.tr("Выбрать"))) { perform(.move(0), on: clip, input: input) }
             .accessibilityAction(named: Text(L10n.tr("Быстрый просмотр"))) { perform(.preview, on: clip, input: input) }

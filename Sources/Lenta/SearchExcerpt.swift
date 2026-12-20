@@ -29,6 +29,25 @@ struct SearchMatch: Sendable {
 
     let field: Field
     let before, hit, after: String
+    var cardSummary: String?
+
+    // Both search surfaces already show the application in a dedicated label.
+    // Keep distinct card text in the body, without exposing URL parameters or
+    // credentials. Inspect the complete token before clipping a long address.
+    private static func summary(_ clip: Clip, content: ClipContent) -> String {
+        let title = clip.title?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = title.isEmpty ? content.text : title
+        var result = ""
+        for token in text.split(maxSplits: 160, whereSeparator: \.isWhitespace) {
+            if result.count >= 160 || Task.isCancelled { break }
+            var safe = token.prefix { $0 != "?" && $0 != "#" }
+            if let end = safe.lastIndex(of: "@") { safe = safe[safe.index(after: end)...] }
+            if !result.isEmpty { result += " " }
+            result += safe.prefix(160 - result.count)
+            if safe.endIndex != token.endIndex { result += "…" }
+        }
+        return result.isEmpty ? "…" : result
+    }
 
     static func find(_ clip: Clip, query: String, recognized: LocalTextIndex.Entry? = nil) -> Self? {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -108,7 +127,10 @@ struct SearchMatch: Sendable {
                 return body
             }
         }
-        if let app = match(content.source, .application) { return app }
+        if var app = match(content.source, .application) {
+            app.cardSummary = summary(clip, content: content)
+            return app
+        }
         guard recognized?.fingerprint == content.fingerprint else { return nil }
         return match(recognized?.text, .image)
     }
@@ -139,11 +161,15 @@ struct SearchExcerpt: View {
                     if showsFieldIcon {
                         Image(systemName: match.field.symbol).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(highlight(match))
+                    if let summary = match.cardSummary {
+                        Text(verbatim: summary)
+                    } else {
+                        Text(Self.highlight(match.before, match.hit, match.after, contrast: contrast))
+                    }
                 }
                 .help(match.field.label)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: match.field.label + " · " + match.before + match.hit + match.after))
+                .accessibilityLabel(Text(verbatim: match.cardSummary ?? (match.field.label + " · " + match.before + match.hit + match.after)))
             } else {
                 Text(verbatim: "…")
             }
@@ -159,11 +185,16 @@ struct SearchExcerpt: View {
         }
     }
 
-    private func highlight(_ match: SearchMatch) -> AttributedString {
-        var hit = AttributedString(match.hit)
+    static func sourceLabel(_ source: String, query: String, contrast: ColorSchemeContrast) -> AttributedString {
+        guard !query.isEmpty, let range = source.localizedStandardRange(of: query) else { return AttributedString(source) }
+        return highlight(String(source[..<range.lowerBound]), String(source[range]), String(source[range.upperBound...]), contrast: contrast)
+    }
+
+    private static func highlight(_ before: String, _ match: String, _ after: String, contrast: ColorSchemeContrast) -> AttributedString {
+        var hit = AttributedString(match)
         hit.foregroundColor = Color.black
         hit.backgroundColor = Color(red: 1.0, green: 0.88, blue: 0.52)
         if contrast == .increased { hit.underlineStyle = .single }
-        return AttributedString(match.before) + hit + AttributedString(match.after)
+        return AttributedString(before) + hit + AttributedString(after)
     }
 }

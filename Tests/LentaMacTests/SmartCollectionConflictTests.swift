@@ -4,6 +4,43 @@ import LentaCore
 @testable import Lenta
 
 final class SmartCollectionConflictTests: XCTestCase {
+    @MainActor func testMenuSnapshotCannotReplaceOrReviveARuleBeforeEditorOpens() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "local", updateChannelEnabled: false)
+        model.query = "train"
+        model.beginSmartCollection(name: "Travel")
+        let original = try XCTUnwrap(model.editingRule)
+        XCTAssertNil(model.ruleConflict(for: original.id))
+        try model.saveRule(original)
+        model.editingRule = nil
+        XCTAssertEqual(model.selectedRule, original)
+
+        var current = original
+        current.query = "bus"
+        try model.updateOrganization(.save(current))
+        model.editingRule = original
+        XCTAssertEqual(model.ruleConflict(for: original.id), .changed)
+        XCTAssertThrowsError(try model.saveRule(original))
+        XCTAssertEqual(model.selectedRule, current)
+
+        model.editingRule = nil
+        try model.removeRule(current)
+        model.editingRule = current
+        XCTAssertEqual(model.ruleConflict(for: current.id), .deleted)
+        XCTAssertThrowsError(try model.saveRule(current))
+        XCTAssertNil(model.smartCollection(in: current.destination))
+        var copy = current
+        copy.name = "New trips"
+        try model.saveRule(copy, asCopy: true)
+        XCTAssertNotEqual(model.selectedRule?.id, current.id)
+        XCTAssertEqual(model.selectedRule?.name, copy.name)
+    }
+
     @MainActor func testReceivedChangesProtectOnlyTheOpenRule() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -25,6 +25,8 @@ final class SettingsSearchTests: XCTestCase {
             let hits = SettingsDestination.results(term)
             XCTAssertTrue(hits.contains { $0.page == page && $0.heading == L10n.tr(heading) }, term)
         }
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("Обычные записи")).first?.page, .data)
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("Диагностика доступа")).first?.label, L10n.tr("Проверить доступ"))
         let backups = SettingsDestination.results(L10n.tr("Копии на Google Drive…"))
         XCTAssertEqual(Set(backups.map(\.heading)), [L10n.tr("Архив истории"), L10n.tr("Только настройки")])
         XCTAssertFalse(SettingsDestination.results("сортировку", manualOrder: false).contains { $0.page == .general })

@@ -38,17 +38,41 @@ final class QuickScopeTests: XCTestCase {
         var rule = SmartCollection(name: "Today", query: "invoice", filter: .init())
         let untimed = QuickSearch.Request(term: "inv", scope: .smart(rule.id), rule: rule, available: true,
                                           revision: 1, indexGeneration: nil)
-        XCTAssertNil(untimed.refreshDelay(for: replica.visible, now: now))
+        XCTAssertNil(untimed.refreshDelay(for: replica.visible, startedAt: now, now: now))
         XCTAssertEqual(untimed.highlightTerm, "inv")
         rule.filter.period = .day
         let input = QuickSearch.Request(term: "", scope: .smart(rule.id), rule: rule, available: true,
                                        revision: 1, indexGeneration: nil)
         XCTAssertEqual(input.highlightTerm, "invoice")
-        let delay = try XCTUnwrap(input.refreshDelay(for: replica.visible, now: now))
+        let delay = try XCTUnwrap(input.refreshDelay(for: replica.visible, startedAt: now, now: now))
         XCTAssertEqual(delay, 4.1, accuracy: 0.01)
         let clip = try XCTUnwrap(replica.visible.first)
         XCTAssertTrue(input.scope.contains(clip, filter: rule.smartFilter, now: now))
         XCTAssertFalse(input.scope.contains(clip, filter: rule.smartFilter, now: now.addingTimeInterval(delay)))
+    }
+
+    func testAnyRuleSkipsPastDeadlinesButRefreshesWhenARowExpiresDuringScan() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var rule = SmartCollection(name: "Today or Notes", query: "", filter: .init())
+        rule.filter.period = .day
+        rule.conditions.any = true
+        rule.conditions.sources = ["Notes"]
+        let input = QuickSearch.Request(term: "", scope: .smart(rule.id), rule: rule, available: true,
+                                        revision: 1, indexGeneration: nil)
+        var replica = Replica(device: "local")
+        for (source, offset) in [("Notes", -172800.0), ("Mail", -86400.0 + 2)] {
+            replica.make(.insert(.init(kind: .text, text: source, source: source, deviceName: "Mac",
+                copiedAt: start.addingTimeInterval(offset), fingerprint: source)), clipID: UUID())
+        }
+        let filter = rule.smartFilter
+        let rows = replica.visible.filter { filter.matches($0, now: start) }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(try XCTUnwrap(input.refreshDelay(for: rows, startedAt: start, now: start)), 2.1, accuracy: 0.01)
+        let end = start.addingTimeInterval(3)
+        XCTAssertEqual(input.refreshDelay(for: rows, startedAt: start, now: end), 0.1)
+        let remaining = rows.filter { filter.matches($0, now: end) }
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(input.refreshDelay(for: remaining, startedAt: end, now: end), 60)
     }
 
     func testScopeBeforeLimit() async {

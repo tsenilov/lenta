@@ -1334,7 +1334,9 @@ struct ClipCard: View {
         VStack(alignment: .leading, spacing: cardWidth < 160 ? 8 : 12) {
             HStack(spacing: cardWidth < 160 ? 5 : 7) {
                 SourceAppIcon(content: clip.content?.value, fallback: icon, tint: color)
-                Text(clip.content?.value.source ?? L10n.tr("Приложение")).foregroundStyle(.secondary).lineLimit(1).help(clip.content?.value.source ?? L10n.tr("Приложение"))
+                let source = clip.content?.value.source ?? L10n.tr("Приложение")
+                Text(SearchExcerpt.sourceLabel(source, query: searchQuery, contrast: contrast))
+                    .foregroundStyle(.secondary).lineLimit(1).help(source)
                 Spacer()
                 if pinned { Image(systemName: "pin.fill").foregroundStyle(style.accent).accessibilityLabel(L10n.tr("Закреплено")) }
                 if let name = collectionLabel ?? clip.collection?.value, !name.isEmpty {

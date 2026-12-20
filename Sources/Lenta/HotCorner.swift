@@ -38,7 +38,7 @@ struct HotCornerPreferences: View {
             PreferenceControl(title: L10n.tr("Задержка")) {
                 Picker(L10n.tr("Задержка"), selection: $model.cornerDelay) {
                     ForEach([200, 400, 800], id: \.self) { delay in
-                        Text(Duration.milliseconds(delay).formatted(.units(allowed: [.milliseconds]))).tag(delay)
+                        Text(L10n.tr("{0} мс", arguments: [String(delay)])).lineLimit(1).minimumScaleFactor(0.75).tag(delay)
                     }
                 }.labelsHidden().pickerStyle(.segmented)
             }

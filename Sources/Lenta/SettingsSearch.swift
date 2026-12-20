@@ -59,7 +59,7 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.keyboard, "В открытой ленте", ShortcutAction.allCases.filter { !$0.global }.map(\.title),
               "горячие клавиши сочетания слоты поиск и просмотр вставка shortcuts hotkeys"),
         Group(.data, "Хранение на этом Mac", ["Хранить историю", "Лимит обычной истории", "Без лимита", "Бессрочно", "Сутки", "Неделю", "Месяц",
-            "Три месяца", "Год", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…", "Дубликаты"],
+            "Три месяца", "Год", "Обычные записи", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…", "Дубликаты"],
             "срок хранения автоочистка корзина лимит удаление retention trash storage duplicates"),
         Group(.data, "Архив истории", ["Каждый день на Google Drive", "Полная резервная копия", "Объединить с копией",
             "Забыть сохранённый пароль копий", "Создать копию", "Копии на Google Drive…"], "экспорт импорт восстановление backup restore"),
@@ -77,7 +77,9 @@ struct SettingsDestination: Identifiable, Equatable {
                 guard manualOrder || group.page != .general || group.heading != L10n.tr("История"),
                       tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { return nil }
                 let match = group.labels.first { $0.localizedStandardContains(text) }
-                return Self(page: group.page, heading: group.heading, label: match ?? group.heading)
+                // The diagnosis itself is generated only when the user runs the check.
+                let label = match == L10n.tr("Диагностика доступа") ? L10n.tr("Проверить доступ") : match
+                return Self(page: group.page, heading: group.heading, label: label ?? group.heading)
             }
             // Prefer a visible setting over a synonym on a different page.
             return hits.sorted { left, right in
