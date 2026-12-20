@@ -106,4 +106,3 @@ td,th{border-bottom:1px solid var(--line);text-align:left;padding:.8em .4em;vert
  header nav{gap:10px}
  .lang{padding-left:10px}
 }
-.migration{display:block;width:fit-content;max-width:42rem;margin:10px auto 0;color:var(--accent);font-size:14px;text-wrap:balance}

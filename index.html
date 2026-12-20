@@ -7,7 +7,7 @@
 <meta name="description" content="Lenta keeps your clipboard history on your Mac. Search for text, links, images and PDFs, then paste with a shortcut. No account required.">
 <meta property="og:title" content="Lenta — Clipboard history for Mac">
 <meta property="og:description" content="Lenta keeps your clipboard history on your Mac. Search for text, links, images and PDFs, then paste with a shortcut. No account required.">
-<meta property="og:image" content="https://tsenilov.github.io/lenta/poster-en.png">
+<meta property="og:image" content="https://tsenilov.github.io/lenta/poster-en.png?v=35">
 <meta property="og:url" content="https://tsenilov.github.io/lenta/">
 <meta property="og:type" content="website">
 <link rel="alternate" hreflang="en" href="https://tsenilov.github.io/lenta/">
@@ -30,13 +30,12 @@
 <a class="primary" href="https://github.com/tsenilov/lenta/releases/latest"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download for Mac</a>
 <a class="guide" href="#install">First launch&nbsp;<span aria-hidden="true">↓</span></a></div>
 <span class="meta">Free · macOS 14+ · Apple Silicon &amp; Intel · 22&nbsp;languages</span>
-<a class="migration" href="#install">On 0.5.34 or earlier? Install the new ZIP manually once to keep getting updates.</a>
 </section>
 <figure class="demo" id="demo">
-<video muted playsinline loop controls preload="metadata" width="1680" height="864" poster="poster-en.png" aria-label="Finding a link and train tickets in Lenta" aria-describedby="tour">
-<source src="lenta-en.mp4" type="video/mp4"><a href="lenta-en.mp4">Watch the video</a>
+<video muted playsinline loop controls preload="metadata" width="1680" height="864" poster="poster-en.png?v=35" aria-label="Preview an image, find a train ticket and paste it into a note" aria-describedby="tour">
+<source src="lenta-en.mp4?v=35" type="video/mp4"><a href="lenta-en.mp4?v=35">Watch the video</a>
 </video>
-<figcaption id="tour"><span>Search and smart collections · 20 seconds</span><a href="lenta-en.mp4">Open video ↗</a></figcaption>
+<figcaption id="tour"><span>From clipboard to trip notes · 20 seconds</span><a href="lenta-en.mp4?v=35">Open video ↗</a></figcaption>
 </figure>
 <section class="intro">
 <p class="eyebrow">Inside Lenta</p>
@@ -47,7 +46,7 @@
 <p id="detail" aria-live="polite" aria-atomic="true">Copy several things in a row. Open Lenta, use the arrow keys to select a card and press Return to paste. Press Space for a preview.</p>
 </section>
 <div class="notes"><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h7l3 3h8v12H3z M9 12h6m-6 4h4"/></svg><h3>Smart collections</h3><p>Group links from the past week, screenshots or notes from a particular app. Combine rules to narrow the results.</p></div><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg><h3>Local by default</h3><p>Lenta encrypts history on your Mac. Pause recording or exclude individual apps. Passwords copied as plain text can enter history.</p></div><div><svg width="29" height="29" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-5v5h-5M20 14a8 8 0 0 1-14 4l-2-3m0 5v-5h5"/></svg><h3>Across your Macs</h3><p>Connect your own Google Drive if you want to sync. Lenta encrypts history before uploading it. Opt out of shared settings on any Mac.</p></div></div>
-<section class="help" id="install"><h2>Getting started</h2><div><details><summary>How do I install Lenta?</summary><p>Download the ZIP and SHA256SUMS from the <a href="https://github.com/tsenilov/lenta/releases/latest">same release</a>. In that folder, run <code>shasum -a 256 -c SHA256SUMS</code>. Continue only if the ZIP passes. Unzip it, move Lenta.app to Applications, open it and choose Start recording.</p></details><details><summary>What if macOS blocks the first launch?</summary><p>The build has no Apple Developer ID signature or notarization. If macOS cannot verify the developer, first check the download and decide whether you trust the source. After trying to open Lenta, go to System Settings → Privacy &amp; Security and choose Open Anyway for Lenta if offered. Stop if macOS reports malware or damage. <a href="https://support.apple.com/en-us/102445">Apple’s guide</a>.</p></details><details><summary>Do I need a Google account?</summary><p>No. History and search work offline without an account. For optional sync, sign in with the same Google account in Settings → Sync on each Mac.</p></details><details><summary>How do updates work?</summary><p>On 0.5.34 or earlier, download the latest ZIP once, quit Lenta and replace the app in Applications. Keep the data folder. In Settings → Updates, choose Check for updates, then Update. Sparkle verifies the archive signature.</p></details></div></section>
+<section class="help" id="install"><h2>Getting started</h2><div><details><summary>How do I install Lenta?</summary><p>Download the ZIP and SHA256SUMS from the <a href="https://github.com/tsenilov/lenta/releases/latest">same release</a>. In that folder, run <code>shasum -a 256 -c SHA256SUMS</code>. Continue only if the ZIP passes. Unzip it, move Lenta.app to Applications, open it and choose Start recording.</p></details><details><summary>What if macOS blocks the first launch?</summary><p>The build has no Apple Developer ID signature or notarization. If macOS cannot verify the developer, first check the download and decide whether you trust the source. After trying to open Lenta, go to System Settings → Privacy &amp; Security and choose Open Anyway for Lenta if offered. Stop if macOS reports malware or damage. <a href="https://support.apple.com/en-us/102445">Apple’s guide</a>.</p></details><details><summary>Do I need a Google account?</summary><p>No. History and search work offline without an account. For optional sync, sign in with the same Google account in Settings → Sync on each Mac.</p></details><details><summary>How do updates work?</summary><p>In Settings → Updates, choose Check for updates, then Update. Sparkle verifies the archive signature.</p></details></div></section>
 </main>
 <footer><span>Lenta · GPLv3</span><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="https://github.com/tsenilov/lenta/issues">Support</a></footer>
 </body>
