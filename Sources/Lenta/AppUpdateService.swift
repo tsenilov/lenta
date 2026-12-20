@@ -28,6 +28,22 @@ import LentaCore
     var offeredNotes: String?
     @Published var progress: Double?
     var exerciseFailure: ((Error) -> Void)?
+    private(set) var failureCodes: String?
+
+    func reportUpdateFailure(_ error: Error, preflight: Bool = false) {
+        let codes = Diagnostic.errorCodes(error)
+        failureCodes = codes
+        exerciseFailure?(error)
+        // Our preflight messages include actionable GitHub status and retry advice.
+        // Sparkle and system callbacks can supply arbitrary text.
+        if preflight && (error is UpdateReleaseError || error is LentaError) {
+            status = error.localizedDescription
+        } else {
+            status = L10n.tr("Не удалось обновить Lenta. {0}", arguments: [codes])
+        }
+        stage = "error"
+    }
+
     weak var downloadExercise: UpdateExercise?
     @Published var stage = "idle"
     @Published var downloadedBytes: UInt64 = 0
@@ -236,6 +252,7 @@ import LentaCore
         // Only a new check supersedes the last offer. An active Sparkle session owns its replies.
         resetRelaunchPlan()
         checking = true
+        failureCodes = nil
         lastCheckAttempt = Date()
         offeredVersion = nil
         offeredNotes = nil
@@ -265,8 +282,8 @@ import LentaCore
             if probe { updater.checkForUpdateInformation() } else if userInitiated { updater.checkForUpdates() } else { updater.checkForUpdatesInBackground() }
             status = L10n.tr("Проверяем подписанный выпуск…")
         } catch {
-            exerciseFailure?(error)
-            status = error.localizedDescription; stage = "error"; feedServer?.stop()
+            reportUpdateFailure(error, preflight: true)
+            feedServer?.stop()
             if probe { completeProbe(.failure(error)) }
         }
     }
@@ -421,9 +438,7 @@ import LentaCore
         let failure = error as NSError
         if stage == "current", failure.domain == SUSparkleErrorDomain,
            failure.code == Int(SUError.noUpdateError.rawValue) { return }
-        exerciseFailure?(error)
-        status = error.localizedDescription
-        stage = "error"
+        reportUpdateFailure(error)
     }
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
         resetRelaunchPlan()

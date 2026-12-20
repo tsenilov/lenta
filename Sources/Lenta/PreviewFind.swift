@@ -10,10 +10,22 @@ import LentaCore
     @Published var query = "" { didSet { refresh() } }
     @Published private(set) var index = 0
     @Published private(set) var matches: [NSRange] = []
+    @Published private(set) var hasMore = false
     private var search: Task<Void, Never>?
+    private var invalidated = false
     private static let highlightLimit = 500
+    // Bound both the result buffer and the number of Foundation searches on dense text.
+    nonisolated static let matchLimit = 5_000
 
     init(editor: NSTextView) { self.editor = editor }
+
+    deinit { search?.cancel() }
+
+    func invalidate() {
+        invalidated = true
+        search?.cancel()
+        search = nil
+    }
 
     func show() {
         visible = true
@@ -28,6 +40,8 @@ import LentaCore
 
     func refresh(scroll: Bool = true) {
         search?.cancel()
+        guard !invalidated else { return }
+        if hasMore { hasMore = false }
         if !matches.isEmpty {
             editor.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: editor.fullRange)
             matches = []
@@ -37,24 +51,28 @@ import LentaCore
         search = Task { [weak self, query] in
             try? await Task.sleep(for: .milliseconds(65))
             guard !Task.isCancelled, let text = self?.editor.string else { return }
-            let worker = Task.detached(priority: .userInitiated) { Self.ranges(in: text, query: query) }
+            // Look ahead one match so exactly 5,000 results still show an exact count.
+            let worker = Task.detached(priority: .userInitiated) {
+                Self.ranges(in: text, query: query, limit: Self.matchLimit + 1)
+            }
             let found = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled, let self, !found.isEmpty,
                   editor.string.utf8.elementsEqual(text.utf8) else { return }
-            matches = found
+            hasMore = found.count > Self.matchLimit
+            matches = hasMore ? Array(found.prefix(Self.matchLimit)) : found
             for range in found.prefix(Self.highlightLimit) { paint(range, current: false) }
             paint(found[0], current: true)
             if scroll { editor.scrollRangeToVisible(found[0]) }
         }
     }
 
-    nonisolated static func ranges(in text: String, query: String) -> [NSRange] {
+    nonisolated static func ranges(in text: String, query: String, limit: Int = matchLimit) -> [NSRange] {
         guard !query.isEmpty else { return [] }
         let source = text as NSString
         let end = source.length
         var position = 0
         var result: [NSRange] = []
-        while position < end, !Task.isCancelled {
+        while position < end, result.count < limit, !Task.isCancelled {
             let range = source.range(of: query, options: [.caseInsensitive, .literal],
                                      range: NSRange(location: position, length: end - position))
             guard range.location != NSNotFound, range.length > 0 else { break }
@@ -96,7 +114,7 @@ struct PreviewFindBar: View {
                     .onAppear { focused = true }
                     .onChange(of: find.focusRequest) { focused = true }
                 if !find.query.isEmpty {
-                    Text(find.matches.isEmpty ? "0" : "\(find.index + 1) / \(find.matches.count)")
+                    Text(find.matches.isEmpty ? "0" : "\(find.index + 1) / \(find.matches.count)\(find.hasMore ? "+" : "")")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 moveButton(backwards: true)

@@ -82,19 +82,20 @@ import Combine
         config.arguments = ["--wait-for-process", String(ProcessInfo.processInfo.processIdentifier)]
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
             Task { @MainActor in
-                if let error { self.recoveryStatus = L10n.tr("Не удалось перезапустить Lenta: {0}", arguments: [String(describing: error.localizedDescription)]) }
+                if let error { self.recoveryStatus = L10n.tr("Не удалось перезапустить Lenta: {0}", arguments: [Diagnostic.errorCodes(error)]) }
                 else { NSApp.terminate(nil) }
             }
         }
     }
     var diagnosticText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
-        return "Lenta \(version)\nPath: \(Bundle.main.bundleURL.path)\nPID: \(ProcessInfo.processInfo.processIdentifier)\nAccessibility: \(snapshot.accessibility)\nEventPosting: \(snapshot.eventPosting)\nFreshAccessibility: \(freshSnapshot.map { String($0.accessibility) } ?? "not checked")\nFreshEventPosting: \(freshSnapshot.map { String($0.eventPosting) } ?? "not checked")"
+        let location = Bundle.main.bundleURL.path == "/Applications/Lenta.app" ? "/Applications/Lenta.app" : "other"
+        return "Lenta \(Diagnostic.version(version))\nPath: \(location)\nPID: \(ProcessInfo.processInfo.processIdentifier)\nAccessibility: \(snapshot.accessibility)\nEventPosting: \(snapshot.eventPosting)\nFreshAccessibility: \(freshSnapshot.map { String($0.accessibility) } ?? "not checked")\nFreshEventPosting: \(freshSnapshot.map { String($0.eventPosting) } ?? "not checked")"
     }
-    func copyDiagnostics() {
-        let pb = NSPasteboard.general; pb.clearContents(); pb.setString(diagnosticText, forType: .string)
-        pb.setString("1", forType: NSPasteboard.PasteboardType("org.lenta.internal"))
-        recoveryStatus = L10n.tr("Диагностика скопирована. Она не содержит историю или ключи.")
+    func copyDiagnostics(to pasteboard: NSPasteboard = .general) {
+        recoveryStatus = ErrorBanner.copy(diagnosticText, to: pasteboard)
+            ? L10n.tr("Диагностика скопирована. Она не содержит историю или ключи.")
+            : L10n.tr("Не удалось записать содержимое в буфер обмена.")
     }
     func resetAccess() async {
         guard !resetting else { return }

@@ -34,8 +34,9 @@ extension AppUpdateService {
     }
     func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
         resetRelaunchPlan()
-        exerciseFailure?(error)
-        stage = "error"; progress = nil; setDriverStatus(L10n.tr("Не удалось обновить Lenta. {0}", arguments: [String(describing: error.localizedDescription)])); acknowledgement()
+        progress = nil
+        reportUpdateFailure(error)
+        acknowledgement()
     }
     func showDownloadInitiated(cancellation: @escaping () -> Void) {
         cancelUpdate = cancellation; stage = "downloading"; progress = 0; downloadedBytes = 0; expectedBytes = 0

@@ -24,7 +24,7 @@ struct CardTextPreview {
     init(_ clip: Clip) {
         let content = clip.content?.value
         let text = Self.prefix(content?.text ?? "", limit: Self.budget)
-        let title = Self.prefix(clip.title?.value ?? "", limit: 256)
+        let title = String((clip.title?.value ?? "").prefix(120))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         label = title.isEmpty ? String(text.drop(while: { $0.isWhitespace }).prefix(while: { !$0.isNewline }).prefix(256))
             .trimmingCharacters(in: .whitespaces) : title

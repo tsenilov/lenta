@@ -2,12 +2,28 @@ import AppKit
 import SwiftUI
 import LentaCore
 
+/// Route native Edit menu actions and shortcuts through the same private
+/// clipboard write as the toolbar. Cut must not delete text on failure.
+@MainActor final class PreviewEditorTextView: NSTextView {
+    var copySelection: (() -> Bool)?
+
+    override func copy(_ sender: Any?) {
+        guard selectedRange().length > 0 else { return }
+        _ = copySelection?()
+    }
+
+    override func cut(_ sender: Any?) {
+        guard isEditable, selectedRange().length > 0, copySelection?() == true else { return }
+        delete(sender)
+    }
+}
+
 /// One in-memory editor per preview. Decorations never enter the pasteboard or undo history.
 @MainActor final class PreviewTextDraft: NSObject, ObservableObject, NSTextViewDelegate {
     private let original: Clip
     private let undo = UndoManager()
-    let scroll = NSTextView.scrollableTextView()
-    let editor: NSTextView
+    let scroll = PreviewEditorTextView.scrollableTextView()
+    let editor: PreviewEditorTextView
     let find: PreviewFind
     private var coloring: Task<Void, Never>?
     @Published private(set) var hasSelection = false
@@ -18,7 +34,7 @@ import LentaCore
         guard !clip.deleted, let content = clip.content?.value,
               [.text, .link, .code].contains(content.kind), !content.isComposite,
               !content.hasImages, content.representations["com.adobe.pdf"] == nil,
-              let textView = scroll.documentView as? NSTextView else { return nil }
+              let textView = scroll.documentView as? PreviewEditorTextView else { return nil }
         original = clip
         editor = textView
         find = PreviewFind(editor: textView)
@@ -55,6 +71,34 @@ import LentaCore
         editor.delegate = self
         editor.allowsUndo = true
         if language != nil { refreshColors(immediate: true) }
+    }
+
+    var hasChanges: Bool {
+        editor.hasMarkedText() || !editor.string.utf8.elementsEqual((original.content?.value.text ?? "").utf8)
+    }
+
+    func invalidate() {
+        coloring?.cancel()
+        find.invalidate()
+        editor.copySelection = nil
+    }
+
+    @discardableResult func copy(to model: AppModel, selectionOnly: Bool = false) -> Bool {
+        var copied = false
+        send { item, plain in
+            guard let current = model.replica.clips[original.id], !current.deleted,
+                  current.content?.value.fingerprint == original.content?.value.fingerprint else {
+                throw LentaError.message(L10n.tr("Выберите доступные карточки."))
+            }
+            // Native Copy of a whole selection is plain text, even on a rich original.
+            let value = selectionOnly && !plain
+                ? CardTextTools.temporaryCopy(of: original, text: editor.string) : item
+            guard model.copy(value, plain: plain || selectionOnly, background: true) else {
+                throw LentaError.message(model.error ?? L10n.tr("Не удалось записать содержимое в буфер обмена."))
+            }
+            copied = true
+        }
+        return copied
     }
 
     func applyFont(_ theme: LentaTheme) {

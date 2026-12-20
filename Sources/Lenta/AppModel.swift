@@ -644,8 +644,8 @@ import UniformTypeIdentifiers
                 return
             }
             marked.insert(id)
-        } else { marked = [] }
-        selected = id
+        } else if !marked.isEmpty { marked = [] }
+        if selected != id { selected = id }
     }
     func toggleCardMark(_ id: UUID) {
         // Explicit marking starts with only the requested card, regardless of focus.

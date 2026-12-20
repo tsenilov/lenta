@@ -7,10 +7,22 @@ import LentaCore
 @MainActor final class QuickPreviewController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var onClose: (() -> Void)?
+    private var currentDraft: PreviewTextDraft?
+
+    /// A global shortcut must not replace an unfinished edit or its paste target.
+    func resumeEditedDraft() -> Bool {
+        guard let window, currentDraft?.hasChanges == true else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     func registerCloseHandler(_ handler: @escaping () -> Void) { onClose = handler }
     func show(_ clip: Clip, model: AppModel, paste: @escaping (Clip, Bool) throws -> Void,
               onClose: @escaping () -> Void = {}) {
-        guard let content = clip.content?.value else { return }
+        guard let content = clip.content?.value, !resumeEditedDraft() else { return }
+        currentDraft?.invalidate()
         registerCloseHandler(onClose)
         if window == nil {
             let area = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1000, height: 800)
@@ -22,14 +34,18 @@ import LentaCore
         }
         window?.title = clip.title?.value ?? (content.supportsPlainText ? L10n.tr("Быстрый просмотр") : content.text)
         let draft = PreviewTextDraft(clip)
+        currentDraft = draft
+        draft?.editor.copySelection = { [weak draft, weak model] in
+            guard let draft, let model else { return false }
+            return draft.copy(to: model, selectionOnly: true)
+        }
         (window as? QuickPreviewWindow)?.find = draft?.find
         window?.contentView = NSHostingView(rootView: ThemedPreview(model: model) { [weak self] theme in
             ClipPreviewView(theme: theme, content: content, copy: {
-                guard let draft else { _ = model.copy(clip, background: true); return }
-                draft.send { item, plain in
-                    guard model.copy(item, plain: plain, background: true) else {
-                        throw LentaError.message(model.error ?? L10n.tr("Не удалось записать содержимое в буфер обмена."))
-                    }
+                if let draft { draft.copy(to: model) }
+                else if let current = model.replica.clips[clip.id], !current.deleted,
+                        current.content?.value.fingerprint == content.fingerprint {
+                    _ = model.copy(current, background: true)
                 }
             },
             close: { [weak self] in self?.window?.close() },
@@ -50,6 +66,9 @@ import LentaCore
         }
     }
     func windowWillClose(_ notification: Notification) {
+        currentDraft?.invalidate()
+        currentDraft = nil
+        (window as? QuickPreviewWindow)?.find = nil
         window?.contentView = nil
         let callback = onClose
         onClose = nil

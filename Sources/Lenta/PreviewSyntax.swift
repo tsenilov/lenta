@@ -38,7 +38,7 @@ enum PreviewSyntax {
             case .sql: comments = #"--[^\n]*|/\*[\s\S]*?(?:\*/|\z)"#
             default: comments = #"//[^\n]*|/\*[\s\S]*?(?:\*/|\z)"#
             }
-            let strings = #""(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'"|\x60(?:\\.|[^\x60\\\n])*+\x60"#
+            let strings = #""(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|\x60(?:\\.|[^\x60\\\n])*+\x60"#
             let words = keywords.split(separator: " ").joined(separator: "|")
             let pattern = "(\(comments))|(\(strings))|(\\b(?:\(words))\\b)|\\b[0-9]+(?:\\.[0-9]+)?\\b"
             return try! NSRegularExpression(pattern: pattern, options: self == .sql ? [.caseInsensitive] : [])

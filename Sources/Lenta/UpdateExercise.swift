@@ -15,23 +15,7 @@ import Sparkle
         self.diagnostic = diagnostic
         self.service = service; self.expected = expected; self.output = output; self.downloadOnly = downloadOnly
     }
-    static func errorCodes(_ error: Error) -> String {
-        var current: NSError? = error as NSError
-        var codes: [String] = []
-        while let cause = current, codes.count < 4 {
-            let category: String
-            switch cause.domain {
-            case SUSparkleErrorDomain: category = "sparkle"
-            case NSURLErrorDomain: category = "url"
-            case NSCocoaErrorDomain: category = "cocoa"
-            case NSPOSIXErrorDomain: category = "posix"
-            default: category = "other"
-            }
-            codes.append("\(category)/\(cause.code)")
-            current = cause.userInfo[NSUnderlyingErrorKey] as? NSError
-        }
-        return codes.joined(separator: ",")
-    }
+    static func errorCodes(_ error: Error) -> String { Diagnostic.errorCodes(error) }
     private var archive: ExerciseArchive?
     private var resumed = false
     private var retried = false
@@ -146,10 +130,13 @@ import Sparkle
 
     // A nonzero process exit stops the release job before it can read the JSON
     // file. Keep localized errors, paths, URLs and version strings out of CI logs.
-    private func reportFailure(_ result: String, phase: String) {
+    private func label(_ value: String) -> String {
         let known: Set<String> = ["idle", "checking", "available", "downloading", "extracting",
                                   "ready", "installing", "current", "error"]
-        func label(_ value: String) -> String { known.contains(value) ? value : "unknown" }
+        return known.contains(value) ? value : "unknown"
+    }
+
+    private func reportFailure(_ result: String, phase: String) {
         let previous = stages.last(where: { $0 != phase }).map(label) ?? "none"
         diagnostic("LENTA_UPDATE_PROBE result=\(result) phase=\(label(phase)) previous=\(previous) " +
                    "received=\(service.downloadedBytes) expected=\(service.expectedBytes)")
@@ -159,9 +146,11 @@ import Sparkle
         if result != "in-progress" && result != "verified-download" {
             reportFailure(result, phase: stage ?? service.stage)
         }
-        let report: [String: Any] = ["result": result, "expectedVersion": expected,
-            "fromVersion": service.currentVersion, "stages": stages, "stage": stage ?? service.stage,
-            "status": service.status, "downloadedBytes": service.downloadedBytes,
+        let phase = label(stage ?? service.stage)
+        // The UI status is free-form, even when a check has not failed.
+        let report: [String: Any] = ["result": result, "expectedVersion": Diagnostic.version(expected),
+            "fromVersion": Diagnostic.version(service.currentVersion), "stages": stages.map(label), "stage": phase,
+            "status": (phase == "error" ? service.failureCodes : nil) ?? phase, "downloadedBytes": service.downloadedBytes,
             "expectedBytes": service.expectedBytes, "measurement": measurementSource]
         do {
             let bytes = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])

@@ -35,7 +35,7 @@ final class ConvertedClipboardLimitTests: XCTestCase {
         let over = RichClipboard.read(board, maximumBytes: limit - 1) { messages.append($0) }
         XCTAssertEqual(over.items.map(\.fileName), [pdf.lastPathComponent])
         XCTAssertEqual(messages, [L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.",
-                                          arguments: [image.lastPathComponent])])
+                                          arguments: ["#1"])])
     }
 }
 
@@ -99,7 +99,7 @@ final class ClipboardContentTests: XCTestCase {
         XCTAssertEqual(lookups, ["oversized.pdf"])
         XCTAssertEqual(capture.items.map(\.text), (0..<32).filter { $0 != 7 }.map { "item-\($0)" })
         XCTAssertEqual(notices, [
-            L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: ["oversized.pdf"]),
+            L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: ["#8"]),
             L10n.tr("Пропущено элементов буфера сверх лимита в 32: {0}.", arguments: ["7"])
         ])
     }
@@ -149,8 +149,8 @@ final class ClipboardContentTests: XCTestCase {
         var messages: [String] = []
         let capture = try read(items) { messages.append($0) }
         XCTAssertEqual(messages, [
-            L10n.tr("Файл «{0}» пропущен. Поддерживаются только файлы изображений и PDF.", arguments: [unsupported.lastPathComponent]),
-            L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: [oversized.lastPathComponent])
+            L10n.tr("Файл «{0}» пропущен. Поддерживаются только файлы изображений и PDF.", arguments: ["#1"]),
+            L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: ["#2"])
         ])
         XCTAssertEqual(capture.items.map(\.fileName), [supported.lastPathComponent])
         let source = try XCTUnwrap(capture.items.first)
@@ -208,7 +208,7 @@ final class ClipboardContentTests: XCTestCase {
         XCTAssertEqual(capture.items.map(\.fileName), [pngURL.lastPathComponent, pdfURL.lastPathComponent])
         XCTAssertEqual(capture.items.map(\.representations), [["public.png": png], ["com.adobe.pdf": pdf]])
         XCTAssertEqual(messages, [L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.",
-                                          arguments: [bmpURL.lastPathComponent])])
+                                          arguments: ["#2"])])
     }
 
     @MainActor func testImageAttachmentPresenceStopsAtFirstValidWrapper() throws {

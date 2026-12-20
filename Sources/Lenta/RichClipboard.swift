@@ -70,14 +70,17 @@ import LentaCore
         return (values.fileSize, FileFormat(identifier: type.identifier, isImage: isImage))
     }
 
-    nonisolated private static func readFile(_ url: URL, maximumBytes: Int, remaining: Int,
+    nonisolated private static func readFile(_ url: URL, position: Int, maximumBytes: Int, remaining: Int,
                                              fileMetadata: FileMetadata) -> ResultItem {
+        // File names are clipboard content. Identify a skipped item by its
+        // position, including when a system error mentions the full path.
+        let label = "#\(position)"
         var inputBytes = 0
         do {
             try Task.checkCancellation()
             let meta = try fileMetadata(url)
             guard let format = meta.format else {
-                return .skipped(L10n.tr("Файл «{0}» пропущен. Поддерживаются только файлы изображений и PDF.", arguments: [url.lastPathComponent]))
+                return .skipped(L10n.tr("Файл «{0}» пропущен. Поддерживаются только файлы изображений и PDF.", arguments: [label]))
             }
             guard let size = meta.fileSize else { throw CocoaError(.fileReadUnknown) }
             guard size <= maximumBytes else { throw HistoryError.oversizedRecord }
@@ -95,9 +98,9 @@ import LentaCore
             }
             return .captured(ClipItem(representations: [format.identifier: data], fileName: url.lastPathComponent))
         } catch HistoryError.oversizedRecord {
-            return .skipped(L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: [url.lastPathComponent]), inputBytes: inputBytes)
+            return .skipped(L10n.tr("Файл «{0}» превышает лимит истории в 100 МБ.", arguments: [label]), inputBytes: inputBytes)
         } catch {
-            return .skipped(L10n.tr("Не удалось прочитать «{0}»: {1}", arguments: [url.lastPathComponent, error.localizedDescription]), inputBytes: inputBytes)
+            return .skipped(L10n.tr("Не удалось прочитать «{0}»: {1}", arguments: [label, Diagnostic.errorCodes(error)]), inputBytes: inputBytes)
         }
     }
 
@@ -112,13 +115,13 @@ import LentaCore
         let items = pasteboard.pasteboardItems ?? []
         var batch = Batch(remaining: maximumTotalBytes)
         let limit = OperationCodec.maximumRepresentationBytes
-        for item in items.prefix(32) {
+        for (index, item) in items.prefix(32).enumerated() {
             guard valid() else { return nil }
             if let url = autoreleasepool(invoking: { inspect(item, maximumBytes: limit, batch: &batch) }) {
                 guard valid() else { return nil }
                 let remaining = batch.remaining
                 let worker = Task.detached(priority: .utility) {
-                    autoreleasepool { readFile(url, maximumBytes: limit, remaining: remaining, fileMetadata: fileMetadata) }
+                    autoreleasepool { readFile(url, position: index + 1, maximumBytes: limit, remaining: remaining, fileMetadata: fileMetadata) }
                 }
                 let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
                 guard valid() else { return nil }
@@ -147,10 +150,10 @@ import LentaCore
                      maximumTotalBytes: Int = OperationCodec.maximumRepresentationBytes,
                      fileMetadata: FileMetadata, skipped: (String) -> Void) -> Capture {
         var batch = Batch(remaining: maximumTotalBytes)
-        for item in items.prefix(32) {
+        for (index, item) in items.prefix(32).enumerated() {
             autoreleasepool {
                 if let url = inspect(item, maximumBytes: maximumBytes, batch: &batch) {
-                    let result = readFile(url, maximumBytes: maximumBytes, remaining: batch.remaining, fileMetadata: fileMetadata)
+                    let result = readFile(url, position: index + 1, maximumBytes: maximumBytes, remaining: batch.remaining, fileMetadata: fileMetadata)
                     batch.append(result)
                 }
             }

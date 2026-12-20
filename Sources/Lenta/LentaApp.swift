@@ -160,7 +160,7 @@ final class ClipboardPanel: NSPanel {
                     print("LENTA_UPDATE_FEED_OK: public GitHub appcast parsed by Sparkle")
                     Darwin.exit(0)
                 } catch {
-                    fputs("LENTA_UPDATE_FEED_FAILED: \(error.localizedDescription)\n", stderr)
+                    fputs("LENTA_UPDATE_FEED_FAILED: \(Diagnostic.errorCodes(error))\n", stderr)
                     Darwin.exit(1)
                 }
             }
@@ -168,7 +168,7 @@ final class ClipboardPanel: NSPanel {
         }
         if CommandLine.arguments.contains("--verify-installation") {
             do {
-                guard model.fatalError == nil, !model.temporaryStorage else { throw LentaError.message(model.fatalError ?? model.storageWarning ?? "Local storage unavailable") }
+                guard model.fatalError == nil, !model.temporaryStorage else { throw LentaError.message("Local storage unavailable") }
                 guard updateChannelEnabled,
                       let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
                       Data(base64Encoded: publicKey)?.count == 32,
@@ -183,7 +183,7 @@ final class ClipboardPanel: NSPanel {
                 print("LENTA_INSTALLATION_OK: local storage, Google desktop sign-in, public GitHub updates and Sparkle signing configuration")
                 Darwin.exit(0)
             } catch {
-                fputs("LENTA_INSTALLATION_FAILED: \(error.localizedDescription)\n", stderr)
+                fputs("LENTA_INSTALLATION_FAILED: \(Diagnostic.errorCodes(error))\n", stderr)
                 Darwin.exit(1)
             }
         }
@@ -286,7 +286,7 @@ final class ClipboardPanel: NSPanel {
         }
         hotKey.action = { [weak self] in self?.toggle() }
         favoritesHotKey.action = { [weak self] in
-            guard let self else { return }; self.model.openSection("Избранное")
+            guard let self, !self.previewController.resumeEditedDraft() else { return }; self.model.openSection("Избранное")
             if self.panel.isVisible { self.model.resetResultSelection() } else { self.toggle() }
         }
         quickSearchHotKey.action = { [weak self] in self?.toggleQuickSearch() }
@@ -294,7 +294,7 @@ final class ClipboardPanel: NSPanel {
         sequenceHotKey.action = { [weak self] in self?.pasteNextInHistory() }
         model.previewRequested = { [weak self] clip in
             guard let self else { return }
-            guard clip.content != nil else { return }
+            guard clip.content != nil, !self.previewController.resumeEditedDraft() else { return }
             let returnToSearch = self.quickSearch.isKeyWindow
             if returnToSearch { self.quickSearch.suspendForPreview(target: self.pasteTargetGeneration) }
             let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
@@ -383,6 +383,14 @@ final class ClipboardPanel: NSPanel {
         }
     }
 
+    // Only the named fixture checks may contribute text to a launch report.
+    // Avoid system descriptions and window titles, even for failed checks.
+    private struct LaunchCheckFailure: Error {
+        let message: String
+        init(_ text: StaticString) { message = text.description }
+        init(settingsCycle: Int) { message = "Settings cycle \(settingsCycle) opened an empty or duplicate window" }
+    }
+
     private func verifyNormalLaunch(output: URL) {
         // Reach the same status menu, panel, hotkey registration and timers as a
         // normal Finder launch, then let the main run loop remain responsive.
@@ -392,33 +400,33 @@ final class ClipboardPanel: NSPanel {
                 guard let button = statusItem.button, !button.isHidden,
                       let content = panel.contentView,
                       model.fatalError == nil, !model.temporaryStorage else {
-                    throw LentaError.message("Normal startup did not reach a usable application")
+                    throw LaunchCheckFailure("Normal startup did not reach a usable application")
                 }
                 guard panel.isVisible else {
-                    throw LentaError.message("The launch panel was hidden before verification")
+                    throw LaunchCheckFailure("The launch panel was hidden before verification")
                 }
                 content.layoutSubtreeIfNeeded()
                 guard content.bounds.width > 0, content.bounds.height > 0,
                       let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-                    throw LentaError.message("The main panel could not be rendered")
+                    throw LaunchCheckFailure("The main panel could not be rendered")
                 }
                 content.cacheDisplay(in: content.bounds, to: bitmap)
                 guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
-                    throw LentaError.message("The rendered panel is empty")
+                    throw LaunchCheckFailure("The rendered panel is empty")
                 }
                 try png.write(to: output.deletingPathExtension().appendingPathExtension("png"))
                 try await verifySettingsLifecycle(output: output)
                 try await verifyEditingCommands()
                 toggle()
                 let report: [String: Any] = ["result": "LENTA_NORMAL_LAUNCH_OK", "pid": ProcessInfo.processInfo.processIdentifier,
-                    "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+                    "version": Diagnostic.version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""),
                     "panelVisible": panel.isVisible, "menuReady": true, "runLoopResponsive": true,
                     "settingsCycles": 9, "settingsWindowReused": true, "editingCommandsVerified": true,
                     "hotKeyRegistered": hotKey.isRegistered]
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output, options: .atomic)
                 if !CommandLine.arguments.contains("--smoke-hold") { DispatchQueue.main.async { NSApp.terminate(nil) } }
             } catch {
-                let report = ["result": "LENTA_NORMAL_LAUNCH_FAILED", "error": error.localizedDescription]
+                let report = ["result": "LENTA_NORMAL_LAUNCH_FAILED", "error": (error as? LaunchCheckFailure)?.message ?? Diagnostic.errorCodes(error)]
                 try? JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
                 Darwin.exit(1)
             }
@@ -428,7 +436,7 @@ final class ClipboardPanel: NSPanel {
     private func verifySettingsLifecycle(output: URL) async throws {
         guard let mainMenu = NSApp.mainMenu, let appMenu = mainMenu.items.first?.submenu,
               let menuItem = appMenu.items.first(where: { $0.action == #selector(settings) }) else {
-            throw LentaError.message("The application Settings command is missing")
+            throw LaunchCheckFailure("The application Settings command is missing")
         }
         var originalWindow: NSWindow?
         for cycle in 0..<9 {
@@ -440,7 +448,7 @@ final class ClipboardPanel: NSPanel {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
                     characters: ",", charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 43),
                       mainMenu.performKeyEquivalent(with: event) else {
-                    throw LentaError.message("Command-comma did not open Settings")
+                    throw LaunchCheckFailure("Command-comma did not open Settings")
                 }
             }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -451,25 +459,24 @@ final class ClipboardPanel: NSPanel {
                   window.contentView is NSHostingView<PreferencesView>,
                   visibleWindows.allSatisfy({ $0 === window }),
                   originalWindow == nil || originalWindow === window else {
-                let windows = visibleWindows.map { "\(type(of: $0)): \($0.title), content=\($0.contentView.map { String(reflecting: type(of: $0)) } ?? "nil")" }
-                throw LentaError.message("Settings cycle \(cycle) opened an empty or duplicate window: \(windows)")
+                throw LaunchCheckFailure(settingsCycle: cycle)
             }
             originalWindow = window
             if cycle == 0, let view = window.contentView {
                 view.layoutSubtreeIfNeeded()
                 guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                    throw LentaError.message("Settings could not be rendered")
+                    throw LaunchCheckFailure("Settings could not be rendered")
                 }
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
-                    throw LentaError.message("Settings rendered an empty window")
+                    throw LaunchCheckFailure("Settings rendered an empty window")
                 }
                 try png.write(to: output.deletingLastPathComponent().appendingPathComponent("settings-lifecycle.png"))
             }
             window.performClose(nil)
             try await Task.sleep(nanoseconds: 100_000_000)
             guard !NSApp.windows.contains(where: { $0.isVisible && ($0.canBecomeKey || $0.canBecomeMain) }) else {
-                throw LentaError.message("An orphan window remained after closing Settings")
+                throw LaunchCheckFailure("An orphan window remained after closing Settings")
             }
         }
     }
@@ -494,23 +501,23 @@ final class ClipboardPanel: NSPanel {
         }
         guard NSApp.isActive, window.makeFirstResponder(editor), NSApp.keyWindow === window,
               window.firstResponder === editor else {
-            throw LentaError.message("The packaged editing fixture could not obtain keyboard focus")
+            throw LaunchCheckFailure("The packaged editing fixture could not obtain keyboard focus")
         }
         func command(_ key: String, code: UInt16) async throws {
             guard NSApp.isActive, NSApp.keyWindow === window, window.firstResponder === editor else {
-                throw LentaError.message("The packaged editing fixture lost keyboard focus")
+                throw LaunchCheckFailure("The packaged editing fixture lost keyboard focus")
             }
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code),
                   NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
-                throw LentaError.message("The packaged editing shortcut was not dispatched")
+                throw LaunchCheckFailure("The packaged editing shortcut was not dispatched")
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         try await command("a", code: 0)
         guard editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count) else {
-            throw LentaError.message("Command-A did not select the focused editor's text")
+            throw LaunchCheckFailure("Command-A did not select the focused editor's text")
         }
         editor.insertText("Replacement", replacementRange: editor.selectedRange())
         editor.breakUndoCoalescing()
@@ -520,14 +527,14 @@ final class ClipboardPanel: NSPanel {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         guard editor.string == "Replacement", editor.undoManager?.canUndo == true else {
-            throw LentaError.message("The packaged edit did not register for undo")
+            throw LaunchCheckFailure("The packaged edit did not register for undo")
         }
         try await command("z", code: 6)
         guard editor.string == "Lenta settings" else {
-            throw LentaError.message("Command-Z did not undo the focused editor's change")
+            throw LaunchCheckFailure("Command-Z did not undo the focused editor's change")
         }
         try await command("w", code: 13)
-        guard !window.isVisible else { throw LentaError.message("Command-W did not close the focused window") }
+        guard !window.isVisible else { throw LaunchCheckFailure("Command-W did not close the focused window") }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -542,7 +549,7 @@ final class ClipboardPanel: NSPanel {
     }
 
     private func showPanel() {
-        guard !panel.isVisible else { return }
+        guard !panel.isVisible, !previewController.resumeEditedDraft() else { return }
         if quickSearch.isVisible || quickSearch.awaitingPreview { quickSearch.dismiss() }
         pasteNotice.dismiss()
         pasteTask?.cancel()
@@ -560,6 +567,7 @@ final class ClipboardPanel: NSPanel {
         panel.makeKeyAndOrderFront(nil)
     }
     @objc private func toggleQuickSearch() {
+        guard !previewController.resumeEditedDraft() else { return }
         if quickSearch.isVisible { quickSearch.dismiss(); return }
         guard NSApp.modalWindow == nil, panel.attachedSheet == nil, !model.editingCollectionName,
               let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
@@ -661,7 +669,7 @@ final class ClipboardPanel: NSPanel {
     }
 
     private func pasteNextInHistory() {
-        guard !sequenceDeliveryInFlight else { return }
+        guard !sequenceDeliveryInFlight, !previewController.resumeEditedDraft() else { return }
         if quickSearch.isVisible { quickSearch.dismiss() }
         else if !panel.isVisible { previousApp = NSWorkspace.shared.frontmostApplication }
         let targetGeneration = pasteTargetGeneration
@@ -670,7 +678,7 @@ final class ClipboardPanel: NSPanel {
             guard let self else { return }
             await self.model.captureAsync()
             self.sequenceDeliveryInFlight = false
-            guard targetGeneration == self.pasteTargetGeneration else { return }
+            guard targetGeneration == self.pasteTargetGeneration, !self.previewController.resumeEditedDraft() else { return }
             guard let entry = self.model.prepareNextSequenceEntry(), let clip = self.model.replica.clips[entry.clipID] else {
                 self.model.status = L10n.tr("Последовательность закончена. Можно начать с последних заново."); return
             }
@@ -1232,10 +1240,16 @@ struct ClipboardView: View {
         catch { collectionError = error.localizedDescription }
     }
     private func move(_ delta: Int) {
-        let clips = model.clips; guard !clips.isEmpty else { return }
-        let focus = model.focusedClip?.id
-        let current = clips.firstIndex(where: { $0.id == focus }) ?? 0
-        model.selectCard(clips[min(clips.count - 1, max(0, current + delta))].id)
+        // SwiftUI can deliver key repeats during a view update. Resolve focus
+        // in order on the next main-queue turn, including consecutive repeats.
+        DispatchQueue.main.async { [weak model, section = model.section] in
+            guard let model, model.section == section, !model.editingCollectionName else { return }
+            let clips = model.clips
+            guard !clips.isEmpty else { return }
+            let focus = model.focusedClip?.id
+            let current = clips.firstIndex(where: { $0.id == focus }) ?? 0
+            model.selectCard(clips[min(clips.count - 1, max(0, current + delta))].id)
+        }
     }
     private func beginCollectionCreation() { NSApp.activate(ignoringOtherApps: true); collectionError = ""; creatingCollection = true }
     private func sidebar(_ title: String, icon: String, color: Color, count: Int?, systemSection: Bool = false, iconsOnly: Bool = false) -> some View {

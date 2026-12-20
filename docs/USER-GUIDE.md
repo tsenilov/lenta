@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Development version based on Lenta 0.5.35 · build 55**
+**Lenta 0.5.36 · build 56**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -108,7 +108,7 @@ Both actions use just the selection. Click in the text to clear the selection
 and work with the entire card again.
 
 Press **⌘F** to highlight matches. Use **⌘G** and **⇧⌘G** to move between them.
-Escape closes the search bar first. Searching leaves your text selection intact.
+Escape closes the search bar first. Search preserves your selection. You can navigate the first 5,000 matches.
 
 Lenta automatically detects Swift, Python, JavaScript, TypeScript, SQL, JSON
 and Shell in short code snippets. Syntax colors appear only in the preview.
