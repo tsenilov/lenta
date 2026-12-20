@@ -10,7 +10,7 @@ Scegli <strong>Avvia registrazione</strong> e copia qualcosa. Apri la barra con 
 
 [![Lenta · La cronologia degli appunti a portata di mano](../media/guides/it.png)](../media/guides/it.png)
 
-[Aspetto scuro](../media/en/panel-dark.png) · [Barra compatta](../media/en/panel-compact.png) · [Impostazioni](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Aspetto scuro](../media/en/panel-dark.png) · [Barra compatta](../media/en/panel-compact.png) · [Impostazioni](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Ritrova i link degli ultimi sette giorni
 

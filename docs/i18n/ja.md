@@ -10,7 +10,7 @@
 
 [![Lenta · コピーしたものを、もう一度手元に](../media/guides/ja.png)](../media/guides/ja.png)
 
-[ダークモード](../media/en/panel-dark.png) · [コンパクト表示](../media/en/panel-compact.png) · [設定](../media/en/settings.png) · [動画 (EN)](../media/en/lenta-screencast.mp4) · [動画 (RU)](../media/ru/lenta-screencast.mp4)
+[ダークモード](../media/en/panel-dark.png) · [コンパクト表示](../media/en/panel-compact.png) · [設定](../media/en/settings.png) · [動画 (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [動画 (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## 過去 7 日間のリンクをまとめる
 

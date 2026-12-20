@@ -10,7 +10,7 @@ Velg <strong>Start registrering</strong> og kopier noe. Åpne panelet med <kbd>�
 
 [![Lenta · Utklippstavlens historikk rett ved hånden](../media/guides/nb.png)](../media/guides/nb.png)
 
-[Mørk modus](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Innstillinger](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Mørk modus](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Innstillinger](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Lenker fra de siste sju dagene
 

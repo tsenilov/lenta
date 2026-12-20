@@ -10,7 +10,7 @@ Dün kopyaladığınız bağlantı, alıntı yapmak istediğiniz bir cümle ya d
 
 [![Lenta · Pano geçmişiniz elinizin altında](../media/guides/tr.png)](../media/guides/tr.png)
 
-[Koyu mod](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Ayarlar](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Koyu mod](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Ayarlar](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Son yedi günün bağlantıları
 

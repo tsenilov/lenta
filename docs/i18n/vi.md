@@ -10,7 +10,7 @@ Chọn <strong>Bắt đầu ghi</strong> rồi sao chép một nội dung. Nhấ
 
 [![Lenta · Lịch sử bảng nhớ tạm ngay trong tầm tay](../media/guides/vi.png)](../media/guides/vi.png)
 
-[Chế độ tối](../media/en/panel-dark.png) · [Bảng thu gọn](../media/en/panel-compact.png) · [Cài đặt](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Chế độ tối](../media/en/panel-dark.png) · [Bảng thu gọn](../media/en/panel-compact.png) · [Cài đặt](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Tìm lại liên kết trong bảy ngày qua
 

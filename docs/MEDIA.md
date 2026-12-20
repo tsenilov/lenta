@@ -18,7 +18,18 @@ wheel settings and keyboard shortcuts. No desktop or audio is recorded.
 
 [Update settings](media/en/updates.png) · [Настройки обновлений](media/ru/updates.png)
 
-## Reproduce the captures
+## A weekend in Porto
+
+The [English demo](https://tsenilov.github.io/lenta-macos/#demo) and [Russian demo](https://tsenilov.github.io/lenta-macos/ru.html#demo) use isolated native windows from 0.5.34 with a fictional itinerary. The pointer, captions and illustrated background are added for the tour. Both silent 20-second videos have 480 frames at 1680 × 864. Playback respects reduced motion and browser autoplay settings.
+
+| English | Русский |
+|---|---|
+| [History](media/en/porto-history.png) | [История](media/ru/porto-history.png) |
+| [Smart collection](media/en/porto-tickets.png) | [Умная коллекция](media/ru/porto-tickets.png) |
+| [Dark mode](media/en/porto-dark.png) | [Тёмная тема](media/ru/porto-dark.png) |
+| [Animated preview](media/en/porto.gif) | [Анимированное превью](media/ru/porto.gif) |
+
+## Reproduce the original 67-second tours
 
 Run from the root of the project on an Apple Silicon Mac with a graphical session. The
 accessibility reader needs permission to inspect its parent test window.

@@ -10,7 +10,7 @@ Wybierz <strong>Rozpocznij rejestrowanie</strong> i coś skopiuj. Otwórz panel 
 
 [![Lenta · Historia schowka zawsze pod ręką](../media/guides/pl.png)](../media/guides/pl.png)
 
-[Tryb ciemny](../media/en/panel-dark.png) · [Widok kompaktowy](../media/en/panel-compact.png) · [Ustawienia](../media/en/settings.png) · [Film (EN)](../media/en/lenta-screencast.mp4) · [Film (RU)](../media/ru/lenta-screencast.mp4)
+[Tryb ciemny](../media/en/panel-dark.png) · [Widok kompaktowy](../media/en/panel-compact.png) · [Ustawienia](../media/en/settings.png) · [Film (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Film (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Linki z ostatnich siedmiu dni
 

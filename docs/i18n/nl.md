@@ -10,7 +10,7 @@ Kies <strong>Opname starten</strong> en kopieer iets. Met <kbd>⌃⌘V</kbd> ope
 
 [![Lenta · Je klembordgeschiedenis binnen handbereik](../media/guides/nl.png)](../media/guides/nl.png)
 
-[Donkere modus](../media/en/panel-dark.png) · [Compact paneel](../media/en/panel-compact.png) · [Instellingen](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Donkere modus](../media/en/panel-dark.png) · [Compact paneel](../media/en/panel-compact.png) · [Instellingen](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Alle links van de afgelopen zeven dagen
 

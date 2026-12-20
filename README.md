@@ -1,55 +1,55 @@
-<p align="center"><img src="Sources/Lenta/Resources/LentaRibbon.png" width="82" alt=""></p>
+<p align="center"><a href="https://tsenilov.github.io/lenta-macos/"><img src="Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
-<p align="center"><strong>Clipboard history for macOS 14 and later</strong><br>0.5.34 · build 54 · GPLv3</p>
+<p align="center"><strong>Clipboard history for Mac</strong><br>Find text, links, images and PDFs you copied earlier. No account required.</p>
 
-<p align="center"><a href="https://github.com/tsenilov/lenta-macos/releases/latest"><strong>Download Lenta for macOS</strong></a> · <a href="#install">Install</a> · <a href="docs/media/en/lenta-screencast.mp4">67-second tour</a> · <a href="docs/USER-GUIDE.md">User guide</a></p>
+<p align="center"><a href="https://github.com/tsenilov/lenta-macos/releases/latest"><strong>Download for Mac</strong></a>　·　<a href="#install">Install</a>　·　<a href="https://tsenilov.github.io/lenta-macos/">Website</a>　·　<a href="docs/USER-GUIDE.md">User guide</a></p>
+
+[![Lenta in action. Search for a link, filter train tickets and switch to dark mode](docs/media/en/porto.gif)](https://tsenilov.github.io/lenta-macos/#demo)
+
+<p align="center"><a href="https://tsenilov.github.io/lenta-macos/#demo">Watch the demo · 20s</a>　·　<a href="docs/media/en/lenta-screencast.mp4">Full tour · 67s</a>　·　<a href="docs/MEDIA.md">Screenshots</a></p>
+
+<p align="center">macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta-macos/releases/tag/v0.5.34">0.5.34</a> · GPLv3</p>
 
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/i18n/de.md">Deutsch</a> · <a href="docs/i18n/fr.md">Français</a> · <a href="docs/i18n/es.md">Español</a> · <a href="docs/i18n/it.md">Italiano</a> · <a href="docs/i18n/pt-BR.md">Português (Brasil)</a> · <a href="docs/i18n/ja.md">日本語</a> · <a href="docs/i18n/ko.md">한국어</a> · <a href="docs/i18n/zh-Hans.md">简体中文</a> · <a href="docs/i18n/pl.md">Polski</a> · <a href="docs/i18n/nl.md">Nederlands</a> · <a href="docs/i18n/zh-Hant.md">繁體中文</a> · <a href="docs/i18n/tr.md">Türkçe</a> · <a href="docs/i18n/id.md">Bahasa Indonesia</a> · <a href="docs/i18n/vi.md">Tiếng Việt</a> · <a href="docs/i18n/hi.md">हिन्दी</a> · <a href="docs/i18n/cs.md">Čeština</a> · <a href="docs/i18n/sv.md">Svenska</a> · <a href="docs/i18n/da.md">Dansk</a> · <a href="docs/i18n/nb.md">Norsk (bokmål)</a> · <a href="docs/i18n/kk.md">Қазақша</a></p>
 
-This branch describes 0.5.34 (build 54). The [screenshots and tours](docs/MEDIA.md) show that build. Downloads are available from the latest published release.
+## Quick start
 
-[![Image, link and note on the Lenta shelf](docs/media/en/panel-light.png)](docs/media/en/panel-light.png)
+Copied over a link? Open Lenta, type part of the address and paste the matching card.
 
-Copied a link, then copied a paragraph over it? Press <kbd>⌃⌘V</kbd> and select the link in your history. Press <kbd>Space</kbd> to preview it or <kbd>Return</kbd> to paste. Use <kbd>⌘1–9</kbd> to paste any of the first nine cards directly.
+| Action | Default shortcut |
+| --- | --- |
+| Open Lenta | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>V</kbd> |
+| Select a card | <kbd>←</kbd> <kbd>→</kbd> |
+| Preview the whole item | <kbd>Space</kbd> |
+| Paste the selection | <kbd>Return</kbd> |
+| Paste one of the first nine cards | <kbd>⌘</kbd> <kbd>1–9</kbd> |
 
 ## Install
 
-1. Download the app ZIP and SHA256SUMS from the [latest published release](https://github.com/tsenilov/lenta-macos/releases/latest). Run `shasum -a 256 -c SHA256SUMS` in the folder containing both files. Continue only if the ZIP passes with `OK`.
-2. Unzip the app and move `Lenta.app` to Applications. If macOS blocks launch, keep its protections enabled and [build from source](CONTRIBUTING.md#build-and-test).
-3. Open Lenta and choose **Start recording**. Copy a test sentence and open the shelf. Automatic paste needs Accessibility permission. Without it, select a card and finish with <kbd>⌘V</kbd>.
+1. Download the ZIP and `SHA256SUMS` from the [same release](https://github.com/tsenilov/lenta-macos/releases/latest). Run `shasum -a 256 -c SHA256SUMS` in the folder containing both. Only continue if the ZIP passes with `OK`.
+2. Unzip the app, move `Lenta.app` to Applications, open it and choose **Start recording**.
+3. Allow Accessibility for automatic paste. Without it, press <kbd>⌘V</kbd> after selecting a card.
 
-By default, Lenta checks GitHub Releases for [updates](docs/USER-GUIDE.md#13-permissions-and-updates) at launch and every six hours. No token is required. When a new version appears, choose **Update**. Sparkle verifies the archive signature before installation.
+> **First launch.** The app has no Apple Developer ID signature or notarization. If macOS cannot verify the developer, check the download and decide whether you trust its source. After trying to open Lenta, use **System Settings → Privacy &amp; Security → Open Anyway** for Lenta if offered. Stop if macOS reports malware or damage. [Apple’s guide](https://support.apple.com/en-us/102445).
 
-## Save a search as a smart collection
+Use **Settings → Updates** for subsequent releases. Sparkle verifies the update signature. No GitHub account is required.
 
-Save a filter for **links copied this week** to collect links from any browser. The editor counts matches across loaded histories before you save. For a trip, save a rule for “ticket” and type “Berlin” inside the collection. Clear the search to see all tickets again.
+## Smart collections
 
-[![Searching for Berlin inside a saved Tickets collection](docs/media/en/smart-search.png)](docs/media/en/smart-search.png)
+Create a collection called “Tickets” with the word “Ticket”. Matching clips appear as you copy them. Type “Porto” within the collection to find the tickets for that city.
 
-A smart collection follows your history as it changes. To keep a card beyond the retention period, pin it, favorite it or move it to a regular collection.
+[![Three train tickets in a smart collection](docs/media/en/porto-tickets.png)](docs/media/en/porto-tickets.png)
 
-## Make the shelf yours
+To keep a clip beyond automatic cleanup, pin it, mark it as a favorite or move it to a regular collection.
 
-| [Compare four themes](docs/media/en/themes.png) | [Preview a rule](docs/media/en/smart-editor.png) |
-|:---:|:---:|
-| ![Four sample cards](docs/media/en/themes.png) | ![Ticket rule with three matches](docs/media/en/smart-editor.png) |
+[Light mode](docs/media/en/porto-history.png) · [Dark mode](docs/media/en/porto-dark.png) · [Themes](docs/media/en/themes.png) · [Settings](docs/media/en/settings.png) · [Sync](docs/media/en/sync.png)
 
-[Dark appearance](docs/media/en/panel-dark.png) · [Compact sidebar](docs/media/en/panel-compact.png) · [General settings](docs/media/en/settings.png) · [Sync settings](docs/media/en/sync.png) · [Updates](docs/media/en/updates.png) · [22 languages](docs/LOCALIZATION.md)
+## Privacy and sync
 
-## Your history, your choice
+- History is encrypted on your Mac. Pause recording at any time. You can turn off launch at login in General settings.
+- Exclusions start empty. A password copied as plain text can enter history. Choose apps to exclude in **Settings → Privacy**.
+- [Google Drive sync](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac) is optional. Turn off shared settings before signing in to customize a Mac independently. Key exchange is automatic in the default hidden folder. For a manually selected folder, update both Macs and compare their pairing codes.
 
-- Work offline with encrypted local history for text, links, images and PDFs. No account is required.
-- Pause recording or exclude a source app from a card. Exclusions start empty on a fresh install and existing exclusions are preserved during updates. A password copied as ordinary text can enter history. Review **Settings → Privacy** before copying sensitive data.
-- To enable optional [Google Drive sync](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac) in the official release, open **Settings → Sync**, choose **Sign in with Google** and authorize access in your browser. Expand **Mac name, folder, and devices** for advanced sync settings. Existing connections with valid authorization keep working. If sign-in is unavailable in your local build, [download the official release](https://github.com/tsenilov/lenta-macos/releases/latest). For any manually selected Drive folder, compare pairing codes and approve key exchange on both Macs. The default hidden storage uses automatic exchange. Older versions can issue keys automatically. History and collections are encrypted before upload. Connected devices share preferences by default. You can turn sharing off per device. Saved search rules sync with collections.
-- On first launch from Applications, Lenta enables launch at login. You can change this on each Mac under **General**.
-
-[Privacy](PRIVACY.md) · [Build from source](CONTRIBUTING.md#build-and-test) · [Screenshots and tours](docs/MEDIA.md)
-
-<details>
-<summary>Preview the video tour (0.5.34)</summary>
-
-[![Ten scenes from the English tour](docs/media/en/screencast-preview.gif)](docs/media/en/lenta-screencast.mp4)
-
-</details>
+[Privacy](PRIVACY.md) · [Build from source](CONTRIBUTING.md#build-and-test) · [Languages](docs/LOCALIZATION.md)
 
 [Release notes](docs/RELEASE-NOTES.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE) · [Third-party notices](THIRD-PARTY.md)

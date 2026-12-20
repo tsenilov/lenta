@@ -10,7 +10,7 @@
 
 [![Lenta · क्लिपबोर्ड का इतिहास अब आपकी पहुँच में](../media/guides/hi.png)](../media/guides/hi.png)
 
-[डार्क मोड](../media/en/panel-dark.png) · [छोटा पैनल](../media/en/panel-compact.png) · [सेटिंग्स](../media/en/settings.png) · [वीडियो (EN)](../media/en/lenta-screencast.mp4) · [वीडियो (RU)](../media/ru/lenta-screencast.mp4)
+[डार्क मोड](../media/en/panel-dark.png) · [छोटा पैनल](../media/en/panel-compact.png) · [सेटिंग्स](../media/en/settings.png) · [वीडियो (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [वीडियो (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## पिछले सात दिनों के लिंक
 

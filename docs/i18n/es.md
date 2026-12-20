@@ -10,7 +10,7 @@ Elige <strong>Iniciar registro</strong> y copia algo. Abre el panel con <kbd>⌃
 
 [![Lenta · El historial del portapapeles, a mano](../media/guides/es.png)](../media/guides/es.png)
 
-[Modo oscuro](../media/en/panel-dark.png) · [Panel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](../media/en/lenta-screencast.mp4) · [Vídeo (RU)](../media/ru/lenta-screencast.mp4)
+[Modo oscuro](../media/en/panel-dark.png) · [Panel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Vídeo (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Los enlaces de los últimos siete días
 

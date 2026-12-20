@@ -11,7 +11,7 @@ This guide and its [screenshots](MEDIA.md) describe 0.5.34 (build 54). Downloads
 ## 1. Start with local history
 
 1. On macOS 14 or later, download the app ZIP and SHA256SUMS from the [latest published release](https://github.com/tsenilov/lenta-macos/releases/latest). Open Terminal in the folder containing both files and run `shasum -a 256 -c SHA256SUMS`. Continue only if the ZIP passes with `OK`.
-2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS blocks launch, keep its protections enabled and [build from reviewed source](../CONTRIBUTING.md#build-the-app).
+2. Unzip the app, move `Lenta.app` to Applications and open it. If macOS cannot verify the developer, read the [first-launch instructions](../README.md#install) or [build from reviewed source](../CONTRIBUTING.md#build-the-app).
 3. Choose **Start recording**. Copy a test sentence, press **⌃⌘V**, select the card and press **Return**. If prompted, finish with **⌘V**.
 
 Local history works offline without an account. [Update checks](#13-permissions-and-updates) contact GitHub by default. Google Drive is optional.

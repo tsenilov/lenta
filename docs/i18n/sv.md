@@ -10,7 +10,7 @@ Välj <strong>Börja registrera</strong> och kopiera något. Öppna panelen med 
 
 [![Lenta · Urklippshistoriken nära till hands](../media/guides/sv.png)](../media/guides/sv.png)
 
-[Mörkt läge](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Inställningar](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Mörkt läge](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Inställningar](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Länkar från de senaste sju dagarna
 

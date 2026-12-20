@@ -10,7 +10,7 @@ Pilih <strong>Mulai merekam</strong> lalu salin sesuatu. Buka panel dengan <kbd>
 
 [![Lenta · Riwayat papan klip dalam jangkauan](../media/guides/id.png)](../media/guides/id.png)
 
-[Mode gelap](../media/en/panel-dark.png) · [Panel ringkas](../media/en/panel-compact.png) · [Pengaturan](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Mode gelap](../media/en/panel-dark.png) · [Panel ringkas](../media/en/panel-compact.png) · [Pengaturan](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Tautan dari tujuh hari terakhir
 

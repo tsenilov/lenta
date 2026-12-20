@@ -10,7 +10,7 @@ Choisissez <strong>Démarrer l’enregistrement</strong> et copiez un élément.
 
 [![Lenta · Le presse-papiers de votre Mac garde le fil](../media/guides/fr.png)](../media/guides/fr.png)
 
-[Mode sombre](../media/en/panel-dark.png) · [Barre compacte](../media/en/panel-compact.png) · [Réglages](../media/en/settings.png) · [Vidéo (EN)](../media/en/lenta-screencast.mp4) · [Vidéo (RU)](../media/ru/lenta-screencast.mp4)
+[Mode sombre](../media/en/panel-dark.png) · [Barre compacte](../media/en/panel-compact.png) · [Réglages](../media/en/settings.png) · [Vidéo (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Vidéo (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Retrouver les liens de la semaine
 

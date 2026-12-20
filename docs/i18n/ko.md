@@ -10,7 +10,7 @@
 
 [![Lenta · 복사한 내용을 다시 꺼내 쓰는 클립보드](../media/guides/ko.png)](../media/guides/ko.png)
 
-[다크 모드](../media/en/panel-dark.png) · [간결한 패널](../media/en/panel-compact.png) · [설정](../media/en/settings.png) · [동영상 (EN)](../media/en/lenta-screencast.mp4) · [동영상 (RU)](../media/ru/lenta-screencast.mp4)
+[다크 모드](../media/en/panel-dark.png) · [간결한 패널](../media/en/panel-compact.png) · [설정](../media/en/settings.png) · [동영상 (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [동영상 (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## 지난 7일간 복사한 링크 모아 보기
 

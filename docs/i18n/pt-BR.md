@@ -10,7 +10,7 @@ Escolha <strong>Iniciar gravação</strong> e copie algo. Abra o painel com <kbd
 
 [![Lenta · Seu histórico da área de transferência, sempre à mão](../media/guides/pt-BR.png)](../media/guides/pt-BR.png)
 
-[Modo escuro](../media/en/panel-dark.png) · [Painel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](../media/en/lenta-screencast.mp4) · [Vídeo (RU)](../media/ru/lenta-screencast.mp4)
+[Modo escuro](../media/en/panel-dark.png) · [Painel compacto](../media/en/panel-compact.png) · [Ajustes](../media/en/settings.png) · [Vídeo (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Vídeo (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Encontre os links dos últimos sete dias
 

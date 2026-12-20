@@ -10,7 +10,7 @@ Vælg <strong>Start registrering</strong>, og kopiér noget. Åbn panelet med <k
 
 [![Lenta · Udklipsholderens historik lige ved hånden](../media/guides/da.png)](../media/guides/da.png)
 
-[Mørk tilstand](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Indstillinger](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Mørk tilstand](../media/en/panel-dark.png) · [Kompakt panel](../media/en/panel-compact.png) · [Indstillinger](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Links fra de seneste syv dage
 

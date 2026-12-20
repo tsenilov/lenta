@@ -10,7 +10,7 @@
 
 [![Lenta · Алмасу буферінің тарихы әрдайым қолыңызда](../media/guides/kk.png)](../media/guides/kk.png)
 
-[Қараңғы режим](../media/en/panel-dark.png) · [Ықшам панель](../media/en/panel-compact.png) · [Баптаулар](../media/en/settings.png) · [Бейне (EN)](../media/en/lenta-screencast.mp4) · [Бейне (RU)](../media/ru/lenta-screencast.mp4)
+[Қараңғы режим](../media/en/panel-dark.png) · [Ықшам панель](../media/en/panel-compact.png) · [Баптаулар](../media/en/settings.png) · [Бейне (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Бейне (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Соңғы жеті күндегі сілтемелер
 

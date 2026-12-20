@@ -10,7 +10,7 @@
 
 [![Lenta · 随时找回剪贴板里的内容](../media/guides/zh-Hans.png)](../media/guides/zh-Hans.png)
 
-[深色模式](../media/en/panel-dark.png) · [紧凑视图](../media/en/panel-compact.png) · [设置](../media/en/settings.png) · [视频 (EN)](../media/en/lenta-screencast.mp4) · [视频 (RU)](../media/ru/lenta-screencast.mp4)
+[深色模式](../media/en/panel-dark.png) · [紧凑视图](../media/en/panel-compact.png) · [设置](../media/en/settings.png) · [视频 (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [视频 (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## 把最近七天的链接放在一起
 

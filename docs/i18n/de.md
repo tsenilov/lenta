@@ -10,7 +10,7 @@ Wähle <strong>Aufzeichnung starten</strong> und kopiere etwas. <kbd>⌃⌘V</kb
 
 [![Lenta · Zwischenablage mit Gedächtnis](../media/guides/de.png)](../media/guides/de.png)
 
-[Dunkle Ansicht](../media/en/panel-dark.png) · [Kompakte Leiste](../media/en/panel-compact.png) · [Einstellungen](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Dunkle Ansicht](../media/en/panel-dark.png) · [Kompakte Leiste](../media/en/panel-compact.png) · [Einstellungen](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Die Links der letzten Woche
 

@@ -10,7 +10,7 @@
 
 [![Lenta · 隨時找回剪貼簿裡的內容](../media/guides/zh-Hant.png)](../media/guides/zh-Hant.png)
 
-[深色模式](../media/en/panel-dark.png) · [精簡檢視](../media/en/panel-compact.png) · [設定](../media/en/settings.png) · [影片 (EN)](../media/en/lenta-screencast.mp4) · [影片 (RU)](../media/ru/lenta-screencast.mp4)
+[深色模式](../media/en/panel-dark.png) · [精簡檢視](../media/en/panel-compact.png) · [設定](../media/en/settings.png) · [影片 (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [影片 (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## 集中查看最近七天的連結
 

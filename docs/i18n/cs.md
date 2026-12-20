@@ -10,7 +10,7 @@ Zvolte <strong>Spustit záznam</strong> a něco zkopírujte. Panel otevřete zkr
 
 [![Lenta · Historie schránky vždy po ruce](../media/guides/cs.png)](../media/guides/cs.png)
 
-[Tmavý režim](../media/en/panel-dark.png) · [Kompaktní panel](../media/en/panel-compact.png) · [Nastavení](../media/en/settings.png) · [Video (EN)](../media/en/lenta-screencast.mp4) · [Video (RU)](../media/ru/lenta-screencast.mp4)
+[Tmavý režim](../media/en/panel-dark.png) · [Kompaktní panel](../media/en/panel-compact.png) · [Nastavení](../media/en/settings.png) · [Video (EN)](https://tsenilov.github.io/lenta-macos/#demo) · [Video (RU)](https://tsenilov.github.io/lenta-macos/ru.html#demo)
 
 ## Odkazy z posledních sedmi dnů
 
