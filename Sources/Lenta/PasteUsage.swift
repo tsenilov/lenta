@@ -61,7 +61,7 @@ struct FrequentDestination: View {
     var body: some View {
         let count = model.frequentClips.count
         if count > 0 || model.section == AppModel.frequent {
-            SidebarDestination(model: model, title: L10n.tr("Часто вставляю"), icon: "bolt.fill", color: .indigo,
+            SidebarDestination(model: model, title: L10n.tr("Частое"), icon: "bolt.fill", color: .indigo,
                                count: count, sectionID: AppModel.frequent, acceptsDrop: false, iconsOnly: compact)
                 .contextMenu {
                     Button(L10n.tr("Сбросить счётчики вставок")) { model.resetPasteUsage() }

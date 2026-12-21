@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Všechny jazyky</a></p>
-<p align="center"><strong>Historie schránky vždy po ruce</strong><br>macOS 14+ · 0.5.40 (60) · GPLv3</p>
+<p align="center"><strong>Historie schránky vždy po ruce</strong><br>macOS 14+ · 0.5.41 (61) · GPLv3</p>
 
 Včerejší odkaz, věta k citování nebo obrázek do další zprávy. Lenta zobrazuje zkopírované texty, odkazy, obrázky a soubory PDF na kartách u dolního okraje obrazovky.
 

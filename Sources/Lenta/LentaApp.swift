@@ -1229,7 +1229,7 @@ struct ClipboardView: View {
         if model.activeRule != nil || model.hasPanelSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
         if model.section == "История" { return L10n.tr("Всё нужное — под рукой") }
         if model.section == "Избранное" { return L10n.tr("Избранное пока пусто") }
-        if model.section == AppModel.frequent { return L10n.tr("Часто вставляю") }
+        if model.section == AppModel.frequent { return L10n.tr("Частое") }
         if model.section.hasPrefix("device:") { return L10n.tr("История этого Mac пока пуста") }
         return L10n.tr("Коллекция пока пуста")
     }

@@ -78,10 +78,16 @@ private final class DeferredRemoteCopy: NSObject, NSPasteboardItemDataProvider {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let suite = "org.lenta.startup.remote." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "recordingEnabled")
+        defaults.set("", forKey: "excludedApps")
+        defaults.set(true, forKey: "excludedApps.explicit")
         let work = AppModel(testDirectory: root, pasteboard: board, deviceID: "work",
-                            deferHistory: true, updateChannelEnabled: false)
+                            deferHistory: true, settingsDefaults: defaults, updateChannelEnabled: false)
         work.beginStartupObservation()
-        work.paused = false
+        XCTAssertFalse(work.paused)
         let first = NSPasteboardItem(), second = NSPasteboardItem()
         let provider = DeferredRemoteCopy(board, value: "second")
         XCTAssertTrue(first.setString("first", forType: .string))
