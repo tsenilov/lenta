@@ -34,6 +34,7 @@ final class MarkedPasteSequenceTests: XCTestCase {
             XCTAssertEqual(board.changeCount, count)
             XCTAssertEqual(model.marked, Set(cards))
             XCTAssertEqual(model.sequenceTotal, 3)
+            XCTAssertEqual(model.nextMarkedCardID, cards.first)
             model.marked = []
             XCTAssertTrue(model.change(.touch(Date().addingTimeInterval(60)), clip: cards[2]))
             let first = try XCTUnwrap(model.prepareNextSequenceEntry())
@@ -43,10 +44,12 @@ final class MarkedPasteSequenceTests: XCTestCase {
             XCTAssertEqual(model.prepareNextSequenceEntry(), first)
             XCTAssertTrue(model.change(.delete, clip: cards[1]))
             model.finishSequenceEntry(first.id)
+            XCTAssertEqual(model.nextMarkedCardID, cards[2])
             let last = try XCTUnwrap(model.prepareNextSequenceEntry())
             XCTAssertEqual(last.clipID, cards[2])
             model.finishSequenceEntry(last.id)
             XCTAssertNil(model.prepareNextSequenceEntry())
+            XCTAssertNil(model.nextMarkedCardID)
         }
     }
 
@@ -66,6 +69,7 @@ final class MarkedPasteSequenceTests: XCTestCase {
             XCTAssertTrue(model.sequenceRequestIsCurrent(selectionID: nil, changeCount: atHotkey))
             XCTAssertNotNil(model.prepareNextSequenceEntry())
             XCTAssertEqual(model.nextSequenceClip?.content?.value.text, "New copy")
+            XCTAssertNil(model.nextMarkedCardID)
         }
     }
 

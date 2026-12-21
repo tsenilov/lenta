@@ -67,8 +67,10 @@ package struct HistorySearchIndex: Sendable {
     private struct Key: Equatable, Sendable {
         let term, rule: [UInt8]
         let locale: Locale
+        let allWords: Bool
 
-        init?(_ query: String, _ rule: String) {
+        init?(_ query: String, _ rule: String, allWords: Bool) {
+            self.allWords = allWords
             guard query.utf8.count <= 1024, rule.utf8.count <= 1024 else { return nil }
             term = Array(query.utf8)
             self.rule = Array(rule.utf8)
@@ -88,7 +90,7 @@ package struct HistorySearchIndex: Sendable {
 
     /// Called off the main actor. For a cold replica, keep sorting only hits.
     /// Scope affects only returned clips. Cached IDs and offsets always cover all text hits.
-    package mutating func search(_ input: Input, query: String, rule: String,
+    package mutating func search(_ input: Input, query: String, rule: String, allWords: Bool = false,
                                  scope: ((Clip) -> Bool)? = nil,
                                  recognized: (Clip) -> String?, matches: (Clip) -> Bool) throws -> [Clip] {
         try Task.checkCancellation()
@@ -105,7 +107,7 @@ package struct HistorySearchIndex: Sendable {
                 return scope(clip) ? clip : nil
             }
         }
-        let key = Key(query, rule)
+        let key = Key(query, rule, allWords: allWords)
         if let key, let position = recent.firstIndex(where: { $0.key == key }) {
             var hit = recent.remove(at: position)
             switch input {

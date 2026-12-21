@@ -89,9 +89,76 @@ final class LibraryOrganizationTests: XCTestCase {
                 let matches = any ? [a, b, other, third] : [a, b]
                 let preview = try await SmartMatchPreview(rule, model: model).scan(model.replica.clips, recognized: [:], unindexed: [])
                 XCTAssertEqual(preview.count, matches.count)
+                let examples = preview.examples(in: model.replica.clips)
+                XCTAssertEqual(examples.count, min(3, matches.count))
+                XCTAssertTrue(Set(examples.map(\.id)).isSubset(of: Set(matches)))
                 try model.saveRule(rule)
                 XCTAssertEqual(Set(model.clips.map(\.id)), Set(matches))
             }
+        }
+    }
+
+    @MainActor func testRecentExamplesTrackOCRAndDeletionWithoutSelectingOrCopying() async throws {
+        try await fixture { model, _, board in
+            add("rail secret", to: model, days: 5, kind: .text)
+            let third = add("rail secret", to: model, days: 3, kind: .text)
+            let first = add("https://example.org/rail?key=secret", to: model, days: 1)
+            let second = add("rail secret", to: model, days: 2, kind: .text)
+            let image = add("", to: model, kind: .image)
+            let selection = model.selected
+            let version = board.changeCount
+            var rule = SmartCollection(name: "Travel", query: "rail", filter: ClipFilter())
+            let input = SmartMatchPreview(rule, model: model)
+            var result = try await input.scan(model.replica.clips, recognized: [:], unindexed: [image])
+            XCTAssertEqual(result.count, 4)
+            let initial = result.examples(in: model.replica.clips)
+            XCTAssertEqual(initial.map(\.id), [first, second, third])
+            XCTAssertEqual(initial.first?.title, "example.org")
+            XCTAssertFalse(initial.contains { $0.title.contains("secret") || $0.detail.contains("secret") })
+            let entry = LocalTextIndex.Entry(fingerprint: image.uuidString, text: "rail secret", formatVersion: 2)
+            for _ in 0..<2 {
+                result.include(image, entry: entry, clip: model.replica.clips[image], query: input.query)
+            }
+            XCTAssertEqual(result.count, 5)
+            XCTAssertEqual(result.examples(in: model.replica.clips).map(\.id), [image, first, second])
+            XCTAssertEqual(model.selected, selection)
+            XCTAssertEqual(board.changeCount, version)
+            rule.query = "bus"
+            XCTAssertNotEqual(input, SmartMatchPreview(rule, model: model))
+            rule.query = "rail"
+            XCTAssertTrue(model.change(.delete, clip: first))
+            XCTAssertNotEqual(input, SmartMatchPreview(rule, model: model))
+            XCTAssertEqual(result.examples(in: model.replica.clips).map(\.id), [image, second])
+            let updated = try await SmartMatchPreview(rule, model: model).scan(
+                model.replica.clips, recognized: [image: entry], unindexed: [])
+            XCTAssertEqual(updated.examples(in: model.replica.clips).map(\.id), [image, second, third])
+        }
+    }
+
+    @MainActor func testExampleUsesSeparateURLAndScanHonorsCancellation() async throws {
+        try await fixture { model, _, _ in
+            let id = UUID()
+            let url = "https://user:secret@docs.example.org/private?token=secret#secret"
+            let content = ClipContent(kind: .text, text: "https://wrong.org", source: "Browser",
+                                      deviceName: "Mac", fingerprint: id.uuidString,
+                                      representations: ["public.url": Data(url.utf8)])
+            XCTAssertTrue(model.change(.insert(content), clip: id))
+            XCTAssertTrue(model.change(.title(url), clip: id))
+            let rule = SmartCollection(name: "Docs", query: "", filter: ClipFilter())
+            let input = SmartMatchPreview(rule, model: model)
+            let records = model.replica.clips
+            let result = try await input.scan(records, recognized: [:], unindexed: [])
+            let example = try XCTUnwrap(result.examples(in: records).first)
+            XCTAssertEqual(example.title, "docs.example.org")
+            XCTAssertEqual(example.detail, "Browser")
+            let task = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await input.scan(records, recognized: [:], unindexed: [])
+            }
+            do {
+                _ = try await task.value
+                XCTFail("Cancelled preview returned a result")
+            } catch is CancellationError {}
         }
     }
 
@@ -381,6 +448,31 @@ final class LibraryOrganizationTests: XCTestCase {
         }
     }
 
+    @MainActor func testWordAndNearbyViewsPreserveSearchAndClipboard() async throws {
+        try await fixture { model, _, board in
+            let previous = board.changeCount
+            add("Hotel Astoria", to: model, kind: .text)
+            let id = add("Booking 7842 · Berlin", to: model, source: "Tickets", kind: .text)
+            add("Berlin Hbf", to: model, source: "Tickets", kind: .text)
+            model.query = "Berlin 7842"
+            model.sidebarCollapsed = true
+            let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
+            let capture = ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1"
+            if capture { try await render(panel, name: "words-offer", width: 992, height: 224) }
+            model.setSearchAllWords(true)
+            let anchor = try XCTUnwrap(model.focusedClip)
+            XCTAssertEqual(anchor.id, id)
+            if capture {
+                try await render(panel, name: "words", width: 992, height: 300)
+                try await render(NearbyCardsView(model: model, clip: anchor) { _ in XCTFail("Opening the sheet must not preview a card") },
+                                 name: "nearby", width: 470, height: 260)
+            }
+            XCTAssertEqual(model.focusedClip?.id, id)
+            XCTAssertEqual(model.query, "Berlin 7842")
+            XCTAssertEqual(board.changeCount, previous)
+        }
+    }
+
     @MainActor func testMarkedQueueFromSearchSurvivesClearingQueryAndSelection() async throws {
         try await fixture { model, _, board in
             let ticket = "ICE 714"
@@ -461,6 +553,10 @@ final class LibraryOrganizationTests: XCTestCase {
             let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})
             try await render(panel, name: "smart", width: 1120, height: 384)
             try await render(SmartCollectionEditor(model: model, draft: rule), name: "editor", width: 424, height: 352)
+            let preview = try await SmartMatchPreview(rule, model: model).scan(
+                model.replica.clips, recognized: [:], unindexed: [])
+            try await render(SmartMatchExamples(examples: preview.examples(in: model.replica.clips)),
+                             name: "smart-examples", width: 316, height: 164)
             var advanced = rule
             advanced.conditions.domains = "example.org"
             advanced.conditions.excludedDomains = "ads.example.org"

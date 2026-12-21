@@ -19,7 +19,7 @@ struct LibraryFilterButton: View {
             Divider()
             if let rule = model.activeRule {
                 Button(L10n.tr("Изменить условия…")) { model.editingRule = rule }
-            } else if model.sectionSearch == nil {
+            } else if model.sectionSearch == nil && !model.searchAllWords {
                 Button(L10n.tr("Сохранить как умную коллекцию…")) { model.beginSmartCollection() }
                     .disabled(!model.filter.active && !model.isGlobalSearch)
             }

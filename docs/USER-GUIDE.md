@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.39 · build 59**
+**Lenta 0.5.40 · build 60**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -105,6 +105,8 @@ to the original app or **Copy** to put it on the clipboard. Edited text is
 sent as plain text. The original card stays intact. To create a separate card,
 choose **Text → Edit a copy…** from the original card’s menu.
 
+After editing in preview, choose **Save as new card** to add the entire edit to history as plain text, even if only part is selected. The clipboard stays intact. If sync is on, the new card will reach your other Macs.
+
 Select part of the text and choose **Paste selected** (⌘↩) or the copy button.
 Both actions use just the selection. Click in the text to clear the selection
 and work with the entire card again.
@@ -151,6 +153,8 @@ Right-click a card and choose **Rename…** to give it a searchable title of up 
 1. Choose links, the past week and all apps to see links copied in any browser. To limit the collection to one browser, select it as the source.
 2. Choose **Save as smart collection…** in Filters and name it. You can also use **+ → Smart collection…** in the sidebar.
 3. Check the match count at the bottom of the editor. It includes all loaded histories across devices, even if you opened the editor from Favorites.
+
+   Click the count for up to three recent matches by copy time. Links show the domain without query parameters. Close the examples to keep editing.
 4. Open the collection and enter a narrower search, such as “Berlin” inside “Tickets”. The search field and temporary filters refine the results while keeping the saved rule intact. Clear the field or press Esc. If multiple cards are selected, the first Esc clears the selection.
 5. To change the rule, use the edit button near the result count or right-click the collection. Relative dates roll forward automatically.
 
@@ -188,6 +192,12 @@ Hover over a result and click the magnifying glass, or press **⌘Y** for the se
 Right-click a supported URL with tracking parameters and choose **Paste clean link**. The original card stays intact. **Return** still pastes the original URL.
 
 If there are no direct matches, search tries the other keyboard layout, Russian or English. Your typed query stays unchanged.
+
+If there are still no results, choose **Search for all words**. For example, “Berlin 7842” finds “Booking 7842, flight to Berlin”. All words must occur on the same card and can span its title, source and recognized text. This option is available for 2–16 words up to 1,024 bytes. Saved rules stay intact. Choose **Search for phrase** or change the query to return to phrase search.
+
+In Quick search, open the scope picker and type part of a name. Use the arrow keys and Return to choose a collection or Escape to cancel. Your original search stays intact. If the selected scope has no results, you can choose **Search everywhere**.
+
+Choose **Copied around the same time** from a card’s menu on the shelf to see up to two copies before and after it on the same Mac, regardless of filters. Click a row to preview it or press Escape to return. Merged duplicates use their latest copy time.
 
 Search spans all loaded histories, favorites and collections. Each card appears once. Click the current collection, Favorites or Mac next to **Everywhere** to narrow results without retyping. Clearing the query restores the default scope. In a smart collection, your query refines the saved rule.
 Select a section to clear the query or use the arrow in the search field to restore it.
@@ -237,6 +247,8 @@ The selection toolbar still supports favorites, collections and explicit deletio
 Bulk deletion includes selected favorites, asks for confirmation and synchronizes.
 
 To fill several fields, select 2–1,000 cards and choose **Actions → Paste one at a time**. Cards follow their order on screen. Focus the first field and press **⌃⌘B**, then move to the next field and repeat. Use the sequential paste menu to check the next card, see how many remain or cancel. Copying in another app resets the sequence.
+
+The **Next** label marks the next card in a manual queue when it is on screen. The shelf keeps its scroll position.
 
 **Sequential paste is a separate global shortcut: ⌃⌘B by default**, customizable in
 Shortcuts settings. Copy normally; no collection mode needs enabling. Copy A, B, C,
@@ -306,6 +318,8 @@ You can set a limit directly in **Data and backups**. The optional 5, 10 or 20 G
 Manual deletion from the shelf keeps an encrypted copy on this Mac for seven days. Right-click **History → Trash**. Restoring a card creates a new entry. Temporary history, automatic cleanup and **Delete permanently** bypass Trash. Deletions sync, but other Macs receive no Trash copy. Old backups remain unchanged.
 
 ## 10. Connect Google Drive and another Mac
+
+When macOS marks a clipboard item as coming from another device, Lenta skips recording it on the receiving Mac. You can still paste it. Update both Macs to keep their histories separate. Existing entries stay intact.
 
 Google Drive sync is optional. The official release supports direct Google sign-in.
 

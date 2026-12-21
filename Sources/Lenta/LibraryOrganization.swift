@@ -115,11 +115,31 @@ struct SmartMatchPreview: Equatable, Sendable {
     struct Result: Sendable {
         var count = 0
         var pending = Set<UUID>()
+        private(set) var recent: [(id: UUID, date: Date)] = []
+
+        mutating func record(_ clip: Clip) {
+            guard let date = clip.content?.value.copiedAt else { return }
+            count += 1
+            let position = recent.firstIndex {
+                date > $0.date || (date == $0.date && clip.id.uuidString < $0.id.uuidString)
+            } ?? recent.count
+            guard position < 3 else { return }
+            if recent.count == 3 { recent.removeLast() }
+            recent.insert((clip.id, date), at: position)
+        }
+
+        func examples(in records: [UUID: Clip]) -> [SmartMatchExample] {
+            recent.compactMap { item in
+                guard let clip = records[item.id], !clip.deleted, let content = clip.content?.value,
+                      content.copiedAt == item.date else { return nil }
+                return SmartMatchExample(clip, content: content)
+            }
+        }
 
         mutating func include(_ id: UUID, entry: LocalTextIndex.Entry?, clip: Clip?, query: String) {
             guard pending.remove(id) != nil, let entry, let clip, !clip.deleted,
                   entry.fingerprint == clip.content?.value.fingerprint else { return }
-            if entry.text.localizedStandardContains(query) { count += 1 }
+            if entry.text.localizedStandardContains(query) { record(clip) }
         }
     }
 
@@ -132,10 +152,77 @@ struct SmartMatchPreview: Equatable, Sendable {
         for clip in records.values {
             try Task.checkCancellation()
             guard !clip.deleted, filter.matches(clip, now: now) else { continue }
-            if query.isEmpty || search.matches(clip) { result.count += 1 }
+            if query.isEmpty || search.matches(clip) { result.record(clip) }
             else if unindexed.contains(clip.id) { result.pending.insert(clip.id) }
         }
         return result
+    }
+}
+
+struct SmartMatchExample: Identifiable {
+    let id: UUID
+    let date: Date
+    let symbol: String
+    let title: String
+    let detail: String
+
+    fileprivate init(_ clip: Clip, content: ClipContent) {
+        id = clip.id
+        date = content.copiedAt
+        let host = Self.domain(content)
+        let fallback: String
+        switch host == nil ? content.kind : .link {
+        case .link: symbol = "link"; fallback = host ?? L10n.tr("Ссылка")
+        case .text: symbol = "text.alignleft"; fallback = L10n.tr("Текст")
+        case .code: symbol = "chevron.left.forwardslash.chevron.right"; fallback = L10n.tr("Код")
+        case .image: symbol = "photo"; fallback = L10n.tr("Изображение")
+        case .files: symbol = "folder"; fallback = L10n.tr("Файлы")
+        }
+        // Never use displayTitle here. Its fallback is raw clipboard text.
+        let name = clip.title?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        title = name.isEmpty || name.contains("://") || name.contains("?") || name.contains("#") ? fallback : name
+        detail = title == host ? content.source : host ?? content.source
+    }
+
+    private static func domain(_ content: ClipContent) -> String? {
+        guard content.kind == .link || content.kind == .text else { return nil }
+        let value: String
+        if let data = content.representations["public.url"] {
+            guard data.count <= 8192, let url = String(data: data, encoding: .utf8) else { return nil }
+            value = url
+        } else {
+            guard content.text.utf8.count <= 8192 else { return nil }
+            value = content.text
+        }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host?.lowercased(),
+              !host.isEmpty, host.allSatisfy({ $0.isLetter || $0.isNumber || ".-:[]".contains($0) })
+        else { return nil }
+        return host
+    }
+}
+
+struct SmartMatchExamples: View {
+    let examples: [SmartMatchExample]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.tr("Последние совпадения")).font(.headline)
+            ForEach(examples) { example in
+                HStack(spacing: 10) {
+                    Image(systemName: example.symbol).foregroundStyle(.secondary).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: example.title).fontWeight(.medium)
+                        Text(verbatim: example.detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Text(example.date, format: .dateTime.day().month().hour().minute())
+                        .font(.caption).foregroundStyle(.secondary).fixedSize()
+                }
+            }
+        }.lineLimit(1).frame(width: 288, alignment: .leading).padding(14)
     }
 }
 
@@ -144,14 +231,31 @@ private struct SmartMatchLabel: View {
     let rule: SmartCollection
     @State private var completed: SmartMatchPreview?
     @State private var result = SmartMatchPreview.Result()
+    @State private var showingExamples = false
     @State private var indexedDuringScan = Set<UUID>()
 
     var body: some View {
         TimelineView(.everyMinute) { context in
             let input = SmartMatchPreview(rule, model: model, now: context.date)
             HStack(spacing: 4) {
-                Text(L10n.tr("Совпадений: {0}", arguments: [completed == input ? String(result.count) : "…"]))
-                    .monospacedDigit().lineLimit(1).accessibilityIdentifier("lenta.smart.matches")
+                let available = completed == input && result.count > 0
+                Button { showingExamples.toggle() } label: {
+                    HStack(spacing: 4) {
+                        Text(L10n.tr("Совпадений: {0}", arguments: [completed == input ? String(result.count) : "…"]))
+                            .monospacedDigit().lineLimit(1)
+                        if available { Image(systemName: "chevron.down").font(.caption2) }
+                    }
+                }
+                .buttonStyle(.plain).disabled(!available)
+                .accessibilityIdentifier("lenta.smart.matches")
+                .help(L10n.tr("Последние совпадения"))
+                .popover(isPresented: $showingExamples) {
+                    if available {
+                        SmartMatchExamples(examples: result.examples(in: model.replica.clips))
+                            .font(.body).foregroundStyle(.primary)
+                    }
+                }
+                .onChange(of: input) { showingExamples = false }
                 if completed == input && !result.pending.isEmpty {
                     Image(systemName: "text.viewfinder")
                         .accessibilityLabel(L10n.tr("Поиск по изображениям пока неполон"))

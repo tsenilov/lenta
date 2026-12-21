@@ -332,7 +332,7 @@ final class ClipboardPanel: NSPanel {
         do { try model.shortcuts.validateGlobals?(Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.filter(\.global).map { ($0, model.shortcuts.binding($0)) })) }
         catch { model.error = error.localizedDescription }
         localKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isVisible, event.window === self.panel else { return event }
+            guard let self, self.panel.isVisible, self.panel.attachedSheet == nil, event.window === self.panel else { return event }
             if self.model.editingCollectionName { return event }
             if event.keyCode == 0 && event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command,
                !(self.panel.firstResponder is NSTextView) { self.model.markAll(); return nil }
@@ -355,7 +355,7 @@ final class ClipboardPanel: NSPanel {
                 }
             }
             if shortcuts.binding(.preview).matches(event), !(self.panel.firstResponder is NSTextView) {
-                if let selected = self.model.focusedClip { self.model.previewRequested?(selected, self.model.effectiveSearchQuery) }; return nil
+                if let selected = self.model.focusedClip { self.model.previewRequested?(selected, self.model.highlightQuery(for: selected)) }; return nil
             }
             for action in [ShortcutAction.paste, .plainPaste] where shortcuts.binding(action).matches(event) {
                 if !event.isARepeat { self.pasteSelected(plain: action == .plainPaste) }; return nil
@@ -810,6 +810,8 @@ struct ClipboardView: View {
     var sequencePaste: (() -> Void)? = nil
     var pasteSeparated: (([UUID], String) -> Void)? = nil
     @State private var showingTrash = false
+    @State private var nearby: Clip?
+    @State private var nearbyPreviewID: UUID?
     @State private var newCollectionName = ""
     @State private var creatingCollection = false
     @State private var collectionError = ""
@@ -929,6 +931,7 @@ struct ClipboardView: View {
                             .buttonStyle(.plain).help(L10n.tr("Изменить условия…"))
                             .accessibilityLabel(L10n.tr("Изменить условия…"))
                         Spacer()
+                        if model.searchAllWords { wordSearchStatus }
                         if model.filter.active {
                             Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
                         }
@@ -938,6 +941,7 @@ struct ClipboardView: View {
                         PanelSearchScope(model: model)
                         Text(model.searching && model.clips.isEmpty ? "…" : String(model.clips.count)).monospacedDigit()
                         Spacer()
+                        if model.searchAllWords { wordSearchStatus }
                         if model.filter.active {
                             Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() }.buttonStyle(.plain)
                         }
@@ -995,6 +999,14 @@ struct ClipboardView: View {
         .overlay(RoundedRectangle(cornerRadius: panelRadius).strokeBorder(style.usesMaterial ? Color.white.opacity(0.25) : style.border, lineWidth: 0.7))
         .tint(model.theme == .system ? nil : style.accent)
         .environment(\.locale, L10n.locale)
+        .sheet(item: $nearby, onDismiss: {
+            // The preview hides the panel. Wait for its sheet to detach first.
+            defer { nearbyPreviewID = nil }
+            guard let id = nearbyPreviewID, let card = model.replica.clips[id], !card.deleted else { return }
+            model.previewRequested?(card, "")
+        }) { clip in
+            NearbyCardsView(model: model, clip: clip) { nearbyPreviewID = $0 }
+        }
         .sheet(item: $model.editingRule) { rule in SmartCollectionEditor(model: model, draft: rule) }
         .sheet(isPresented: $showingTrash) { StorageManagementView(model: model, showTrash: true) }
         .onAppear { searchFocused = true }
@@ -1099,7 +1111,7 @@ struct ClipboardView: View {
     private func cardView(_ clip: Clip, index: Int, width: CGFloat, height: CGFloat?, highlighted: Bool) -> some View {
         let preview = {
             searchFocused = false
-            model.previewRequested?(clip, model.effectiveSearchQuery)
+            model.previewRequested?(clip, model.highlightQuery(for: clip))
         }
         let markTitle = model.marked.contains(clip.id) ? L10n.tr("Снять выделение") : L10n.tr("Выделить карточку")
         let toggleMark = {
@@ -1115,7 +1127,7 @@ struct ClipboardView: View {
         }) {
         ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
                                         pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil,
-                                        searchQuery: model.effectiveSearchQuery, recognized: model.textIndex.enabled ? model.textIndex.entries[clip.id] : nil)
+                                        nextInQueue: model.nextMarkedCardID == clip.id, searchQuery: model.highlightQuery(for: clip), recognized: model.textIndex.enabled ? model.textIndex.entries[clip.id] : nil)
                                         .clipped()
                                         .help(L10n.tr("Control + перетаскивание вверх скрывает Lenta и открывает поле под ней"))
                                         .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
@@ -1128,6 +1140,7 @@ struct ClipboardView: View {
                                         .contextMenu {
                                             Button(markTitle, action: toggleMark)
                                             Button(L10n.tr("Быстрый просмотр"), action: preview)
+                                            Button(L10n.tr("Что копировал рядом")) { nearby = clip }
                                             Divider()
                                             Button(L10n.tr("Вставить")) { paste(clip, false) }
                                             if clip.content?.value.supportsPlainText == true { Button(L10n.tr("Вставить обычным текстом")) { paste(clip, true) } }
@@ -1252,9 +1265,19 @@ struct ClipboardView: View {
             }.padding(.horizontal, 24).frame(width: geometry.size.width, height: geometry.size.height)
         }
     }
+    private var wordSearchStatus: some View {
+        HStack(spacing: 5) {
+            Text(L10n.tr("Все слова"))
+            Button(L10n.tr("Искать фразу")) { model.setSearchAllWords(false) }
+                .buttonStyle(.link).foregroundStyle(Color.accentColor)
+        }.lineLimit(1)
+    }
     private var emptyActions: some View {
         HStack {
             if model.activeRule != nil || model.hasPanelSearch || model.filter.active {
+                if model.canSearchAllWords {
+                    Button(L10n.tr("Искать по всем словам")) { model.setSearchAllWords(true) }
+                }
                 if model.filter.active { Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() } }
                 if !model.query.isEmpty { Button(L10n.tr("Сбросить поиск")) { model.query = "" } }
                 else if !model.filter.active, let rule = model.activeRule {
@@ -1344,6 +1367,7 @@ struct ClipCard: View {
     var slotHint: String? = nil
     var cardWidth: CGFloat = 218
     var originLabel: String? = nil
+    var nextInQueue = false
     var searchQuery = ""
     var recognized: LocalTextIndex.Entry? = nil
     @State private var hovered = false
@@ -1418,7 +1442,13 @@ struct ClipCard: View {
                     Text(clip.lastUsed, style: .relative).lineLimit(1)
                 }
                 Spacer()
-                if index < 9 { Text(slotHint ?? "⌘\(index + 1)") }
+                if nextInQueue {
+                    Text(L10n.tr("Далее")).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal, 5).foregroundStyle(style.accent)
+                        .background(style.accent.opacity(0.13), in: Capsule())
+                        .layoutPriority(1).accessibilityHidden(true)
+                }
+                if index < 9 { Text(slotHint ?? "⌘\(index + 1)").fixedSize() }
             }.font(.system(size: 10))
                 .foregroundStyle(Color.primary.opacity(contrast == .increased ? 1 : 0.78))
         }.padding(cardWidth < 160 ? 12 : 16).frame(width: cardWidth).frame(maxHeight: .infinity)
@@ -1434,6 +1464,7 @@ struct ClipCard: View {
                 guard !Task.isCancelled else { return }; previewImage = image
             }
             .accessibilityElement(children: .contain).accessibilityLabel(searchQuery.isEmpty ? snippet.accessibleName(kind) : L10n.tr("Поиск"))
+            .accessibilityValue(nextInQueue ? L10n.tr("Далее") : "")
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

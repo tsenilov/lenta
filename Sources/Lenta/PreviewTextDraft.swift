@@ -21,6 +21,11 @@ import LentaCore
 /// One in-memory editor per preview. Decorations never enter the pasteboard or undo history.
 @MainActor final class PreviewTextDraft: NSObject, ObservableObject, NSTextViewDelegate {
     private let original: Clip
+    private var savedText: String?
+    private var invalidated = false
+    @Published private(set) var saving = false
+    @Published private(set) var edited = false
+    @Published private(set) var saved = false
     private let undo = UndoManager()
     let scroll = PreviewEditorTextView.scrollableTextView()
     let editor: PreviewEditorTextView
@@ -74,10 +79,64 @@ import LentaCore
     }
 
     var hasChanges: Bool {
-        editor.hasMarkedText() || !editor.string.utf8.elementsEqual((original.content?.value.text ?? "").utf8)
+        saving || editor.hasMarkedText() || (differsFromOriginal && !matchesSave)
+    }
+
+    private var differsFromOriginal: Bool {
+        !editor.string.utf8.elementsEqual((original.content?.value.text ?? "").utf8)
+    }
+
+    private var matchesSave: Bool {
+        guard let savedText else { return false }
+        return editor.string.utf8.elementsEqual(savedText.utf8)
+    }
+
+    private func refreshSaveState() {
+        let changed = differsFromOriginal
+        if changed != edited { edited = changed }
+        let matches = changed && matchesSave
+        if matches != saved { saved = matches }
+    }
+
+    var pasteLabel: String {
+        if hasSelection { return L10n.tr("Вставить выбранное") }
+        if find.hasInitialHighlight || !find.matches.isEmpty { return L10n.tr("Вставить весь текст") }
+        return L10n.tr("Вставить")
+    }
+
+    func save(to model: AppModel) {
+        guard !invalidated, !saving, !editor.hasMarkedText(), differsFromOriginal, !matchesSave else { return }
+        let text = editor.string
+        guard CardText.valid(text) else {
+            error = L10n.tr("Нужен непустой текст до 2 МБ.")
+            return
+        }
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            // An earlier queued deletion must take effect before checking the source.
+            await model.waitForPendingEdits()
+            guard let current = model.replica.clips[original.id], !current.deleted,
+                  current.content?.stamp == original.content?.stamp,
+                  current.content?.value.fingerprint == original.content?.value.fingerprint else {
+                error = L10n.tr("Выберите доступные карточки.")
+                return
+            }
+            let id = model.saveTextCard(text)
+            await model.waitForPendingEdits()
+            guard let card = model.replica.clips[id], !card.deleted,
+                  card.content?.value.text.utf8.elementsEqual(text.utf8) == true else {
+                error = L10n.tr("Не удалось сохранить карточку.")
+                return
+            }
+            savedText = text
+            refreshSaveState()
+        }
     }
 
     func invalidate() {
+        invalidated = true
         coloring?.cancel()
         find.invalidate()
         editor.copySelection = nil
@@ -121,6 +180,7 @@ import LentaCore
     }
 
     func textDidChange(_ notification: Notification) {
+        refreshSaveState()
         find.clearInitialMatch()
         if error != nil { error = nil }
         if find.visible { find.refresh(scroll: false) }
@@ -197,16 +257,26 @@ struct PreviewDraftError: View {
 
 struct PreviewTextActions: View {
     @ObservedObject var draft: PreviewTextDraft
+    @ObservedObject var find: PreviewFind
     let copy: () -> Void
+    let save: (() -> Void)?
     let paste: () -> Void
 
     var body: some View {
-        let label = draft.hasSelection ? L10n.tr("Вставить выбранное") : L10n.tr("Вставить")
+        let label = draft.pasteLabel
         if let language = draft.language {
             Text(language.rawValue).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         Button { draft.find.show() } label: { Image(systemName: "magnifyingglass") }
             .accessibilityLabel(L10n.tr("Поиск")).help(L10n.tr("Поиск") + " (⌘F)")
+        if let save, draft.edited || draft.saving {
+            let title = draft.saved ? L10n.tr("Карточка сохранена") : L10n.tr("Сохранить как новую карточку")
+            Button(action: save) {
+                Image(systemName: draft.saved ? "checkmark.circle" : "plus.square.on.square")
+            }
+            .disabled(draft.saving || draft.saved)
+            .accessibilityLabel(title).help(title)
+        }
         Button(action: copy) { Image(systemName: "doc.on.doc") }
             .accessibilityLabel(L10n.tr("Скопировать")).help(L10n.tr("Скопировать"))
         Button(action: paste) {
@@ -215,6 +285,7 @@ struct PreviewTextActions: View {
                 Image(systemName: "doc.on.clipboard")
             }
         }.keyboardShortcut(.return, modifiers: .command)
+            .disabled(draft.saving)
             .buttonStyle(.borderedProminent)
             .accessibilityLabel(label).help(label + " (⌘↩)")
     }

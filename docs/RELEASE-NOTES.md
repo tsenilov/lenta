@@ -1,10 +1,10 @@
-Lenta 0.5.39 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.40 · macOS 14+ · Apple Silicon and Intel
 
-• Click the magnifying glass in Quick search or the main panel to jump to the match. Press ⌘↵ to paste the full text or select just the part you need.
-• Search everywhere or narrow the results to the current collection, favorites or one Mac.
-• Select several cards and choose Actions → Paste one at a time. Move between fields and press ⌃⌘B in each one.
-• Right-click a supported link in Quick search to paste it without tracking parameters.
-• Settings search scrolls to the matching control and highlights it.
-• Remove individual cards from Inbox on this Mac while keeping them in history.
+• Lenta skips copies that macOS marks as coming from another device. Update both Macs. Existing history stays intact.
+• Click the match count in a smart collection to see up to three recent examples.
+• If a phrase has no matches, try Search for all words. In Quick search, type part of a collection name to find it.
+• Choose Copied around the same time from a card’s menu to see nearby copies from the same Mac.
+• Edit text in preview and save it as a new card. Your original and clipboard stay intact.
+• When pasting one at a time, look for the Next label on the upcoming card.
 
 This build has no Apple Developer ID signature or notarization. macOS may ask you to confirm the first launch. Sparkle verifies in-app updates.

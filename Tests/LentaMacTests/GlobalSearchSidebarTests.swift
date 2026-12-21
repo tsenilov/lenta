@@ -24,6 +24,110 @@ final class GlobalSearchSidebarTests: XCTestCase {
         }
     }
 
+    @MainActor private func withWordSearch(_ exercise: @MainActor (AppModel) async throws -> Void) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: directory) }
+        try await exercise(AppModel(testDirectory: directory, pasteboard: board, deviceID: "word-search"))
+    }
+
+    @MainActor func testAllWordsIsExplicitAndKeepsSmartRuleLiteral() async throws {
+        try await withWordSearch { model in
+            @MainActor func insert(_ text: String) -> UUID {
+                let id = UUID()
+                XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: text, source: "Tickets",
+                    deviceName: "Mac", fingerprint: id.uuidString)), clip: id))
+                return id
+            }
+            let target = insert("day pass 7842, Berlin")
+            _ = insert("pass day 7842, Berlin")
+            _ = insert("day pass Berlin")
+            _ = insert("hello world")
+            model.query = "руддщ цщкдв"
+            XCTAssertFalse(model.canSearchAllWords)
+            model.setSearchAllWords(true)
+            XCTAssertFalse(model.searchAllWords)
+            let rule = SmartCollection(name: "Travel", query: "day pass", filter: ClipFilter())
+            try model.saveRule(rule)
+            model.query = "Tickets Berlin   7842"
+            XCTAssertTrue(model.canSearchAllWords)
+            model.setSearchAllWords(true)
+            XCTAssertEqual(model.clips.map(\.id), [target])
+            XCTAssertEqual(model.activeRule, rule)
+            XCTAssertEqual(model.highlightQuery(for: try XCTUnwrap(model.focusedClip)), "Berlin")
+            model.filter.type = .links
+            XCTAssertTrue(model.clips.isEmpty)
+            model.filter = ClipFilter()
+            model.setSearchAllWords(false)
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            model.setSearchAllWords(true)
+            model.query = "changed search"
+            XCTAssertFalse(model.searchAllWords)
+            XCTAssertEqual(model.activeRule, rule)
+            XCTAssertTrue(AppModel.TextSearch.wordTerms(String(repeating: "abc ", count: 17)).isEmpty)
+        }
+    }
+
+    @MainActor func testAllWordsLateOCRChecksScopeAndNewQuery() async throws {
+        try await withOCRSearch { model, index, gate, started in
+            insertUnrelatedCards(260, in: model)
+            let image = UUID()
+            XCTAssertTrue(model.change(.insert(ClipContent(kind: .image, text: "Scan", source: "Fixture",
+                deviceName: "Mac", fingerprint: "scan", representations: ["public.png": Data([1])])), clip: image))
+            index.enabled = true
+            index.schedule(model.library.visible)
+            await fulfillment(of: [started], timeout: 3)
+            model.query = "needle Fixture"
+            model.searchCurrentSection(true)
+            try await waitForSearch(model)
+            XCTAssertTrue(model.canSearchAllWords)
+            model.setSearchAllWords(true)
+            try await waitForSearch(model)
+            XCTAssertTrue(model.clips.isEmpty)
+            try await finishOCR(gate, index)
+            let deadline = Date().addingTimeInterval(3)
+            while model.clips.isEmpty && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(model.clips.map(\.id), [image])
+            XCTAssertNotNil(model.sectionSearch)
+            model.setSearchAllWords(false)
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            try await waitForSearch(model)
+            XCTAssertTrue(model.clips.isEmpty)
+            model.setSearchAllWords(true)
+            model.query = "missing"
+            try await waitForSearch(model)
+            XCTAssertTrue(model.clips.isEmpty)
+            XCTAssertFalse(model.searchAllWords)
+        }
+    }
+
+    @MainActor func testAllWordsDoesNotReusePhraseCache() async throws {
+        try await withWordSearch { model in
+            let count = ProcessInfo.processInfo.environment["LENTA_LARGE_SEARCH_QA"] == "1" ? 50_000 : 256
+            insertUnrelatedCards(count - 1, in: model)
+            let target = UUID()
+            XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: "Бронь 7842, рейс в Берлин", source: "Mail",
+                deviceName: "Mac", fingerprint: "booking")), clip: target))
+            model.query = "Берлин 7842"
+            try await waitForSearch(model)
+            XCTAssertTrue(model.canSearchAllWords)
+            let start = DispatchTime.now().uptimeNanoseconds
+            model.setSearchAllWords(true)
+            XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+            try await waitForSearch(model)
+            if count == 50_000 { print("ALL_WORDS_QA 50000 ms=\(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)") }
+            XCTAssertEqual(model.clips.map(\.id), [target])
+            model.setSearchAllWords(false)
+            try await waitForSearch(model)
+            XCTAssertTrue(model.clips.isEmpty)
+            model.setSearchAllWords(true)
+            try await waitForSearch(model)
+            XCTAssertEqual(model.clips.map(\.id), [target])
+            model.openSection("История")
+            XCTAssertFalse(model.searchAllWords)
+        }
+    }
+
     @MainActor func testSearchMarksPartialResultsUntilTheImageIsIndexed() async throws {
         try await withOCRSearch { model, index, gate, started in
             let image = UUID(), text = UUID()

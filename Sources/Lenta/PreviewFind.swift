@@ -16,6 +16,7 @@ import LentaCore
     @Published private(set) var replacementError: String?
     private var snapshot: String?
     private var search: Task<Void, Never>?
+    @Published private(set) var hasInitialHighlight = false
     private var initialMatch: Task<Void, Never>?
     private var invalidated = false
     private static let highlightLimit = 500
@@ -47,6 +48,7 @@ import LentaCore
                   editor.selectedRange() == NSRange(location: 0, length: 0),
                   editor.string.utf8.elementsEqual(text.utf8) else { return }
             paint(hit, current: true)
+            hasInitialHighlight = true
             editor.scrollRangeToVisible(hit)
         }
     }
@@ -55,6 +57,7 @@ import LentaCore
         guard let initialMatch else { return }
         initialMatch.cancel()
         self.initialMatch = nil
+        if hasInitialHighlight { hasInitialHighlight = false }
         editor.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: editor.fullRange)
     }
 

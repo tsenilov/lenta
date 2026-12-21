@@ -40,7 +40,7 @@ import LentaCore
             guard let draft, let model else { return false }
             return draft.copy(to: model, selectionOnly: true)
         }
-        (window as? QuickPreviewWindow)?.find = draft?.find
+        (window as? QuickPreviewWindow)?.draft = draft
         window?.contentView = NSHostingView(rootView: ThemedPreview(model: model) { [weak self] theme in
             ClipPreviewView(theme: theme, content: content, copy: {
                 if let draft { draft.copy(to: model) }
@@ -51,8 +51,9 @@ import LentaCore
             },
             close: { [weak self] in self?.window?.close() },
             fullscreen: { [weak self] in self?.window?.toggleFullScreen(nil) },
-            draft: draft, paste: { [weak self] in
-                draft?.send { item, plain in
+            draft: draft, save: { draft?.save(to: model) }, paste: { [weak self] in
+                guard let draft, !draft.saving, self?.currentDraft === draft else { return }
+                draft.send { item, plain in
                     try paste(item, plain)
                     // Once scheduled, do not reopen the shelf over the target app.
                     self?.onClose = nil
@@ -74,7 +75,7 @@ import LentaCore
     func windowWillClose(_ notification: Notification) {
         currentDraft?.invalidate()
         currentDraft = nil
-        (window as? QuickPreviewWindow)?.find = nil
+        (window as? QuickPreviewWindow)?.draft = nil
         window?.contentView = nil
         let callback = onClose
         onClose = nil
@@ -99,6 +100,7 @@ struct ClipPreviewView: View {
     var close: () -> Void
     var fullscreen: () -> Void
     var draft: PreviewTextDraft? = nil
+    var save: (() -> Void)? = nil
     var paste: (() -> Void)? = nil
     @State private var liveText = false
     @State private var analysisStatus = ""
@@ -116,7 +118,7 @@ struct ClipPreviewView: View {
                         .help(L10n.tr("Выделить текст на изображении"))
                 }
                 if let draft, let paste {
-                    PreviewTextActions(draft: draft, copy: copy, paste: paste)
+                    PreviewTextActions(draft: draft, find: draft.find, copy: copy, save: save, paste: paste)
                 } else {
                     Button(L10n.tr("Скопировать"), action: copy)
                 }
@@ -248,11 +250,19 @@ final class FittedPreviewImageView: NSView {
 }
 
 private final class QuickPreviewWindow: NSWindow {
-    weak var find: PreviewFind?
+    weak var draft: PreviewTextDraft?
+    private var find: PreviewFind? { draft?.find }
+
+    // Esc and SwiftUI call close() directly, bypassing windowShouldClose.
+    override func close() {
+        guard draft?.saving != true else { return }
+        super.close()
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let find, event.type == .keyDown {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == 36, modifiers == .command, draft?.saving == true { return true }
             if event.keyCode == 3, modifiers == .command || modifiers == [.command, .option] {
                 find.show(replacing: modifiers.contains(.option))
                 return true

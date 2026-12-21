@@ -29,6 +29,7 @@ enum QuickSearch {
         let revision: Int
         let indexGeneration: UUID?
         var periodTick = 0
+        var allWords = false
 
         var highlightTerm: String {
             term.isEmpty ? (rule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : term
@@ -47,7 +48,8 @@ enum QuickSearch {
 
         func search(_ text: String, entries: [UUID: LocalTextIndex.Entry]) -> AppModel.TextSearch {
             .init(query: text, recognized: indexGeneration == nil ? [:] : entries,
-                  ruleQuery: rule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                  ruleQuery: rule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                  words: allWords ? AppModel.TextSearch.wordTerms(text) : [])
         }
     }
 
@@ -74,7 +76,7 @@ enum RecordingPause {
 @MainActor final class QuickSearchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    private var move: ((Int) -> Void)?
+    private var selection: QuickSelection?
     private var submit: ((QuickCommand) -> Void)?
     private weak var shortcuts: KeyboardShortcuts?
 
@@ -105,7 +107,7 @@ enum RecordingPause {
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
         contentView = host
-        move = { selection.commands.send(.move($0)) }
+        self.selection = selection
         submit = { selection.commands.send($0) }
         setFrame(NSRect(x: area.midX - width / 2, y: area.midY - height / 2 + min(60, (area.height - height) / 4),
                         width: width, height: height), display: true)
@@ -129,7 +131,7 @@ enum RecordingPause {
 
     func dismiss() {
         previewTarget = nil
-        move = nil
+        selection = nil
         submit = nil
         orderOut(nil)
         contentView = nil
@@ -137,7 +139,7 @@ enum RecordingPause {
 
     override func resignKey() {
         super.resignKey()
-        if move != nil && !awaitingPreview { dismiss() }
+        if selection != nil && !awaitingPreview { dismiss() }
     }
 
     private func handle(_ event: NSEvent) -> Bool {
@@ -157,8 +159,11 @@ enum RecordingPause {
         if event.type == .keyDown, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
            (firstResponder as? NSTextView)?.hasMarkedText() != true {
             switch event.keyCode {
-            case 53: dismiss(); return
-            case 125, 126: move?(event.keyCode == 125 ? 1 : -1); return
+            case 53:
+                if selection?.choosingScope == true { selection?.choosingScope = false }
+                else if !event.isARepeat { dismiss() }
+                return
+            case 125, 126: submit?(.move(event.keyCode == 125 ? 1 : -1)); return
             default: break
             }
         }
@@ -194,7 +199,39 @@ enum QuickCommand: Equatable {
     }
     private var requiresSelection = false
     @Published var rows: [Clip] = []
-    @Published var query = ""
+    @Published var query = "" {
+        didSet { if query != oldValue && allWords { allWords = false } }
+    }
+    @Published var allWords = false
+    @Published var choosingScope = false
+    @Published var scopeQuery = "" {
+        didSet { if scopeQuery != oldValue { candidate = nil } }
+    }
+    @Published var candidate: QuickSearch.Scope?
+
+    func openScopes() {
+        scopeQuery = ""
+        candidate = scope
+        choosingScope = true
+    }
+
+    func activeScope(in ids: [QuickSearch.Scope]) -> QuickSearch.Scope? {
+        if let candidate, ids.contains(candidate) { return candidate }
+        // Losing a restricted scope must never make Return search everywhere.
+        if scope == .all || scopeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            .localizedCaseInsensitiveCompare(L10n.tr("Везде")) == .orderedSame { return ids.first }
+        return ids.first { $0 != .all }
+    }
+
+    func choose(_ choice: QuickSearch.Scope) {
+        scope = choice
+        choosingScope = false
+    }
+
+    func canExpand(_ input: QuickSearch.Request) -> Bool {
+        input.available && completed == input && rows.isEmpty && !choosingScope
+    }
+
     @Published var scope: QuickSearch.Scope = .all
     @Published var completed: QuickSearch.Request?
     @Published var alternative: String?
@@ -202,7 +239,7 @@ enum QuickCommand: Equatable {
     var indexedDuringSearch = Set<UUID>()
 
     func replaceRows(_ replacement: [Clip], variant: String?, input: QuickSearch.Request) {
-        let sameSearch = input.term == completed?.term && input.scope == completed?.scope
+        let sameSearch = input.term == completed?.term && input.scope == completed?.scope && input.allWords == completed?.allWords
         if !sameSearch {
             requiresSelection = false
         } else if alternative != variant || (id != nil && !replacement.contains { $0.id == id }) {
@@ -254,7 +291,8 @@ struct QuickSearchView: View {
     @ObservedObject var selection: QuickSelection
     let paste: (Clip) -> Void
     var plainPaste: ((Clip) -> Void)? = nil
-    @FocusState private var focused: Bool
+    private enum Field { case query, scope }
+    @FocusState private var focused: Field?
     @State private var slow = false
     @State private var periodTick = 0
     @Environment(\.colorScheme) private var scheme
@@ -283,35 +321,112 @@ struct QuickSearchView: View {
         }
     }
 
-    private func choice(_ scope: Scope, _ name: String, _ icon: String) -> some View {
-        Button {
-            selection.scope = scope
-            focused = true
-        } label: { Label(name, systemImage: scope == selection.scope ? "checkmark" : icon) }
+    private struct Choice: Identifiable {
+        let id: Scope
+        let name: String
+        let icon: String
+        var kind: String? {
+            switch id {
+            case .collection: return L10n.tr("Коллекция")
+            case .smart: return L10n.tr("Умная коллекция")
+            default: return nil
+            }
+        }
+    }
+
+    private var choices: [Choice] {
+        var items = [Choice(id: .all, name: L10n.tr("Везде"), icon: "magnifyingglass"),
+                     Choice(id: .favorites, name: L10n.tr("Избранное"), icon: "star")]
+        items += collections.map { Choice(id: .collection($0.id), name: $0.name, icon: "folder") }
+        items += model.smartCollections.map { Choice(id: .smart($0.id), name: $0.name, icon: "folder.badge.gearshape") }
+        let devices = model.otherDevices
+        if !devices.isEmpty {
+            items.append(Choice(id: .device(model.deviceID), name: L10n.tr("Этот Mac"), icon: "desktopcomputer"))
+            items += devices.map { Choice(id: .device($0.id), name: $0.name, icon: "laptopcomputer") }
+        }
+        let term = selection.scopeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? items : items.filter { $0.name.localizedStandardContains(term) }
     }
 
     private var scopeMenu: some View {
-        Menu {
-            choice(.all, L10n.tr("Везде"), "magnifyingglass")
-            choice(.favorites, L10n.tr("Избранное"), "star")
-            let items = collections
-            if !items.isEmpty {
-                Divider()
-                ForEach(items, id: \.id) { item in choice(.collection(item.id), item.name, "folder") }
+        Button(action: selection.openScopes) {
+            HStack(spacing: 5) {
+                Text(verbatim: label(for: selection.scope) ?? L10n.tr("Область недоступна")).lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption)
             }
-            if !model.smartCollections.isEmpty {
-                Divider()
-                ForEach(model.smartCollections) { rule in choice(.smart(rule.id), rule.name, "folder.badge.gearshape") }
-            }
-            let devices = model.otherDevices
-            if !devices.isEmpty {
-                Divider()
-                choice(.device(model.deviceID), L10n.tr("Этот Mac"), "desktopcomputer")
-                ForEach(devices, id: \.id) { device in choice(.device(device.id), device.name, "laptopcomputer") }
-            }
-        } label: {
-            Text(verbatim: label(for: selection.scope) ?? L10n.tr("Область недоступна")).lineLimit(1)
         }.font(.body).frame(maxWidth: 165, alignment: .trailing)
+    }
+
+    private var scopeList: some View {
+        let items = choices
+        let ids = items.map(\.id)
+        let active = selection.activeScope(in: ids)
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(items) { item in
+                        Button {
+                            guard choices.contains(where: { $0.id == item.id }) else { return }
+                            selection.choose(item.id)
+                        } label: {
+                            HStack {
+                                Image(systemName: item.icon).frame(width: 20)
+                                Text(verbatim: item.name).lineLimit(1)
+                                Spacer()
+                                if let kind = item.kind { Text(kind).font(.caption).foregroundStyle(.secondary) }
+                                if selection.scope == item.id { Image(systemName: "checkmark") }
+                            }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .background(active == item.id ? Color.accentColor.opacity(0.18) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityAddTraits(active == item.id ? .isSelected : [])
+                    }
+                }.padding(7)
+            }
+            .overlay { if items.isEmpty { Text(L10n.tr("Ничего не найдено")).foregroundStyle(.secondary) } }
+            .onChange(of: ids, initial: true) { _, available in
+                if let candidate = selection.candidate, !available.contains(candidate) {
+                    selection.candidate = selection.activeScope(in: available)
+                }
+            }
+            .onChange(of: active, initial: true) { _, id in if let id { reader.scrollTo(id) } }
+        }
+    }
+
+    private func handleScope(_ command: QuickCommand) {
+        let ids = choices.map(\.id)
+        let active = selection.activeScope(in: ids)
+        switch command {
+        case .paste:
+            if let active { selection.choose(active) }
+        case .move(let step):
+            guard let active, let position = ids.firstIndex(of: active) else {
+                selection.candidate = ids.first
+                return
+            }
+            selection.candidate = ids[min(ids.count - 1, max(0, position + step))]
+        default: break
+        }
+    }
+
+    private func emptyResults(_ input: Request, pending: Bool) -> some View {
+        VStack(spacing: 12) {
+            Text(!input.available ? L10n.tr("Выберите другую область поиска") : pending ? "" : L10n.tr("Ничего не найдено"))
+                .foregroundStyle(.secondary)
+            if selection.canExpand(input) {
+                if !input.allWords && !AppModel.TextSearch.wordTerms(input.term).isEmpty {
+                    Button(L10n.tr("Искать по всем словам")) {
+                        if selection.canExpand(request), request == input { selection.allWords = true }
+                    }
+                }
+                if input.scope != .all {
+                    Button(L10n.tr("Искать везде")) {
+                        if selection.canExpand(request), request == input { selection.scope = .all }
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var request: Request {
@@ -321,7 +436,7 @@ struct QuickSearchView: View {
         let usesText = !term.isEmpty || rule?.query.isEmpty == false
         return Request(term: term, scope: selection.scope, rule: rule, available: label(for: selection.scope) != nil,
                        revision: model.revision, indexGeneration: usesText && index.enabled ? index.generation : nil,
-                       periodTick: periodTick)
+                       periodTick: periodTick, allWords: selection.allWords)
     }
 
     var body: some View {
@@ -330,24 +445,32 @@ struct QuickSearchView: View {
         let pending = selection.completed != input
         let sameScope = selection.completed?.scope == input.scope && selection.completed?.rule == input.rule
         let term = selection.alternative ?? selection.completed?.highlightTerm ?? ""
+        let wordSearch = input.allWords ? input.search(input.term, entries: index.entries) : nil
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField(L10n.tr("Поиск"), text: $selection.query)
-                    .textFieldStyle(.plain).focused($focused).autocorrectionDisabled().privacySensitive()
-                scopeMenu
+                if selection.choosingScope {
+                    TextField(L10n.tr("Поиск по названию области"), text: $selection.scopeQuery)
+                        .textFieldStyle(.plain).focused($focused, equals: .scope).autocorrectionDisabled().privacySensitive()
+                    Button(L10n.tr("Отмена")) { selection.choosingScope = false }.font(.body)
+                } else {
+                    TextField(L10n.tr("Поиск"), text: $selection.query)
+                        .textFieldStyle(.plain).focused($focused, equals: .query).autocorrectionDisabled().privacySensitive()
+                    scopeMenu
+                }
             }.font(.system(size: 21)).padding(16)
             Divider()
-            if !input.available || !sameScope || selection.rows.isEmpty {
-                Text(!input.available ? L10n.tr("Выберите другую область поиска") : pending ? "" : L10n.tr("Ничего не найдено"))
-                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            if selection.choosingScope {
+                scopeList
+            } else if !input.available || !sameScope || selection.rows.isEmpty {
+                emptyResults(input, pending: pending)
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(selection.rows) { clip in
                                 QuickSearchRow(clip: clip, selected: !pending && selection.id == clip.id,
-                                               accent: style.accent, term: term,
+                                               accent: style.accent, term: wordSearch?.highlight(in: clip) ?? term,
                                                recognized: index.enabled ? index.entries[clip.id] : nil,
                                                canPastePlain: plainPaste != nil) { command in
                                     perform(command, on: clip, input: input)
@@ -360,12 +483,18 @@ struct QuickSearchView: View {
                 }
             }
             Divider()
-            footer(input, pending: pending)
+            if selection.choosingScope {
+                Text("↑ ↓   ↵   Esc").font(.caption).foregroundStyle(.secondary).frame(height: 30)
+            } else {
+                footer(input, pending: pending)
+            }
         }
         .background(style.canvas, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(style.border))
-        .onAppear { focused = true }
+        .onAppear { focused = selection.choosingScope ? .scope : .query }
+        .onChange(of: selection.choosingScope) { focused = selection.choosingScope ? .scope : .query }
         .onReceive(selection.commands) { command in
+            if selection.choosingScope { handleScope(command); return }
             guard input == request, input == selection.completed else { return }
             if case .move(let step) = command {
                 selection.move(step)
@@ -420,6 +549,11 @@ struct QuickSearchView: View {
         let hint = Self.commandHint(for: current, preview: QuickCommand.previewAvailable(model.shortcuts),
                                     plainKey: plainPaste == nil ? nil : model.shortcuts.binding(.plainPaste).title)
         return HStack {
+            if input.allWords {
+                Text(L10n.tr("Все слова"))
+                Button(L10n.tr("Искать фразу")) { selection.allWords = false }
+                    .buttonStyle(.link).foregroundStyle(Color.accentColor)
+            }
             if pending {
                 if slow { Text(L10n.tr("Поиск…")) }
             } else if let alternative = selection.alternative {
@@ -442,7 +576,7 @@ struct QuickSearchView: View {
         var rows = await QuickSearch.results(records, matching: input.search(input.term, entries: entries),
                                              scope: input.scope, filter: filter)
         var variant: String?
-        if rows.isEmpty, !Task.isCancelled, let alternative = SearchLayout.alternative(for: input.term) {
+        if !input.allWords, rows.isEmpty, !Task.isCancelled, let alternative = SearchLayout.alternative(for: input.term) {
             rows = await QuickSearch.results(records, matching: input.search(alternative, entries: entries),
                                              scope: input.scope, filter: filter)
             if !rows.isEmpty { variant = alternative }
@@ -467,7 +601,7 @@ struct QuickSearchView: View {
                 selection.replaceRows([], variant: nil, input: input)
             }
             selection.insert(clip, matching: primary, scope: input.scope, filter: filter)
-        } else if selection.rows.isEmpty || selection.alternative != nil,
+        } else if !input.allWords, selection.rows.isEmpty || selection.alternative != nil,
                   let term = selection.alternative ?? SearchLayout.alternative(for: input.term) {
             selection.insert(clip, matching: input.search(term, entries: index.entries), scope: input.scope, filter: filter)
             if !selection.rows.isEmpty { selection.alternative = term }
@@ -475,7 +609,7 @@ struct QuickSearchView: View {
     }
 
     private func perform(_ command: QuickCommand, on clip: Clip, input: Request) {
-        guard input == selection.completed, input == request,
+        guard !selection.choosingScope, input == selection.completed, input == request,
               selection.rows.contains(where: { $0.id == clip.id }),
               let latest = model.replica.clips[clip.id], latest.content?.stamp == clip.content?.stamp,
               input.scope.contains(latest, filter: input.rule?.smartFilter, now: Date()) else { return }
@@ -486,7 +620,9 @@ struct QuickSearchView: View {
             guard let content = latest.content?.value, let link = CleanLink.from(content) else { return }
             plainPaste?(CardTextTools.temporaryCopy(of: latest, text: link))
         case .preview:
-            model.previewRequested?(latest, selection.alternative ?? input.highlightTerm)
+            let term = input.allWords ? input.search(input.term, entries: index.entries).highlight(in: latest)
+                : (selection.alternative ?? input.highlightTerm)
+            model.previewRequested?(latest, term)
         case .move:
             selection.id = latest.id
         }

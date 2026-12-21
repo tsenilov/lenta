@@ -47,7 +47,7 @@ struct SearchMatch: Sendable {
     // Both search surfaces already show the application in a dedicated label.
     // Keep distinct card text in the body, without exposing URL parameters or
     // credentials. Inspect the complete token before clipping a long address.
-    private static func summary(_ clip: Clip, content: ClipContent) -> String {
+    static func summary(_ clip: Clip, content: ClipContent) -> String {
         let title = clip.title?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = title.isEmpty ? content.text : title
         var result = ""

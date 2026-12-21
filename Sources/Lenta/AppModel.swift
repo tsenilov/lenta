@@ -158,7 +158,7 @@ import UniformTypeIdentifiers
     }
     func beginSmartCollection(name: String = "") {
         let rule = selectedRule
-        let draft = SmartCollection(name: name, query: rule?.query ?? query, filter: rule?.filter ?? filter)
+        let draft = SmartCollection(name: name, query: rule?.query ?? (searchAllWords ? "" : query), filter: rule?.filter ?? filter)
         newRuleID = draft.id
         editingRule = draft
     }
@@ -363,12 +363,27 @@ import UniformTypeIdentifiers
     @Published var query = "" {
         didSet {
             guard !openingSection, query != oldValue else { return }
+            if searchAllWords { searchAllWords = false }
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { sectionSearch = nil }
             if isGlobalSearch { previousSearch = nil }
             refreshTextSearch()
             resetResultSelection()
         }
     }
+    @Published private(set) var searchAllWords = false
+    var canSearchAllWords: Bool {
+        !searching && !searchAllWords && clips.isEmpty && !TextSearch.wordTerms(query).isEmpty
+    }
+    func setSearchAllWords(_ enabled: Bool) {
+        guard searchAllWords != enabled, !enabled || canSearchAllWords else { return }
+        searchAllWords = enabled
+        refreshTextSearch()
+        resetResultSelection()
+    }
+    func highlightQuery(for clip: Clip) -> String {
+        searchAllWords ? currentTextSearch.highlight(in: clip) : effectiveSearchQuery
+    }
+
     @Published private(set) var previousSearch: String?
     func restoreSearch() {
         guard selectedRule == nil, let previousSearch else { return }
@@ -387,6 +402,7 @@ import UniformTypeIdentifiers
         sectionSearch = nil
         let clearFilter = section.hasPrefix("device:@smart/") || name == Self.inbox || name == Self.frequent || smartCollection(in: name) != nil
         section = name
+        searchAllWords = false
         query = ""
         if clearFilter { filter = ClipFilter() }
         refreshTextSearch()
@@ -472,9 +488,26 @@ import UniformTypeIdentifiers
         let query: String
         let recognized: [UUID: LocalTextIndex.Entry]
         var ruleQuery = ""
+        var words: [String] = []
+
+        // Limit extra work per record for pasted paragraphs. Never drop a term.
+        nonisolated static func wordTerms(_ query: String) -> [String] {
+            guard query.utf8.count <= 1024 else { return [] }
+            let terms = query.split(whereSeparator: { $0.isWhitespace })
+            return (2...16).contains(terms.count) ? terms.map(String.init) : []
+        }
+
+        func highlight(in clip: Clip) -> String {
+            guard !words.isEmpty else { return query.isEmpty ? ruleQuery : query }
+            // The search already verified every term. Prefer one that cannot
+            // come from the title or source, without scanning large bodies again.
+            let name = clip.title?.value ?? "", source = clip.content?.value.source ?? ""
+            return words.first { !name.localizedStandardContains($0) && !source.localizedStandardContains($0) }
+                ?? words.first ?? ""
+        }
 
         func alternate() -> Self? {
-            guard let replacement = SearchLayout.alternative(for: query) else { return nil }
+            guard words.isEmpty, let replacement = SearchLayout.alternative(for: query) else { return nil }
             return Self(query: replacement, recognized: recognized, ruleQuery: ruleQuery)
         }
 
@@ -490,7 +523,7 @@ import UniformTypeIdentifiers
                     content.source.localizedStandardContains(term) || content.containsText(term) { return true }
                 return recognizedText(clip)?.localizedStandardContains(term) == true
             }
-            return contains(ruleQuery) && contains(query)
+            return contains(ruleQuery) && (words.isEmpty ? contains(query) : words.allSatisfy(contains))
         }
     }
 
@@ -510,7 +543,8 @@ import UniformTypeIdentifiers
     private var currentTextSearch: TextSearch {
         TextSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines),
                    recognized: textIndex.enabled ? textIndex.entries : [:],
-                   ruleQuery: selectedRule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                   ruleQuery: selectedRule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                   words: searchAllWords ? TextSearch.wordTerms(query) : [])
     }
     private var hasTextSearch: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -577,7 +611,7 @@ import UniformTypeIdentifiers
                     } else {
                         scope = nil
                     }
-                    let hits = try index.search(input, query: text.query, rule: text.ruleQuery,
+                    let hits = try index.search(input, query: text.query, rule: text.ruleQuery, allWords: !text.words.isEmpty,
                                                 scope: scope, recognized: text.recognizedText, matches: text.matches)
                     guard let saved, saved.active else { return hits }
                     return try hits.filter { clip in
@@ -669,6 +703,12 @@ import UniformTypeIdentifiers
         }
         let hitQuery = !search.query.isEmpty && entry.text.localizedStandardContains(search.query)
         let hitRule = !search.ruleQuery.isEmpty && entry.text.localizedStandardContains(search.ruleQuery)
+        if !search.words.isEmpty {
+            guard hitRule || search.words.contains(where: { entry.text.localizedStandardContains($0) }) else { return }
+            // Evaluate the whole predicate, including terms split across metadata and OCR.
+            checkLateMatch(clip) { search.matches(clip) }
+            return
+        }
         guard hitQuery || hitRule else { return }
         let other = hitQuery ? search.ruleQuery : search.query
         if other.isEmpty || (hitQuery && hitRule) || content.source.localizedStandardContains(other) ||
@@ -677,12 +717,16 @@ import UniformTypeIdentifiers
             return
         }
         // Only a mixed OCR/text match needs to inspect large representations.
-        let generation = searchGeneration
+        checkLateMatch(clip) { content.containsText(other) }
+    }
+
+    private func checkLateMatch(_ clip: Clip, check: @escaping @Sendable () -> Bool) {
+        let generation = searchGeneration, id = clip.id
         Task { [weak self] in
-            let matches = await Task.detached(priority: .userInitiated) { content.containsText(other) }.value
+            let matches = await Task.detached(priority: .userInitiated) { check() }.value
             guard matches, let self, self.searchGeneration == generation,
                   let current = self.replica.clips[id], !current.deleted,
-                  current.content?.stamp == clip.content?.stamp else { return }
+                  current.content?.stamp == clip.content?.stamp, current.title?.stamp == clip.title?.stamp else { return }
             self.insertSearchMatch(current)
             if self.selected == nil || self.layoutAlternative != nil { self.reconcileSearchSelection() }
             self.objectWillChange.send()
@@ -754,6 +798,7 @@ import UniformTypeIdentifiers
     var sequenceTotal: Int { pasteSequence.total }
     var sequenceSelectionID: UUID? { pasteSequence.selectionID }
     var nextSequenceClip: Clip? { pasteSequence.next.flatMap { replica.clips[$0.clipID] } }
+    var nextMarkedCardID: UUID? { sequenceSelectionID == nil ? nil : nextSequenceClip?.id }
     func startMarkedSequence() {
         let cards = markedClips
         guard cards.count >= 2 else { return }

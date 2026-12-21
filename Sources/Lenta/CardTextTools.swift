@@ -66,8 +66,10 @@ enum CardText {
 }
 
 extension AppModel {
-    func saveTextCard(_ text: String) {
-        requestChange(.insert(CardText.content(text, device: deviceName)), clip: UUID())
+    @discardableResult func saveTextCard(_ text: String) -> UUID {
+        let id = UUID()
+        requestChange(.insert(CardText.content(text, device: deviceName)), clip: id)
+        return id
     }
 }
 
