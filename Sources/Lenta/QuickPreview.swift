@@ -109,7 +109,7 @@ struct ClipPreviewView: View {
             HStack {
                 SourceAppIcon(content: content, fallback: "doc", tint: .secondary)
                 Text(content.source).font(.callout).foregroundStyle(.secondary)
-                    .lineLimit(1).layoutPriority(-1).help(content.source)
+                    .lineLimit(1).frame(minWidth: 42, alignment: .leading).layoutPriority(-1).help(content.source)
                 Spacer()
                 if content.kind == .image, !content.isComposite, ImageAnalyzer.isSupported {
                     Button { liveText.toggle(); analysisStatus = "" } label: { Image(systemName: "text.viewfinder").foregroundStyle(liveText ? style.accent : Color.primary) }

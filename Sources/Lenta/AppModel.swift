@@ -921,6 +921,7 @@ import UniformTypeIdentifiers
     @Published var backupStatus = ""
     @Published private(set) var settingsCloudBusy = false
     @Published private(set) var archiveBusy = false
+    private var drainingArchiveEdits = false
     @Published var archiveStatus = ""
     @Published var automaticArchiveBackups = UserDefaults.standard.bool(forKey:"archive.backup.enabled") { didSet { UserDefaults.standard.set(automaticArchiveBackups,forKey:"archive.backup.enabled") } }
     @Published var lastArchiveBackup = UserDefaults.standard.object(forKey:"archive.backup.last") as? Date
@@ -1080,16 +1081,20 @@ import UniformTypeIdentifiers
     private var pendingEditGeneration = 0
     private var captureInProgress = false
     private var acceptingEdits = true
-    private func enqueueEdit(_ action: @escaping @MainActor () async throws -> Void) {
-        guard acceptingEdits else { return }
+    private func enqueueEdit(onRejected: (@MainActor () -> Void)? = nil,
+                             _ action: @escaping @MainActor () async throws -> Void) {
+        guard acceptingEdits else {
+            if let onRejected { Task { @MainActor in onRejected() } }
+            return
+        }
         let previous = pendingEdit
         pendingEditGeneration += 1; let generation = pendingEditGeneration
         pendingEdit = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self else { onRejected?(); return }
             defer { if self.pendingEditGeneration == generation { self.pendingEdit = nil } }
-            while self.archiveBusy { try? await Task.sleep(nanoseconds: 10_000_000) }
-            guard self.fatalError == nil else { return }
+            while self.archiveBusy && !self.drainingArchiveEdits { try? await Task.sleep(nanoseconds: 10_000_000) }
+            guard self.fatalError == nil else { onRejected?(); return }
             do { try await action() }
             catch { self.error = L10n.tr("Не удалось сохранить: {0}", arguments: [error.localizedDescription]) }
         }
@@ -1133,6 +1138,34 @@ import UniformTypeIdentifiers
             guard let self, let session = self.session else { return }
             if case .delete = change { try await self.moveToTrash(clip, session: session, preservingSaved: false) }
             else { _ = await self.changeAsync(change, clip: clip) }
+        }
+    }
+    enum PreviewSaveResult { case saved, sourceUnavailable, temporaryStorage, failed }
+
+    func requestPreviewSave(_ text: String, from original: Clip,
+                            completion: @escaping @MainActor (PreviewSaveResult) -> Void) {
+        // Register before returning to AppKit so termination drains this edit too.
+        enqueueEdit(onRejected: { completion(.failed) }) {
+            guard !self.temporaryStorage else {
+                completion(.temporaryStorage)
+                return
+            }
+            // Validate after earlier edits, including a queued deletion of the source.
+            guard let current = self.replica.clips[original.id], !current.deleted,
+                  current.content?.stamp == original.content?.stamp,
+                  current.content?.value.fingerprint == original.content?.value.fingerprint else {
+                completion(.sourceUnavailable)
+                return
+            }
+            let id = UUID()
+            let content = CardText.content(text, device: self.deviceName)
+            guard await self.changeAsync(.insert(content), clip: id),
+                  let card = self.replica.clips[id], !card.deleted,
+                  card.content?.value.text.utf8.elementsEqual(text.utf8) == true else {
+                completion(.failed)
+                return
+            }
+            completion(.saved)
         }
     }
     func requestToggleFavorite(_ id: UUID) {
@@ -2611,7 +2644,12 @@ import UniformTypeIdentifiers
     }
 
     private func writeArchive(to url: URL, password: String) async throws {
+        // Keep the archive reservation across the entire operation, including
+        // cloud account validation. Only the local queue may run while we drain
+        // accepted edits before taking the immutable backup snapshot.
+        drainingArchiveEdits = true
         await waitForPendingEdits()
+        drainingArchiveEdits = false
         guard !temporaryStorage, fatalError == nil else { throw LentaError.message(L10n.tr("Локальное хранилище недоступно или уже обрабатывает архив.")) }
         archiveStatus = L10n.tr("Шифруем резервную копию…")
         let operations = Array(replica.operations.values)

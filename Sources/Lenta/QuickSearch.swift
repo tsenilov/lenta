@@ -551,8 +551,8 @@ struct QuickSearchView: View {
         return HStack {
             if input.allWords {
                 Text(L10n.tr("Все слова"))
-                Button(L10n.tr("Искать фразу")) { selection.allWords = false }
-                    .buttonStyle(.link).foregroundStyle(Color.accentColor)
+                Button { selection.allWords = false } label: { Text(L10n.tr("Искать фразу")).underline() }
+                    .buttonStyle(.plain).foregroundStyle(Color.primary)
             }
             if pending {
                 if slow { Text(L10n.tr("Поиск…")) }

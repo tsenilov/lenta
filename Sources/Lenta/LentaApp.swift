@@ -1268,8 +1268,8 @@ struct ClipboardView: View {
     private var wordSearchStatus: some View {
         HStack(spacing: 5) {
             Text(L10n.tr("Все слова"))
-            Button(L10n.tr("Искать фразу")) { model.setSearchAllWords(false) }
-                .buttonStyle(.link).foregroundStyle(Color.accentColor)
+            Button { model.setSearchAllWords(false) } label: { Text(L10n.tr("Искать фразу")).underline() }
+                .buttonStyle(.plain).foregroundStyle(Color.primary)
         }.lineLimit(1)
     }
     private var emptyActions: some View {
@@ -1444,7 +1444,7 @@ struct ClipCard: View {
                 Spacer()
                 if nextInQueue {
                     Text(L10n.tr("Далее")).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
-                        .padding(.horizontal, 5).foregroundStyle(style.accent)
+                        .padding(.horizontal, 5).foregroundStyle(Color.primary)
                         .background(style.accent.opacity(0.13), in: Capsule())
                         .layoutPriority(1).accessibilityHidden(true)
                 }

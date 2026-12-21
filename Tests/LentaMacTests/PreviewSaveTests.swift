@@ -126,6 +126,75 @@ final class PreviewSaveTests: XCTestCase {
         XCTAssertEqual(closes, 1)
     }
 
+    @MainActor func testTerminationDrainsAcceptedPreviewSaveBehindEarlierEdit() async throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Original", device: "test")), clip: id))
+        let draft = try XCTUnwrap(PreviewTextDraft(try XCTUnwrap(model.replica.clips[id])))
+        defer { draft.invalidate() }
+        draft.editor.string = "Saved before quit"
+        model.requestToggleFavorite(id)
+        draft.save(to: model)
+        // Do not yield between Save and Quit. Neither queued edit has run yet.
+        model.beginTermination()
+        XCTAssertTrue(draft.saving)
+        await model.prepareForTermination()
+        XCTAssertFalse(draft.saving)
+        XCTAssertTrue(draft.saved)
+        XCTAssertNil(draft.error)
+        let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        XCTAssertEqual(reopened.replica.clips[id]?.isFavorite, true)
+        XCTAssertEqual(reopened.replica.clips.values.filter { $0.id != id }.map { $0.content?.value.text },
+                       ["Saved before quit"])
+    }
+
+    @MainActor func testQueuedDeletionPreventsPreviewSave() async throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Original", device: "test")), clip: id))
+        let draft = try XCTUnwrap(PreviewTextDraft(try XCTUnwrap(model.replica.clips[id])))
+        defer { draft.invalidate() }
+        draft.editor.string = "Keep draft"
+        model.requestChange(.delete, clip: id)
+        draft.save(to: model)
+        try await waitForSave(draft)
+        XCTAssertEqual(draft.error, L10n.tr("Выберите доступные карточки."))
+        XCTAssertTrue(draft.hasChanges)
+        XCTAssertFalse(draft.saved)
+        XCTAssertTrue(model.replica.clips.values.allSatisfy(\.deleted))
+    }
+
+    @MainActor func testTemporaryStorageDoesNotMarkDraftSaved() async throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data().write(to: root.appendingPathComponent("Local"))
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        XCTAssertTrue(model.temporaryStorage)
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Original", device: "test")), clip: id))
+        let draft = try XCTUnwrap(PreviewTextDraft(try XCTUnwrap(model.replica.clips[id])))
+        defer { draft.invalidate() }
+        draft.editor.string = "Keep draft"
+        draft.save(to: model)
+        try await waitForSave(draft)
+        XCTAssertEqual(draft.error, L10n.tr("История временно хранится в памяти до выхода из Lenta. Локальный архив не изменён. "))
+        XCTAssertFalse(draft.saved)
+        XCTAssertTrue(draft.hasChanges)
+        XCTAssertEqual(draft.editor.string, "Keep draft")
+        XCTAssertEqual(model.replica.clips.count, 1)
+    }
+
     @MainActor func testSizeLimitRejectedWriteAndClosedDraft() async throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()

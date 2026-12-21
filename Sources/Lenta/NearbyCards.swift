@@ -2,6 +2,25 @@ import SwiftUI
 import LentaCore
 
 enum NearbyCards {
+    struct Snapshot: Sendable {
+        let ids: [UUID]
+        let summaries: [UUID: String]
+    }
+
+    // Redacting a long URL may require inspecting a whole token. Do it once
+    // per change, with the same off-main snapshot used for the date scan.
+    static func snapshot(_ records: [UUID: Clip], around id: UUID) async throws -> Snapshot {
+        let ids = try await scan(records, around: id)
+        var summaries = [UUID: String]()
+        for key in ids {
+            try Task.checkCancellation()
+            if let clip = records[key], let content = clip.content?.value {
+                summaries[key] = SearchMatch.summary(clip, content: content)
+            }
+        }
+        return Snapshot(ids: ids, summaries: summaries)
+    }
+
     private struct Entry: Comparable {
         let date: Date
         let counter: UInt64
@@ -43,7 +62,7 @@ struct NearbyCardsView: View {
     let clip: Clip
     var onPreview: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var ids: [UUID]?
+    @State private var snapshot: NearbyCards.Snapshot?
 
     var body: some View {
         let revision = model.revision
@@ -53,10 +72,10 @@ struct NearbyCardsView: View {
                 Spacer()
                 Button(L10n.tr("Закрыть")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            if let ids, let origin = live(clip.id)?.content {
+            if let snapshot, let origin = live(clip.id)?.content {
                 Text(verbatim: origin.value.deviceName + " · " + L10n.tr("Вся история устройства без фильтров"))
                     .font(.callout).foregroundStyle(.secondary)
-                NearbyCardsList(cards: ids.compactMap(live), anchor: clip.id) { id in
+                NearbyCardsList(cards: snapshot.ids.compactMap(live), summaries: snapshot.summaries, anchor: clip.id) { id in
                     guard live(id) != nil else { return }
                     onPreview(id)
                     dismiss()
@@ -67,9 +86,9 @@ struct NearbyCardsView: View {
         }
         .padding(20).frame(width: 470)
         .task(id: revision) {
-            guard let result = try? await NearbyCards.scan(model.replica.clips, around: clip.id),
+            guard let result = try? await NearbyCards.snapshot(model.replica.clips, around: clip.id),
                   !Task.isCancelled, revision == model.revision else { return }
-            if result.isEmpty { dismiss() } else { ids = result }
+            if result.ids.isEmpty { dismiss() } else { snapshot = result }
         }
     }
 
@@ -81,6 +100,7 @@ struct NearbyCardsView: View {
 
 struct NearbyCardsList: View {
     let cards: [Clip]
+    let summaries: [UUID: String]
     let anchor: UUID
     let open: (UUID) -> Void
 
@@ -93,7 +113,7 @@ struct NearbyCardsList: View {
                             Image(systemName: content.kind == .image ? "photo" : content.kind == .link ? "link" : "doc.text")
                                 .frame(width: 20).foregroundStyle(Color.accentColor)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: SearchMatch.summary(card, content: content))
+                                Text(verbatim: summaries[card.id] ?? "…")
                                     .lineLimit(1)
                                 HStack {
                                     Text(content.copiedAt, format: .dateTime.day().month().year().hour().minute().second())

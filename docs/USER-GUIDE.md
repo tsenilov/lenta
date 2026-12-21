@@ -105,7 +105,7 @@ to the original app or **Copy** to put it on the clipboard. Edited text is
 sent as plain text. The original card stays intact. To create a separate card,
 choose **Text → Edit a copy…** from the original card’s menu.
 
-After editing in preview, choose **Save as new card** to add the entire edit to history as plain text, even if only part is selected. The clipboard stays intact. If sync is on, the new card will reach your other Macs.
+After editing in preview, choose **Save all text as a new card** to add the entire edit to history as plain text, even if only part is selected. The clipboard stays intact. If sync is on, the new card will reach your other Macs.
 
 Select part of the text and choose **Paste selected** (⌘↩) or the copy button.
 Both actions use just the selection. Click in the text to clear the selection

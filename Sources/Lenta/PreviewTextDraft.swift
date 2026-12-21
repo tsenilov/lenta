@@ -113,25 +113,19 @@ import LentaCore
         }
         saving = true
         error = nil
-        Task {
+        model.requestPreviewSave(text, from: original) { [self] result in
             defer { saving = false }
-            // An earlier queued deletion must take effect before checking the source.
-            await model.waitForPendingEdits()
-            guard let current = model.replica.clips[original.id], !current.deleted,
-                  current.content?.stamp == original.content?.stamp,
-                  current.content?.value.fingerprint == original.content?.value.fingerprint else {
+            switch result {
+            case .sourceUnavailable:
                 error = L10n.tr("Выберите доступные карточки.")
-                return
-            }
-            let id = model.saveTextCard(text)
-            await model.waitForPendingEdits()
-            guard let card = model.replica.clips[id], !card.deleted,
-                  card.content?.value.text.utf8.elementsEqual(text.utf8) == true else {
+            case .temporaryStorage:
+                error = L10n.tr("История временно хранится в памяти до выхода из Lenta. Локальный архив не изменён. ")
+            case .failed:
                 error = L10n.tr("Не удалось сохранить карточку.")
-                return
+            case .saved:
+                savedText = text
+                refreshSaveState()
             }
-            savedText = text
-            refreshSaveState()
         }
     }
 
@@ -270,7 +264,7 @@ struct PreviewTextActions: View {
         Button { draft.find.show() } label: { Image(systemName: "magnifyingglass") }
             .accessibilityLabel(L10n.tr("Поиск")).help(L10n.tr("Поиск") + " (⌘F)")
         if let save, draft.edited || draft.saving {
-            let title = draft.saved ? L10n.tr("Карточка сохранена") : L10n.tr("Сохранить как новую карточку")
+            let title = draft.saved ? L10n.tr("Карточка сохранена") : L10n.tr("Сохранить весь текст как новую карточку")
             Button(action: save) {
                 Image(systemName: draft.saved ? "checkmark.circle" : "plus.square.on.square")
             }

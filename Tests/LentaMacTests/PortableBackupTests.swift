@@ -28,6 +28,28 @@ final class PortableBackupTests: XCTestCase {
         XCTAssertNotNil(choice.pending)
     }
 
+    @MainActor func testExportImmediatelyAfterQueuedEditIncludesAcceptedCard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = AppModel(testDirectory: root.appendingPathComponent("source"))
+        let archive = root.appendingPathComponent("queued.lentabackup")
+        let password = "Synthetic recovery password"
+        let id = UUID()
+        let done = expectation(description: "Export must not wait on its own archive lock")
+        let export = Task { @MainActor in
+            defer { done.fulfill() }
+            source.requestChange(.insert(CardText.content("Queued before export", device: "Test")), clip: id)
+            XCTAssertTrue(source.hasPendingWrites)
+            try await source.exportArchive(to: archive, password: password)
+        }
+        await fulfillment(of: [done], timeout: 10)
+        guard !source.archiveBusy else { return }
+        try await export.value
+        let restored = AppModel(testDirectory: root.appendingPathComponent("restored"))
+        try await restored.restoreArchive(from: archive, password: password)
+        XCTAssertEqual(restored.replica.clips[id]?.content?.value.text, "Queued before export")
+    }
+
     @MainActor func testStagingOmitsPurgedOperationWhilePreservingOtherBytesForTheSameClip() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>下载 Mac 版</strong></a> · <a href="#安装">安装</a> · <a href="https://tsenilov.github.io/lenta/">官网（英文）</a> · <a href="../USER-GUIDE.md">使用指南（英文）</a></p>
 
-<p align="center">免费 · macOS 14 及以上版本 · Apple 芯片和 Intel 处理器 · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.39">0.5.39</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">免费 · macOS 14 及以上版本 · Apple 芯片和 Intel 处理器 · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.40">0.5.40</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta 英文演示，展示如何在剪贴板历史记录中查找并粘贴内容](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 

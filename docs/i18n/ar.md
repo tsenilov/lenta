@@ -5,7 +5,7 @@
 
 <p align="center" dir="rtl"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>تنزيل التطبيق لأجهزة Mac</strong></a> · <a href="#التثبيت">التثبيت</a> · <a href="https://tsenilov.github.io/lenta/">الموقع</a> · <a href="../USER-GUIDE.md">دليل المستخدم بالإنجليزية</a></p>
 
-<p align="center" dir="rtl">مجاني · <span dir="ltr">macOS 14</span> أو أحدث · معالجات Apple Silicon وIntel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.39">0.5.39</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center" dir="rtl">مجاني · <span dir="ltr">macOS 14</span> أو أحدث · معالجات Apple Silicon وIntel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.40">0.5.40</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![البحث في السجل وتجميع تذاكر القطار ولصق محتوى بطاقة](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
