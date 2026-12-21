@@ -144,7 +144,7 @@ Lenta keeps counts on this Mac for the 256 most recently used cards. Copying
 and pressing ⌘V manually do not count. To start over, right-click the section
 and choose **Reset paste counts**. Your cards stay in history.
 
-Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** keeps a card at the start of History across connected Macs. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
+Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** moves a card to the top of the history of the Mac where it was copied. On other Macs, it stays in that device’s section and does not appear in local History. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
 
 ### Smart collections
 
