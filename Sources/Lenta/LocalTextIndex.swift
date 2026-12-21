@@ -41,7 +41,7 @@ import LentaCore
         changed?(.reset)
     } }
     @Published private(set) var status = L10n.tr("Выключено")
-    enum Change { case reset, indexed(UUID) }
+    enum Change { case reset, coverage, indexed(UUID) }
     var changed: ((Change) -> Void)?
     let indexed = PassthroughSubject<UUID, Never>()
     private(set) var entries: [UUID: Entry] = [:]
@@ -209,7 +209,8 @@ import LentaCore
         let coverageChanged = unindexed != unindexedImageIDs
         unindexedImageIDs = unindexed
         startWorker()
-        if removedEntries || coverageChanged { changed?(.reset) }
+        if removedEntries { changed?(.reset) }
+        else if coverageChanged { changed?(.coverage) }
     }
 
     private func startWorker() {

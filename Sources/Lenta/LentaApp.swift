@@ -60,6 +60,7 @@ final class ClipboardPanel: NSPanel {
     private let sequenceHotKey = HotKey(id: 4)
     private var sequenceDeliveryInFlight = false
     private let previewController = QuickPreviewController()
+    private let spotlightNavigation = SpotlightNavigation()
     private var localKeys: Any?
     private var globalMouse: Any?
     private var pasteTask: Task<Void, Never>?
@@ -371,7 +372,10 @@ final class ClipboardPanel: NSPanel {
         }
         model.updates.willShowUpdate = { [weak self] in self?.panel.orderOut(nil) }
         model.start()
-        if !launchedAtLogin || Self.smokeOutput != nil { toggle() }
+        let launchedFromSpotlight = spotlightNavigation.start { [weak self] id in
+            self?.previewSpotlightClip(id) ?? false
+        }
+        if (!launchedAtLogin && !launchedFromSpotlight) || Self.smokeOutput != nil { toggle() }
         if let output = Self.smokeOutput {
             verifyNormalLaunch(output: output)
         } else if LoginItemLaunch.isInstalledLaunch() {
@@ -534,6 +538,29 @@ final class ClipboardPanel: NSPanel {
         guard !window.isVisible else { throw LaunchCheckFailure("Command-W did not close the focused window") }
     }
 
+    func application(_ application: NSApplication, willContinueUserActivityWithType type: String) -> Bool {
+        !finishingTermination && spotlightNavigation.willContinue(type)
+    }
+
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity,
+                     restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        !finishingTermination && spotlightNavigation.receive(userActivity)
+    }
+
+    private func previewSpotlightClip(_ id: UUID) -> Bool {
+        guard let clip = model.spotlightClip(id: id), let preview = model.previewRequested,
+              NSApp.modalWindow == nil, panel.attachedSheet == nil, !model.editingCollectionName,
+              !previewController.resumeEditedDraft() else { return false }
+        if quickSearch.isVisible || quickSearch.awaitingPreview { quickSearch.dismiss() }
+        panel.orderOut(nil)
+        pasteNotice.dismiss()
+        pasteTask?.cancel()
+        rememberExternalApplication(NSWorkspace.shared.frontmostApplication)
+        previousApp = lastExternalApp
+        preview(clip, "")
+        return true
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard panel != nil else { return false }
         if panel.isVisible { panel.makeKeyAndOrderFront(nil) } else { toggle() }
@@ -619,7 +646,7 @@ final class ClipboardPanel: NSPanel {
             return .terminateCancel
         }
         model.beginTermination()
-        if !model.hasPendingWrites { return .terminateNow }
+        if !model.hasPendingWrites && !model.spotlightIndex.hasPendingWork { return .terminateNow }
         finishingTermination = true
         Task { @MainActor in
             await model.prepareForTermination()

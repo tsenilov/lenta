@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Download for Mac</strong></a> · <a href="#install">Install</a> · <a href="https://tsenilov.github.io/lenta/">Website</a> · <a href="docs/USER-GUIDE.md">User guide</a></p>
 
-<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.41">0.5.41</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Open history, find a train ticket and paste it into a note](docs/media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -48,6 +48,7 @@ To keep a clip beyond automatic cleanup, pin it, mark it as a favorite or move i
 
 - **On this Mac.** Lenta encrypts your history and stores it locally. Pause recording from the menu bar at any time.
 - **App exclusions.** No apps are excluded by default. Passwords copied as plain text can enter history. Choose apps to exclude in **Settings → Privacy**.
+- **Spotlight.** Enable cards in macOS search results in Privacy settings. The index is local, with a scope set independently for each Mac.
 - **Across Macs.** [Google Drive sync](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac) is optional. Lenta encrypts history before uploading it. To customize each Mac independently, turn off shared settings before signing in.
 
 ## Resources

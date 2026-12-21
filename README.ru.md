@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Скачать для Mac</strong></a> · <a href="#установка">Установка</a> · <a href="https://tsenilov.github.io/lenta/ru.html">Сайт</a> · <a href="docs/USER-GUIDE.ru.md">Руководство</a></p>
 
-<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.41">0.5.41</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Как открыть историю, найти билет и вставить его в заметку](docs/media/ru/flow.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
 
@@ -48,6 +48,7 @@
 
 - **На этом Mac.** Лента шифрует историю и хранит её локально. Запись можно приостановить в строке меню.
 - **Исключения.** Изначально список пуст. Пароль, скопированный обычным текстом, может попасть в историю. Добавьте нужные приложения в исключения в разделе **Настройки → Приватность**.
+- **Spotlight.** Включите поиск карточек в системной выдаче в настройках приватности. Индекс локальный, область выбирается отдельно на каждом Mac.
 - **На нескольких Mac.** [Синхронизация через Google Диск](docs/USER-GUIDE.ru.md#10-google-drive-и-второй-mac) включается по желанию. Лента шифрует историю до отправки. Если хотите настроить каждый Mac отдельно, отключите общие настройки до входа.
 
 ## Ресурсы

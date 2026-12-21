@@ -14,6 +14,8 @@ final class SettingsSearchTests: XCTestCase {
         let queries: [(String, PreferencesView.Page, String)] = [
             ("автозапуск", .general, "Запуск и запись"),
             ("OCR", .privacy, "Поиск по фотографиям"),
+            ("Spotlight", .privacy, "Поиск Spotlight"),
+            ("индексация", .privacy, "Поиск Spotlight"),
             ("скорость колеса", .mouse, "Параметры колеса"),
             ("папка google", .sync, "Папка Google Drive"),
             ("rjktcf", .mouse, "Параметры колеса"),
@@ -56,7 +58,8 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(keyboard.allSatisfy { $0.row == nil })
         let titles: [(PreferencesView.Page, String)] = [
             (.general, "Язык интерфейса"), (.sync, "Общие настройки на всех Mac"),
-            (.privacy, "Находить текст внутри изображений"), (.mouse, "Скорость колеса"),
+            (.privacy, "Находить текст внутри изображений"), (.privacy, "Показывать историю в Spotlight"),
+            (.privacy, "Область индексации"), (.mouse, "Скорость колеса"),
             (.keyboard, "Слот 1–9 обычным текстом"), (.data, "Хранить историю"),
             (.updates, "Проверять автоматически")
         ]

@@ -598,6 +598,54 @@ struct PreferencesView: View {
             ExcludedApplicationsView(value: $model.excludedApps, changed: { model.saveExcludedApps() })
         }
         OCRPreferencesView(index: model.textIndex, schedule: { model.textIndex.schedule(model.library.visible) })
+        spotlight
+    }
+
+    private var spotlight: some View {
+        SettingsCard(L10n.tr("Поиск Spotlight"), icon: "magnifyingglass", help: L10n.tr("Фрагменты текста карточек выбранной области добавляются в локальный системный индекс macOS. При выключении записи Ленты удаляются из Spotlight.")) {
+            SettingsSwitch(title: L10n.tr("Показывать историю в Spotlight"), isOn: $model.spotlightEnabled)
+                .disabled(!model.spotlightSupported && !model.spotlightEnabled)
+            if model.spotlightEnabled {
+                PreferenceControl(title: L10n.tr("Область индексации")) {
+                    Menu {
+                        ForEach(SpotlightScope.allCases, id: \.self) { scope in
+                            Button { model.spotlightScope = scope } label: {
+                                if model.spotlightScope == scope {
+                                    Label(spotlightScopeTitle(scope), systemImage: "checkmark")
+                                } else {
+                                    Text(spotlightScopeTitle(scope))
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(spotlightScopeTitle(model.spotlightScope))
+                    }
+                    .accessibilityLabel(L10n.tr("Область индексации"))
+                    .accessibilityValue(spotlightScopeTitle(model.spotlightScope))
+                }.disabled(!model.spotlightSupported)
+            }
+            caption(L10n.tr("Индекс хранится на этом Mac."))
+            if !model.spotlightSupported {
+                caption(L10n.tr("Spotlight недоступен на этом Mac."))
+            }
+            if let status = model.spotlightStatus {
+                Text(status).font(.caption)
+                    .foregroundStyle(model.spotlightCanRetry ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.spotlightCanRetry {
+                Button(L10n.tr("Повторить")) { model.retrySpotlight() }
+                    .settingsRow(L10n.tr("Повторить"))
+            }
+        }
+    }
+
+    private func spotlightScopeTitle(_ scope: SpotlightScope) -> String {
+        switch scope {
+        case .local: return L10n.tr("Этот Mac")
+        case .favorites: return L10n.tr("Избранное")
+        case .allDevices: return L10n.tr("Все устройства")
+        }
     }
 
     private func pageIcon(_ page: Page) -> String {

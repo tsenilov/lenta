@@ -421,7 +421,11 @@ import UniformTypeIdentifiers
     // Another action can replace the banner while synchronization awaits Drive.
     private var showingSyncError = false
     @Published var error: String? { didSet { showingSyncError = false } }
-    @Published var fatalError: String?
+    @Published var fatalError: String? {
+        didSet {
+            if fatalError != oldValue { spotlightIndex.reconcile() }
+        }
+    }
     @Published var syncing = false
     @Published private(set) var revision = 0 {
         didSet {
@@ -739,11 +743,13 @@ import UniformTypeIdentifiers
     private func indexChanged(_ change: LocalTextIndex.Change) {
         historySearchIndex = HistorySearchIndex()
         switch change {
-        case .reset:
+        case .reset, .coverage:
+            if case .reset = change { spotlightIndex.reconcile() }
             indexResetRevision += 1
             refreshTextSearch()
             if hasTextSearch && !searching { reconcileSearchSelection() }
         case .indexed(let id):
+            spotlightIndex.reconcile(id: id)
             if searching {
                 imagesIndexedDuringSearch.insert(id)
             } else if textMatches != nil {
@@ -921,6 +927,29 @@ import UniformTypeIdentifiers
     private var lastArchiveAttempt = Date.distantPast
     private var lastBackupAttempt = Date.distantPast
     let textIndex: LocalTextIndex
+    let spotlightIndex: SpotlightIndex
+    private var spotlightObservation: AnyCancellable?
+    var spotlightSupported: Bool { spotlightIndex.supported }
+    var spotlightEnabled: Bool {
+        get { spotlightIndex.enabled }
+        set { spotlightIndex.setEnabled(newValue) }
+    }
+    var spotlightScope: SpotlightScope {
+        get { spotlightIndex.scope }
+        set { spotlightIndex.setScope(newValue) }
+    }
+    var spotlightStatus: String? { spotlightIndex.status }
+    var spotlightCanRetry: Bool { spotlightIndex.canRetry }
+    func retrySpotlight() { spotlightIndex.retry() }
+
+    // Only durable, currently authorized cards may be opened from Spotlight.
+    // The system can deliver an identifier from a stale search result.
+    private var spotlightHistoryReady: Bool { session != nil && !temporaryStorage && fatalError == nil }
+    func spotlightClip(id: UUID) -> Clip? {
+        guard spotlightHistoryReady, let clip = replica.clips[id],
+              spotlightIndex.allows(clip, deviceID: deviceID) else { return nil }
+        return clip
+    }
     let shortcuts = KeyboardShortcuts()
     var previewRequested: ((Clip, String) -> Void)?
     let mouse = MouseScrollController()
@@ -962,7 +991,8 @@ import UniformTypeIdentifiers
 
     init(testDirectory: URL? = nil, pasteboard: NSPasteboard = .general, deviceID: String? = nil,
          testVersion: String? = nil, testTextIndex: LocalTextIndex? = nil, deferHistory: Bool = false,
-         settingsDefaults suppliedDefaults: UserDefaults? = nil, updateChannelEnabled: Bool = true) {
+         settingsDefaults suppliedDefaults: UserDefaults? = nil, updateChannelEnabled: Bool = true,
+         testSpotlightIndex: SpotlightIndex? = nil) {
         // Isolated histories represent different Macs, even inside one XCTest process.
         // Reopening the same history must reuse only its own sharing and retention flags.
         let settingsDefaults = suppliedDefaults ?? testDirectory.flatMap {
@@ -993,6 +1023,19 @@ import UniformTypeIdentifiers
         auth = GoogleOAuth(loadSavedCredentials: testDirectory == nil, secrets: store)
         // Attach the persistent OCR index only after the history journal opens successfully.
         textIndex = testTextIndex ?? LocalTextIndex(store: MemorySecretStore())
+        spotlightIndex = testSpotlightIndex ?? SpotlightIndex(defaults: settingsDefaults, supported: testDirectory == nil)
+        spotlightIndex.snapshot = { [weak self] in
+            guard let self, self.spotlightHistoryReady else { return nil }
+            return SpotlightIndex.Snapshot(clips: self.replica.clips, deviceID: self.deviceID,
+                recognized: self.textIndex.enabled ? self.textIndex.entries : [:])
+        }
+        spotlightIndex.checkpointStore = { [weak self] in
+            guard let self, self.spotlightHistoryReady else { return nil }
+            return self.secrets as? LocalSecretStore
+        }
+        spotlightObservation = spotlightIndex.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         textIndex.changed = { [weak self] change in self?.indexChanged(change) }
         updates.syncInProgress = { [weak self] in self?.syncing == true }
         updates.restartBlockReason = { [weak self] in
@@ -1044,8 +1087,15 @@ import UniformTypeIdentifiers
         cachedLibrary = nil
         domainMatches.removeAll()
         textIndex.reconcile(with: session.replica)
-        session.committed = { [weak self] _, current in
-            guard current.deleted, let self else { return }
+        session.committed = { [weak self] previous, current in
+            guard let self else { return }
+            // Touching or moving a card does not change searchable fields.
+            if previous?.content?.stamp != current.content?.stamp ||
+                previous?.title?.stamp != current.title?.stamp ||
+                previous?.isFavorite != current.isFavorite || previous?.deleted != current.deleted {
+                self.spotlightIndex.reconcile(id: current.id)
+            }
+            guard current.deleted else { return }
             self.domainMatches.removeValue(forKey: current.id)
             self.textIndex.removeDeleted(current.id)
             if self.isPinned(current.id) && !self.temporaryStorage {
@@ -1115,6 +1165,7 @@ import UniformTypeIdentifiers
     func prepareForTermination() async {
         beginTermination()
         await waitForPendingEdits()
+        await spotlightIndex.finish()
     }
     @discardableResult func changeAsync(_ change: Change, clip: UUID) async -> Bool {
         guard fatalError == nil, let session else { return false }
@@ -1460,6 +1511,7 @@ import UniformTypeIdentifiers
         paused = shouldPause
         status = L10n.tr("Локально · синхронизация отключена")
         revision += 1
+        spotlightIndex.reconcile()
         updateSyncTimer()
     }
 
@@ -1477,6 +1529,7 @@ import UniformTypeIdentifiers
         }
         self.error = storageWarning
         status = L10n.tr("Временная история · до выхода из приложения")
+        spotlightIndex.reconcile()
     }
 
     static let frequent = "device:@frequent"
@@ -1821,12 +1874,14 @@ import UniformTypeIdentifiers
         guard monitor == nil else { return }
         observeActivations()
         _ = resumeIfNeeded()
+        spotlightIndex.start()
         requestPruneHistory()
         maintenanceTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshTimedSearch()
                 await self?.pruneHistoryAsync()
                 if let self, self.textIndex.needsRetry { self.textIndex.schedule(self.library.visible) }
+                if let self, self.spotlightCanRetry { self.retrySpotlight() }
             }
         }
         maintenanceTimer?.tolerance = 10
@@ -2715,6 +2770,7 @@ import UniformTypeIdentifiers
             do {
                 let next = try HistorySession(device:deviceID,journal:EncryptedFileJournal(directory:live,cipher:cipher),cipher:cipher)
                 observe(next); session = next
+                spotlightIndex.reconcile()
             } catch { fatalError = L10n.tr("Архив установлен, но его открытие требует перезапуска: ") + error.localizedDescription; paused = true; throw error }
             collectionCatalog = catalog; knownDevices = mergedDevices; marked = []; pasteSequence = HistoryPasteSequence(); revision += 1
             archiveStatus = L10n.tr("История и коллекции объединены. Настройки из копии проверены, текущие настройки и подключение Google сохранены.")
