@@ -14,11 +14,12 @@ The app checks ownership and rejects symbolic links and hard-linked local keys.
 Another program running with your user permissions can access both data and key.
 Full-disk encryption remains an operating-system setting.
 
-Spotlight search is optional and disabled by default on each Mac. If you enable
-it, Lenta adds limited card text, titles, link text and enabled OCR results from
+Spotlight search is optional and disabled by default on each Mac. Choose the scope before enabling it. Lenta adds limited card text, titles, link text and enabled OCR results from
 the selected scope to a protected Core Spotlight index on this Mac. Apple
 manages that system index. The index does not sync through Lenta or iCloud.
 macOS can show matches and use indexed content for system search experiences.
+Lenta removes user info from recognized link URLs, but other saved text can
+contain sensitive information.
 Your macOS search settings govern online suggestions and search requests.
 Removing a card, changing scope or turning off the integration queues
 the corresponding index cleanup. Settings and backups do not transfer the

@@ -932,7 +932,10 @@ import UniformTypeIdentifiers
     var spotlightSupported: Bool { spotlightIndex.supported }
     var spotlightEnabled: Bool {
         get { spotlightIndex.enabled }
-        set { spotlightIndex.setEnabled(newValue) }
+        set {
+            guard !newValue || spotlightHistoryReady else { return }
+            spotlightIndex.setEnabled(newValue)
+        }
     }
     var spotlightScope: SpotlightScope {
         get { spotlightIndex.scope }
@@ -944,7 +947,7 @@ import UniformTypeIdentifiers
 
     // Only durable, currently authorized cards may be opened from Spotlight.
     // The system can deliver an identifier from a stale search result.
-    private var spotlightHistoryReady: Bool { session != nil && !temporaryStorage && fatalError == nil }
+    var spotlightHistoryReady: Bool { session != nil && !temporaryStorage && fatalError == nil }
     func spotlightClip(id: UUID) -> Clip? {
         guard spotlightHistoryReady, let clip = replica.clips[id],
               spotlightIndex.allows(clip, deviceID: deviceID) else { return nil }

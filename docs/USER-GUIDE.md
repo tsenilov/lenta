@@ -185,7 +185,7 @@ explicitly deleting a card; read the confirmation for the chosen action.
 
 ## 6. Search and filters
 
-In **Settings → Privacy → Spotlight search**, enable showing cards in macOS search results. Choose This Mac, Favorites, or All devices. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled.
+In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. Lenta removes user info from recognized link URLs. Very long URLs may be omitted.
 
 **⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings. Use the scope menu to search everywhere, in favorites, in a regular or smart collection, or in a device’s history. Matches are highlighted.
 

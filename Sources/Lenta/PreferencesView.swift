@@ -602,36 +602,45 @@ struct PreferencesView: View {
     }
 
     private var spotlight: some View {
-        SettingsCard(L10n.tr("Поиск Spotlight"), icon: "magnifyingglass", help: L10n.tr("Фрагменты текста карточек выбранной области добавляются в локальный системный индекс macOS. При выключении записи Ленты удаляются из Spotlight.")) {
-            SettingsSwitch(title: L10n.tr("Показывать историю в Spotlight"), isOn: $model.spotlightEnabled)
-                .disabled(!model.spotlightSupported && !model.spotlightEnabled)
-            if model.spotlightEnabled {
-                PreferenceControl(title: L10n.tr("Область индексации")) {
-                    Menu {
-                        ForEach(SpotlightScope.allCases, id: \.self) { scope in
-                            Button { model.spotlightScope = scope } label: {
-                                if model.spotlightScope == scope {
-                                    Label(spotlightScopeTitle(scope), systemImage: "checkmark")
-                                } else {
-                                    Text(spotlightScopeTitle(scope))
-                                }
+        SettingsCard(L10n.tr("Поиск Spotlight"), icon: "magnifyingglass", help: L10n.tr("Spotlight ищет по названиям, фрагментам текста и ссылкам, а при включённом OCR — и по тексту на изображениях. В «Избранное» входят карточки со всех устройств. При выключении Лента запрашивает удаление своих записей из Spotlight.")) {
+            // Choose the scope before consent, including when a previous choice was saved.
+            PreferenceControl(title: L10n.tr("Область индексации")) {
+                Menu {
+                    ForEach(SpotlightScope.allCases, id: \.self) { scope in
+                        Button { model.spotlightScope = scope } label: {
+                            if model.spotlightScope == scope {
+                                Label(spotlightScopeTitle(scope), systemImage: "checkmark")
+                            } else {
+                                Text(spotlightScopeTitle(scope))
                             }
                         }
-                    } label: {
-                        Text(spotlightScopeTitle(model.spotlightScope))
                     }
-                    .accessibilityLabel(L10n.tr("Область индексации"))
-                    .accessibilityValue(spotlightScopeTitle(model.spotlightScope))
-                }.disabled(!model.spotlightSupported)
-            }
-            caption(L10n.tr("Индекс хранится на этом Mac."))
+                } label: {
+                    Text(spotlightScopeTitle(model.spotlightScope))
+                }
+                .accessibilityLabel(L10n.tr("Область индексации"))
+                .accessibilityValue(spotlightScopeTitle(model.spotlightScope))
+            }.disabled(!model.spotlightSupported)
+            SettingsSwitch(title: L10n.tr("Показывать историю в Spotlight"), isOn: $model.spotlightEnabled)
+                .disabled(!model.spotlightEnabled && (!model.spotlightSupported || !model.spotlightHistoryReady))
             if !model.spotlightSupported {
                 caption(L10n.tr("Spotlight недоступен на этом Mac."))
+            } else if !model.spotlightHistoryReady {
+                caption(L10n.tr("Поиск Spotlight приостановлен до восстановления истории."))
+            } else {
+                caption(L10n.tr("Индекс хранится на этом Mac."))
             }
             if let status = model.spotlightStatus {
-                Text(status).font(.caption)
-                    .foregroundStyle(model.spotlightCanRetry ? Color.orange : Color.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if model.spotlightCanRetry {
+                    Label {
+                        Text(status).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.callout)
+                } else {
+                    caption(status)
+                }
             }
             if model.spotlightCanRetry {
                 Button(L10n.tr("Повторить")) { model.retrySpotlight() }

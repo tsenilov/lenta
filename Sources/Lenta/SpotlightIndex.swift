@@ -28,14 +28,16 @@ struct SpotlightRecord: Equatable, Sendable {
     init?(_ clip: Clip, recognized: LocalTextIndex.Entry?) {
         guard !clip.deleted, let content = clip.content?.value else { return nil }
         id = clip.id
-        let body = Self.prefix(content.text, bytes: 8192)
-        let name = Self.prefix(clip.title?.value ?? "", bytes: 256)
+        func field(_ value: String, bytes: Int) -> String {
+            let link = content.kind == .link ? Self.webLink(value) : nil
+            return Self.prefix(link ?? value, bytes: bytes)
+        }
+        let body = field(content.text, bytes: 8192)
+        let name = field(clip.title?.value ?? "", bytes: 256)
         var parts = [body]
         if content.kind == .link, let data = content.representations["public.url"],
-           data.count <= 2048, let link = String(data: data, encoding: .utf8), link != body,
-           let url = URLComponents(string: link), let scheme = url.scheme?.lowercased(),
-           ["https", "http"].contains(scheme),
-           url.host?.isEmpty == false, url.user == nil, url.password == nil {
+           data.count <= 2048, let raw = String(data: data, encoding: .utf8),
+           let link = Self.webLink(raw), !link.isEmpty, link.utf8.count <= 2048, link != body {
             parts.append(link)
         }
         if let recognized, recognized.fingerprint == content.fingerprint {
@@ -58,6 +60,30 @@ struct SpotlightRecord: Equatable, Sendable {
     var digest: Data {
         // Titles never contain NUL, so the separator is unambiguous.
         Data(SHA256.hash(data: Data((title + "\0" + text).utf8)))
+    }
+
+    // The URL may also be the entire plain text or title. Strip user info
+    // before truncating, even when the @ delimiter is beyond the byte limit.
+    private static func webLink(_ value: String) -> String? {
+        let limit = 16 * 1024
+        if value.utf8.count > limit {
+            // A longer URL may have credentials that end outside the inspected
+            // prefix. Omit the field instead of indexing an unverified fragment.
+            let sample = prefix(value, bytes: limit)
+            let start = String(decoding: sample.utf8.prefix(8), as: UTF8.self).lowercased()
+            guard start.hasPrefix("https://") || start.hasPrefix("http://"),
+                  sample.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+            return ""
+        }
+        let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              var url = URLComponents(string: address),
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host?.isEmpty == false else { return nil }
+        guard url.percentEncodedUser != nil || url.percentEncodedPassword != nil else { return address }
+        url.password = nil
+        url.user = nil
+        return url.string ?? ""
     }
 
     private static func prefix(_ value: String, bytes: Int) -> String {
@@ -160,6 +186,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
         static let checkpoint = "spotlight-checkpoint"
         static let token = "search.spotlight.checkpointToken"
         static let dirty = "search.spotlight.needsCleanup"
+        static let marker = "spotlight-dirty"
     }
 
     let supported: Bool
@@ -169,10 +196,18 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     @Published private(set) var canRetry = false
     var snapshot: (() -> Snapshot?)?
     var checkpointStore: (() -> LocalSecretStore?)?
-    var hasPendingWork: Bool { enabled || worker != nil }
+    var hasPendingWork: Bool { worker != nil || saving || pendingCheckpointStore != nil }
+    private var pendingCheckpointStore: LocalSecretStore? {
+        guard enabled, !canRetry, !indexed.isEmpty, checkpointToken == nil else { return nil }
+        return checkpointStore?()
+    }
 
     private let defaults: UserDefaults
     private let backend: any SpotlightBackend
+    private var cleanupRequired = false
+    private weak var inspectedStore: LocalSecretStore?
+    private var hasMarker = false
+    private var checkpointToken: String?
     private var started = false
     private var worker: Task<Void, Never>?
     private var needsClear = false
@@ -188,17 +223,71 @@ private actor SystemSpotlightBackend: SpotlightBackend {
 
     convenience init(defaults: UserDefaults = .standard, supported: Bool = true) {
         let delegate = SpotlightDelegate()
+        let bundleID = Bundle.main.bundleIdentifier
         self.init(defaults: defaults, backend: SystemSpotlightBackend(delegate: delegate),
-                  supported: supported && Bundle.main.bundleIdentifier == "org.lenta.clipboard")
+                  supported: supported && bundleID == "org.lenta.clipboard", persistentDomain: bundleID)
         delegate.owner = self
     }
 
-    init(defaults: UserDefaults, backend: any SpotlightBackend, supported: Bool = true) {
+    init(defaults: UserDefaults, backend: any SpotlightBackend, supported: Bool = true,
+         persistentDomain: String? = nil) {
         self.defaults = defaults
         self.backend = backend
         self.supported = supported
-        enabled = supported && defaults.bool(forKey: Key.enabled)
-        scope = SpotlightScope(rawValue: defaults.string(forKey: Key.scope) ?? "") ?? .local
+        guard supported else {
+            enabled = false
+            scope = .local
+            return
+        }
+        // Only this app's saved settings can grant access. Launch arguments,
+        // global preferences and registration defaults must never opt a Mac in.
+        let saved = persistentDomain.map { defaults.persistentDomain(forName: $0) ?? [:] }
+        func setting(_ key: String) -> Any? {
+            if let saved { return saved[key] }
+            return defaults.object(forKey: key)
+        }
+        let consent = setting(Key.enabled) as? Bool == true
+        let savedScope = (setting(Key.scope) as? String).flatMap(SpotlightScope.init(rawValue:))
+        enabled = consent && savedScope != nil
+        scope = savedScope ?? .local
+        checkpointToken = setting(Key.token) as? String
+        cleanupRequired = setting(Key.dirty) as? Bool == true
+        // A missing scope must never turn a favorites-only grant into local history.
+        // Preserve the cleanup request across quit even if its marker was lost.
+        if consent || checkpointToken != nil { requireCleanup() }
+        if consent && savedScope == nil { defaults.set(false, forKey: Key.enabled) }
+    }
+
+    private func requireCleanup() {
+        guard !cleanupRequired else { return }
+        defaults.set(true, forKey: Key.dirty)
+        cleanupRequired = true
+    }
+
+    // UserDefaults may be reset independently of both the encrypted history
+    // and the system index. Probe once per store, including after recovery.
+    @discardableResult private func inspectMarker() -> Bool {
+        let store = checkpointStore?()
+        guard store !== inspectedStore else { return false }
+        inspectedStore = store
+        hasMarker = false
+        guard let store else { return false }
+        do {
+            guard let marker = try store.get(Key.marker) else { return false }
+            hasMarker = marker == Data([1])
+        } catch {
+            // An unreadable marker cannot prove that the domain is empty.
+        }
+        requireCleanup()
+        return true
+    }
+
+    private func prepareForWrite() throws {
+        requireCleanup()
+        guard let store = checkpointStore?(), !hasMarker || store !== inspectedStore else { return }
+        try store.set(Data([1]), account: Key.marker)
+        inspectedStore = store
+        hasMarker = true
     }
 
     func allows(_ clip: Clip, deviceID: String) -> Bool {
@@ -208,8 +297,9 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     func start() {
         guard supported, !started else { return }
         started = true
-        guard enabled || defaults.bool(forKey: Key.dirty) else { return }
-        reset(restoring: enabled && defaults.string(forKey: Key.token) != nil)
+        inspectMarker()
+        guard enabled || cleanupRequired else { return }
+        reset(restoring: enabled && hasMarker && checkpointToken != nil)
     }
 
     func reindex(ids: Set<UUID>? = nil, acknowledge: @escaping () -> Void) {
@@ -223,6 +313,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
 
     func setEnabled(_ value: Bool) {
         guard supported, value != enabled else { return }
+        if value { defaults.set(scope.rawValue, forKey: Key.scope) }
         defaults.set(value, forKey: Key.enabled)
         enabled = value
         reset()
@@ -252,8 +343,11 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     }
 
     func reconcile(id: UUID? = nil) {
-        guard started, enabled else { return }
-        if canRetry { reset(); return }
+        // After failure the manual or maintenance retry starts from a clean
+        // domain and a fresh snapshot, including every intervening commit.
+        guard started, !canRetry else { return }
+        if id == nil, inspectMarker() { reset(); return }
+        guard enabled else { return }
         if let id { pending.insert(id) }
         else { needsScan = true }
         schedule()
@@ -284,7 +378,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
                     indexed = restored
                 } catch { needsClear = true }
             } else { needsClear = true }
-        } else if defaults.string(forKey: Key.token) != nil {
+        } else if checkpointToken != nil || (needsClear && cleanupRequired) {
             invalidateCheckpoint()
         }
         while needsClear || needsScan || !pending.isEmpty {
@@ -293,7 +387,12 @@ private actor SystemSpotlightBackend: SpotlightBackend {
                     needsClear = false
                     try await backend.clear()
                     indexed.removeAll()
-                    defaults.removeObject(forKey: Key.dirty)
+                    if cleanupRequired {
+                        try checkpointStore?()?.remove(Key.marker)
+                        hasMarker = false
+                        defaults.removeObject(forKey: Key.dirty)
+                        cleanupRequired = false
+                    }
                 } else if needsScan {
                     needsScan = false
                     guard let view = snapshot?() else { unavailable(); continue }
@@ -326,7 +425,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     private func unavailable() {
         pending.removeAll()
         forced.removeAll()
-        needsClear = !indexed.isEmpty || defaults.bool(forKey: Key.dirty)
+        needsClear = !indexed.isEmpty || cleanupRequired
     }
 
     private struct Batch: Sendable {
@@ -371,7 +470,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
         forced.subtract(changed.map { $0.record.id })
         // Keep this marker until a successful domain deletion, even across quit,
         // a failed disable or a crash between submitting and receiving a reply.
-        if !defaults.bool(forKey: Key.dirty) { defaults.set(true, forKey: Key.dirty) }
+        try prepareForWrite()
         try await backend.index(changed.map { $0.record })
         for (record, digest) in changed { indexed[record.id] = digest }
     }
@@ -386,13 +485,15 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     }
 
     private func invalidateCheckpoint() {
+        checkpointToken = nil
         defaults.removeObject(forKey: Key.token)
         try? checkpointStore?()?.remove(Key.checkpoint)
     }
 
     private func consumeCheckpoint() async -> [UUID: Data]? {
-        guard let token = defaults.string(forKey: Key.token), let store = checkpointStore?(),
+        guard let token = checkpointToken, let store = checkpointStore?(),
               let read = try? store.reader(for: Key.checkpoint) else { invalidateCheckpoint(); return nil }
+        checkpointToken = nil
         defaults.removeObject(forKey: Key.token)
         let saved = await Task.detached(priority: .utility) {
             guard let data = try? read() else { return nil as Checkpoint? }
@@ -404,7 +505,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     }
 
     private func saveCheckpoint() async {
-        guard worker == nil, enabled, !canRetry, let store = checkpointStore?(), !indexed.isEmpty else { return }
+        guard worker == nil, let store = pendingCheckpointStore else { return }
         let state = Checkpoint(token: UUID().uuidString, scope: scope, digests: indexed)
         let current = revision
         guard let data = await Task.detached(priority: .utility, operation: {
@@ -414,6 +515,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
               current == revision, store === checkpointStore?() else { return }
         do {
             try file.publish()
+            checkpointToken = state.token
             defaults.set(state.token, forKey: Key.token)
         } catch { invalidateCheckpoint() }
     }
@@ -423,7 +525,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
         while worker != nil, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        guard worker == nil, enabled, !canRetry, !saving, checkpointStore != nil else { return }
+        guard worker == nil, !saving, pendingCheckpointStore != nil else { return }
         saving = true
         Task { await saveCheckpoint(); saving = false }
         while saving, ContinuousClock.now < deadline, !Task.isCancelled {

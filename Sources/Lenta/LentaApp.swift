@@ -425,7 +425,7 @@ final class ClipboardPanel: NSPanel {
                     "settingsCycles": 9, "settingsWindowReused": true, "editingCommandsVerified": true,
                     "hotKeyRegistered": hotKey.isRegistered]
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output, options: .atomic)
-                if !CommandLine.arguments.contains("--smoke-hold") { DispatchQueue.main.async { NSApp.terminate(nil) } }
+                if !CommandLine.arguments.contains("--smoke-hold") { RunLoop.main.perform { NSApp.terminate(nil) } }
             } catch {
                 let report = ["result": "LENTA_NORMAL_LAUNCH_FAILED", "error": (error as? LaunchCheckFailure)?.message ?? Diagnostic.errorCodes(error)]
                 try? JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
@@ -625,7 +625,9 @@ final class ClipboardPanel: NSPanel {
     }
     private var finishingTermination = false
     private var settlingUpdate = false
+    private var terminationPrepared = false
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationPrepared { return .terminateNow }
         if settlingUpdate { return .terminateCancel }
         if finishingTermination { return .terminateLater }
         model.updates.revokeRelaunchForQuit()
@@ -640,8 +642,9 @@ final class ClipboardPanel: NSPanel {
                     return
                 }
                 await model.prepareForTermination()
+                terminationPrepared = true
                 settlingUpdate = false
-                sender.terminate(nil)
+                RunLoop.main.perform { sender.terminate(nil) }
             }
             return .terminateCancel
         }

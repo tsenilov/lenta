@@ -53,11 +53,13 @@ private actor FakeSpotlightBackend: SpotlightBackend {
     var recognized: [UUID: LocalTextIndex.Entry] = [:]
     var unavailable = false
     var reads = 0
+    let suite: String
     let defaults: UserDefaults
     var store: LocalSecretStore?
 
     init(_ test: XCTestCase) {
         let suite = "SpotlightIndexTests." + UUID().uuidString
+        self.suite = suite
         defaults = UserDefaults(suiteName: suite)!
         test.addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
     }
@@ -69,14 +71,14 @@ private actor FakeSpotlightBackend: SpotlightBackend {
     }
 
     func makeIndex(supported: Bool = true) -> SpotlightIndex {
-        let index = SpotlightIndex(defaults: defaults, backend: backend, supported: supported)
+        let index = SpotlightIndex(defaults: defaults, backend: backend, supported: supported, persistentDomain: suite)
         index.snapshot = {
             self.reads += 1
             guard !self.unavailable else { return nil }
             return SpotlightIndex.Snapshot(clips: self.replica.clips, deviceID: self.replica.device,
                                            recognized: self.recognized)
         }
-        if store != nil { index.checkpointStore = { self.store } }
+        if store != nil { index.checkpointStore = { self.unavailable ? nil : self.store } }
         return index
     }
 
@@ -136,6 +138,117 @@ final class SpotlightIndexTests: XCTestCase {
         let edited = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: ocr))
         XCTAssertFalse(edited.text.contains("example.com"))
         XCTAssertFalse(edited.text.contains("✓"))
+    }
+
+    func testLinkProjectionRemovesUserInfoBeforeTruncationAndKeepsOrdinaryText() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        let body = "https://alice:" + String(repeating: "a", count: 8300) + "@example.org/body"
+        let title = "https://bob:p%40ss@example.org/title"
+        let extra = "http://carol:secret@example.org/extra"
+        var content = ClipContent(kind: .link, text: body, source: "fixture", deviceName: "local",
+                                  fingerprint: "fp", representations: ["public.url": Data(extra.utf8)])
+        replica.make(.insert(content), clipID: id)
+        let fallback = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+        XCTAssertEqual(fallback.title, "https://example.org/body")
+        XCTAssertEqual(fallback.text, "https://example.org/body\nhttp://example.org/extra")
+        replica.make(.title(title), clipID: id)
+        let record = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+        XCTAssertEqual(record.title, "https://example.org/title")
+        XCTAssertEqual(replica.clips[id]?.content?.value.text, body)
+        XCTAssertEqual(replica.clips[id]?.title?.value, title)
+        let oversized = "https://alice:" + String(repeating: "b", count: 17000) + "@example.org/long"
+        content.text = oversized
+        replica.make(.insert(content), clipID: id)
+        replica.make(.title(oversized), clipID: id)
+        let limited = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+        XCTAssertEqual(limited.text, "http://example.org/extra")
+        XCTAssertEqual(limited.title, "http://example.org/extra")
+        content.kind = .text
+        content.text = "Ordinary notes with " + extra
+        replica.make(.insert(content), clipID: id)
+        replica.make(.title(title), clipID: id)
+        let plain = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+        XCTAssertEqual(plain.text, content.text)
+        XCTAssertEqual(plain.title, title)
+    }
+
+    @MainActor func testSelectScopeBeforeFirstEnableAndBeforeReenable() async {
+        let f = SpotlightFixture(self)
+        let local = f.add(), favorite = f.add(remote: true)
+        f.replica.make(.favorite(true), clipID: favorite)
+        let index = f.makeIndex()
+        index.start()
+        index.setScope(.favorites)
+        await index.finish()
+        XCTAssertEqual(f.reads, 0)
+        index.setEnabled(true)
+        await index.finish()
+        index.setEnabled(false)
+        await index.finish()
+        var log = await f.backend.log
+        XCTAssertEqual(log.writes, [[favorite]])
+        XCTAssertTrue(log.cards.isEmpty)
+        index.setScope(.allDevices)
+        let restarted = f.makeIndex()
+        restarted.start()
+        XCTAssertEqual(restarted.scope, .allDevices)
+        restarted.setScope(.local)
+        restarted.setEnabled(true)
+        await restarted.finish()
+        log = await f.backend.log
+        XCTAssertEqual(log.writes, [[favorite], [local]])
+        XCTAssertEqual(Set(log.cards.keys), [local])
+    }
+
+    @MainActor func testInheritedDefaultsCannotGrantAccessOrSupplyMissingScope() async {
+        let f = SpotlightFixture(self), inherited = SpotlightFixture(self)
+        inherited.defaults.set(true, forKey: "search.spotlight.enabled")
+        inherited.defaults.set("allDevices", forKey: "search.spotlight.scope")
+        f.defaults.addSuite(named: inherited.suite)
+        defer { f.defaults.removeSuite(named: inherited.suite) }
+        XCTAssertTrue(f.defaults.bool(forKey: "search.spotlight.enabled"))
+        f.add(remote: true)
+        let index = f.makeIndex()
+        index.start()
+        await index.finish()
+        XCTAssertFalse(index.enabled)
+        XCTAssertEqual(index.scope, .local)
+        XCTAssertEqual(f.reads, 0)
+        index.setEnabled(true)
+        await index.finish()
+        XCTAssertEqual(f.defaults.persistentDomain(forName: f.suite)?["search.spotlight.scope"] as? String, "local")
+        let log = await f.backend.log
+        XCTAssertTrue(log.writes.isEmpty)
+    }
+
+    @MainActor func testLostOrInvalidScopeRevokesConsentAndRetriesCleanupAfterFailure() async {
+        for scope in [nil, "invalid"] as [String?] {
+            let f = SpotlightFixture(self)
+            let id = f.add()
+            let index = f.makeIndex()
+            index.start()
+            index.setEnabled(true)
+            await index.finish()
+            let reads = f.reads
+            f.defaults.set(scope, forKey: "search.spotlight.scope")
+            f.defaults.removeObject(forKey: "search.spotlight.needsCleanup")
+            await f.backend.failNextClear()
+            let invalid = f.makeIndex()
+            invalid.start()
+            await invalid.finish()
+            XCTAssertFalse(invalid.enabled)
+            XCTAssertTrue(invalid.canRetry)
+            XCTAssertFalse(f.defaults.bool(forKey: "search.spotlight.enabled"))
+            let retry = f.makeIndex()
+            retry.start()
+            await retry.finish()
+            let log = await f.backend.log
+            XCTAssertTrue(log.cards.isEmpty)
+            XCTAssertEqual(log.writes, [[id]])
+            XCTAssertEqual(f.reads, reads)
+            XCTAssertFalse(f.defaults.bool(forKey: "search.spotlight.needsCleanup"))
+        }
     }
 
     @MainActor func testOptInScopesAndLiveAuthorization() async {
@@ -257,6 +370,33 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertNil(index.status)
     }
 
+    @MainActor func testFailedWriteWaitsForRetryAndRebuildsFromLatestSnapshot() async {
+        let f = SpotlightFixture(self)
+        let first = f.add()
+        let index = f.makeIndex()
+        await f.backend.failNextWrite()
+        index.start()
+        index.setEnabled(true)
+        await index.finish()
+        XCTAssertTrue(index.canRetry)
+        f.replica.make(.delete, clipID: first)
+        let next = f.add()
+        index.reconcile(id: first)
+        index.reconcile(id: next)
+        index.reconcile()
+        await index.finish()
+        var log = await f.backend.log
+        XCTAssertTrue(index.canRetry)
+        XCTAssertEqual(log.clears, 1)
+        XCTAssertEqual(log.writes, [[first]])
+        index.retry()
+        await index.finish()
+        log = await f.backend.log
+        XCTAssertFalse(index.canRetry)
+        XCTAssertEqual(log.clears, 2)
+        XCTAssertEqual(Set(log.cards.keys), [next])
+    }
+
     @MainActor func testFailureRetryAndInterruptedDisableCleanUpWithoutReadingHistory() async {
         let f = SpotlightFixture(self)
         let id = f.add()
@@ -287,6 +427,95 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertFalse(restarted.enabled)
         XCTAssertFalse(restarted.canRetry)
         XCTAssertEqual(reads, f.reads)
+    }
+
+    @MainActor func testEncryptedMarkerRecoversAfterDefaultsResetAndFailedCleanup() async throws {
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        let store = try XCTUnwrap(f.store)
+        let id = f.add()
+        let index = f.makeIndex()
+        index.start()
+        await index.finish()
+        var log = await f.backend.log
+        XCTAssertEqual(log.clears, 0)
+        XCTAssertNil(try store.get("spotlight-dirty"))
+        index.setEnabled(true)
+        await index.finish()
+        XCTAssertEqual(try store.get("spotlight-dirty"), Data([1]))
+        let reads = f.reads
+        f.defaults.removePersistentDomain(forName: f.suite)
+        await f.backend.failNextClear()
+        let interrupted = f.makeIndex()
+        interrupted.start()
+        await interrupted.finish()
+        XCTAssertTrue(interrupted.canRetry)
+        XCTAssertFalse(interrupted.enabled)
+        XCTAssertEqual(try store.get("spotlight-dirty"), Data([1]))
+        log = await f.backend.log
+        XCTAssertNotNil(log.cards[id])
+        f.defaults.removePersistentDomain(forName: f.suite)
+        let recovered = f.makeIndex()
+        recovered.start()
+        await recovered.finish()
+        log = await f.backend.log
+        XCTAssertTrue(log.cards.isEmpty)
+        XCTAssertEqual(log.writes, [[id]])
+        XCTAssertEqual(f.reads, reads)
+        XCTAssertNil(try store.get("spotlight-dirty"))
+        XCTAssertNil(try store.get("spotlight-checkpoint"))
+    }
+
+    @MainActor func testDisabledIndexChecksMarkerWhenStorageRecovers() async throws {
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        try f.store?.set(Data([1]), account: "spotlight-dirty")
+        f.unavailable = true
+        let index = f.makeIndex()
+        index.start()
+        await index.finish()
+        var log = await f.backend.log
+        XCTAssertEqual(log.clears, 0)
+        f.unavailable = false
+        index.reconcile()
+        await index.finish()
+        log = await f.backend.log
+        XCTAssertEqual(log.clears, 1)
+        XCTAssertTrue(log.writes.isEmpty)
+        XCTAssertEqual(f.reads, 0)
+        XCTAssertNil(try f.store?.get("spotlight-dirty"))
+    }
+
+    @MainActor func testMarkerWriteFailurePreventsSystemWriteUntilRetry() async throws {
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        let store = try XCTUnwrap(f.store)
+        let id = f.add()
+        let index = f.makeIndex()
+        index.start()
+        let obstacle = store.directory.appendingPathComponent("spotlight-dirty.secret")
+        try FileManager.default.createDirectory(at: obstacle, withIntermediateDirectories: false)
+        index.setEnabled(true)
+        await index.finish()
+        var log = await f.backend.log
+        XCTAssertTrue(index.canRetry)
+        XCTAssertTrue(log.writes.isEmpty)
+        try FileManager.default.removeItem(at: obstacle)
+        index.retry()
+        await index.finish()
+        log = await f.backend.log
+        XCTAssertEqual(log.writes, [[id]])
+        XCTAssertEqual(try store.get("spotlight-dirty"), Data([1]))
+        index.setEnabled(false)
+        await index.finish()
+        XCTAssertNil(try store.get("spotlight-dirty"))
+        let clean = f.makeIndex()
+        clean.start()
+        await clean.finish()
+        let final = await f.backend.log
+        XCTAssertEqual(final.clears, log.clears + 1)
+        XCTAssertTrue(final.cards.isEmpty)
+        XCTAssertFalse(clean.enabled)
     }
 
     @MainActor func testSystemReindexRequestsRepairOnlyRequestedIDsAndAlwaysAcknowledge() async {
@@ -349,6 +578,9 @@ final class SpotlightIndexTests: XCTestCase {
         await index.finish()
         let checkpoint = try XCTUnwrap(f.store?.get("spotlight-checkpoint"))
         XCTAssertNil(checkpoint.range(of: Data("private text".utf8)))
+        XCTAssertFalse(index.hasPendingWork)
+        await index.finish()
+        XCTAssertEqual(try f.store?.get("spotlight-checkpoint"), checkpoint)
         f.replica.make(.title("Edited"), clipID: changed)
         f.replica.make(.delete, clipID: removed)
         let restarted = f.makeIndex()
@@ -384,5 +616,84 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertEqual(log.clears, 2)
         XCTAssertEqual(log.writes, [[current], [current]])
         XCTAssertNil(restarted.status)
+    }
+}
+
+extension SpotlightIndexTests {
+    @MainActor func testSpotlightPerformanceInMemory() async throws {
+        guard ProcessInfo.processInfo.environment["LENTA_MEASURE_SPOTLIGHT"] == "1" else {
+            throw XCTSkip("Set LENTA_MEASURE_SPOTLIGHT=1 to measure large synthetic histories")
+        }
+        for body in ["Sample", String(repeating: "a", count: 8192)] {
+            try await measureSpotlight(body: body)
+        }
+    }
+
+    @MainActor private func measureSpotlight(body: String) async throws {
+        let count = 10_000
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        let target = f.add(body)
+        for _ in 1..<count { f.add(body) }
+        let cold = f.makeIndex()
+        cold.start()
+        cold.reconcile(id: target)
+        await cold.finish()
+        let disabled = await f.backend.log
+        XCTAssertEqual(f.reads, 0)
+        XCTAssertEqual(disabled.clears, 0)
+        XCTAssertTrue(disabled.writes.isEmpty && disabled.deletes.isEmpty)
+
+        // finish() has a one-second quit budget. Time scans separately so a
+        // slow scan cannot be mistaken for a successful checkpoint or restart.
+        func now() -> Double { ProcessInfo.processInfo.systemUptime }
+        @MainActor func waitForScan(_ index: SpotlightIndex) async throws {
+            let deadline = now() + 60
+            while index.status != nil && !index.canRetry && now() < deadline {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            XCTAssertNil(index.status)
+            XCTAssertFalse(index.canRetry)
+        }
+        let start = now()
+        cold.setEnabled(true)
+        try await waitForScan(cold)
+        let scanned = now()
+        await cold.finish()
+        let finished = now()
+        let checkpointBytes = try XCTUnwrap(f.store?.get("spotlight-checkpoint")).count
+        let coldWrites = await f.backend.log.writes
+        XCTAssertEqual(coldWrites.reduce(0) { $0 + $1.count }, count)
+        XCTAssertTrue(coldWrites.allSatisfy { $0.count <= SpotlightIndex.batchSize })
+
+        let warm = f.makeIndex()
+        let reopening = now()
+        warm.start()
+        try await waitForScan(warm)
+        let reopened = now()
+        let warmBatches = await f.backend.log.writes.count
+        XCTAssertEqual(warmBatches, coldWrites.count)
+
+        f.replica.make(.title("Edited"), clipID: target)
+        let editing = now()
+        warm.reconcile(id: target)
+        // Measure delivery to the fake backend, excluding quit polling and saving.
+        while await f.backend.log.writes.count == warmBatches && now() < editing + 5 {
+            await Task.yield()
+        }
+        let edited = now()
+        await warm.finish()
+        let log = await f.backend.log
+        XCTAssertEqual(log.clears, 1)
+        XCTAssertTrue(log.deletes.isEmpty)
+        XCTAssertEqual(log.cards.count, count)
+        XCTAssertEqual(log.writes.count, coldWrites.count + 1)
+        XCTAssertEqual(log.writes.last, [target])
+        XCTAssertEqual(log.cards[target]?.title, "Edited")
+        print("LENTA_SPOTLIGHT records=\(count) body_bytes=\(body.utf8.count) disabled_batches=\(disabled.writes.count) " +
+              "cold_ms=\((scanned - start) * 1000) cold_batches=\(coldWrites.count) " +
+              "finish_ms=\((finished - scanned) * 1000) checkpoint_bytes=\(checkpointBytes) " +
+              "reopen_ms=\((reopened - reopening) * 1000) reopen_batches=\(warmBatches - coldWrites.count) " +
+              "edit_ms=\((edited - editing) * 1000) edit_batches=\(log.writes.count - warmBatches)")
     }
 }

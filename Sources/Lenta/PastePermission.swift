@@ -83,7 +83,7 @@ import Combine
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
             Task { @MainActor in
                 if let error { self.recoveryStatus = L10n.tr("Не удалось перезапустить Lenta: {0}", arguments: [Diagnostic.errorCodes(error)]) }
-                else { NSApp.terminate(nil) }
+                else { RunLoop.main.perform { NSApp.terminate(nil) } }
             }
         }
     }

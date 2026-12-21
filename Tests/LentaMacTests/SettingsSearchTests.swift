@@ -36,6 +36,16 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsDestination.results(UUID().uuidString).isEmpty)
     }
 
+    @MainActor func testSpotlightScopeChoicesRevealTheScopeControl() {
+        for key in ["Этот Mac", "Избранное", "Все устройства"] {
+            let results = SettingsDestination.results(L10n.tr(key)).filter {
+                $0.page == .privacy && $0.heading == L10n.tr("Поиск Spotlight")
+            }
+            XCTAssertEqual(results.map(\.label), [L10n.tr(key)])
+            XCTAssertEqual(results.compactMap(\.row), [L10n.tr("Область индексации")])
+        }
+    }
+
     @MainActor func testQueueAliasesRevealTheGlobalShortcut() {
         let title = L10n.tr("Вставить следующее из очереди")
         XCTAssertEqual(ShortcutAction.queueNext.title, title)

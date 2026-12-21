@@ -42,7 +42,7 @@ def run(*cmd):
 
 
 def compile_probe(products, work, source_root=ROOT):
-    sources = ["AppUpdateService", "InlineUpdateDriver", "UpdateExercise", "ExerciseArchive",
+    sources = ["Diagnostic", "AppUpdateService", "InlineUpdateDriver", "UpdateExercise", "ExerciseArchive",
                "LocalSecretStore", "UpdateFeedServer", "Vault"]
     binary = work / "Probe"
     objects = [products / "LentaCore.o"] if (products / "LentaCore.o").is_file() else sorted(
@@ -173,14 +173,23 @@ for location in [FileManager.SearchPathDirectory.applicationSupportDirectory, .c
 def check_history(case, environment, clip, expected):
     binary = case / "Lenta.app/Contents/MacOS/Lenta"
     require(hashlib.sha256(binary.read_bytes()).digest() == expected, "wrong executable on disk")
-    for seed, code in ((str(uuid.uuid4()), 1), (clip, 0)):
-        result = subprocess.run([binary, "--smoke-test-output", case / "smoke.json",
-                                 "--verify-preserved-clip", seed, "-recordingEnabled", "NO",
-                                 "-mouse.enabled", "NO", "-updates.automatic", "NO"],
-                                env=environment, capture_output=True, timeout=20)
-        require(result.returncode == code and
-                (b"LENTA_UPDATE_HISTORY_PRESERVED" in result.stdout) == (code == 0),
-                "unexpected favorite verification")
+    # Smoke UI startup defers history loading. Use the synchronous verification
+    # entry point with a fresh isolated copy of the exact current smoke journal.
+    with tempfile.TemporaryDirectory(dir=case) as private:
+        home = Path(private).resolve()
+        source = case / "smoke-storage"
+        storage = home / "Library/Application Support/Lenta"
+        shutil.copytree(source, storage)
+        require(journal_files(storage / "Local") == journal_files(source / "Local"), "fixture copy mismatch")
+        env = dict(environment, HOME=str(home), CFFIXED_USER_HOME=str(home))
+        for seed, code in ((str(uuid.uuid4()), 1), (clip, 0)):
+            result = subprocess.run([binary, "--verify-preserved-clip", seed, "-recordingEnabled", "NO",
+                                     "-mouse.enabled", "NO", "-updates.automatic", "NO"],
+                                    env=env, capture_output=True, timeout=20)
+            require(result.returncode == code and
+                    (b"LENTA_UPDATE_HISTORY_PRESERVED" in result.stdout) == (code == 0),
+                    "unexpected favorite verification")
+        require(journal_files(storage / "Local") == journal_files(source / "Local"), "verification changed history")
     print("LENTA_HOST_HISTORY", json.dumps(dict(binary=expected.hex(), favorite=True,
                                                 wrong_uuid_rejected=True)), flush=True)
     require(not (case / "smoke.json").exists(), "unexpected normal startup")

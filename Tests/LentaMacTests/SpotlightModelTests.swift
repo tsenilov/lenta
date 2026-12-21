@@ -6,12 +6,14 @@ import XCTest
 
 private actor ModelSpotlightBackend: SpotlightBackend {
     private(set) var records: [UUID: SpotlightRecord] = [:]
+    private(set) var submitted = Set<UUID>()
     func open() async throws {}
     func clear() async throws { records.removeAll() }
     func delete(_ ids: [UUID]) async throws {
         for id in ids { records.removeValue(forKey: id) }
     }
     func index(_ records: [SpotlightRecord]) async throws {
+        submitted.formUnion(records.map(\.id))
         for record in records { self.records[record.id] = record }
     }
 }
@@ -95,8 +97,15 @@ private actor ModelSpotlightBackend: SpotlightBackend {
 
         work.spotlightScope = .local
         try await waitForIndex(backend) { Set($0.keys) == [local] }
-        work.spotlightEnabled = false
+        work.fatalError = "History unavailable"
+        XCTAssertFalse(work.spotlightHistoryReady)
         XCTAssertNil(work.spotlightClip(id: local))
+        work.spotlightEnabled = false
+        XCTAssertFalse(work.spotlightEnabled)
+        work.spotlightEnabled = true
+        XCTAssertFalse(work.spotlightEnabled)
+        XCTAssertNil(work.spotlightClip(id: local))
+        work.fatalError = nil
         await work.prepareForTermination()
         let final = await backend.records
         XCTAssertTrue(final.isEmpty)
@@ -149,6 +158,34 @@ private actor ModelSpotlightBackend: SpotlightBackend {
         XCTAssertTrue(final.isEmpty)
     }
 
+    func testChoosingFavoritesBeforeEnablingNeverSubmitsOrdinaryCards() async throws {
+        let suite = "org.lenta.spotlight.scope." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let backend = ModelSpotlightBackend()
+        let spotlight = SpotlightIndex(defaults: defaults, backend: backend)
+        let model = AppModel(testDirectory: directory, pasteboard: board, deviceID: "settings",
+                             settingsDefaults: defaults, updateChannelEnabled: false, testSpotlightIndex: spotlight)
+        spotlight.start()
+        let favorite = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Ordinary", device: "Mac")), clip: UUID()))
+        XCTAssertTrue(model.change(.insert(CardText.content("Favorite", device: "Mac")), clip: favorite))
+        XCTAssertTrue(model.change(.favorite(true), clip: favorite))
+        model.spotlightScope = .favorites
+        XCTAssertFalse(model.spotlightEnabled)
+        XCTAssertFalse(spotlight.hasPendingWork)
+        model.spotlightEnabled = true
+        try await waitForIndex(backend) { Set($0.keys) == [favorite] }
+        await model.prepareForTermination()
+        let submitted = await backend.submitted
+        XCTAssertEqual(submitted, [favorite])
+    }
 
     func testSpotlightSettingsCanBeFoundAndRenderedInBothStates() async throws {
         _ = NSApplication.shared
@@ -200,10 +237,10 @@ private actor ModelSpotlightBackend: SpotlightBackend {
             XCTAssertGreaterThan(try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).count, 2000)
             if let helper = ProcessInfo.processInfo.environment["LENTA_AX_READER"] {
                 window.title = "Lenta AX fixture Spotlight \(UUID().uuidString)"
-                var controls = [("AXCheckBox|AXSwitch", L10n.tr("Показывать историю в Spotlight"))]
-                if enabled {
-                    controls.append(("AXPopUpButton|AXComboBox|AXMenuButton|AXButton", L10n.tr("Область индексации")))
-                }
+                let controls = [
+                    ("AXPopUpButton|AXComboBox|AXMenuButton|AXButton", L10n.tr("Область индексации")),
+                    ("AXCheckBox|AXSwitch", L10n.tr("Показывать историю в Spotlight"))
+                ]
                 let result = try await inspectFixture(window: window, helper: helper, controls: controls)
                 if result != 3 { XCTAssertEqual(result, 0) }
             }
