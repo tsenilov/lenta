@@ -4,10 +4,24 @@ import XCTest
 @testable import Lenta
 
 final class ScopedWheelTests: XCTestCase {
-    private let target = WheelInputTap.Target(pid: 1942, bundleID: "test.lenta.receiver", canPostFrames: false)
+    private let target = WheelInputTap.Target(application: .current, pid: 1942, bundleID: "test.lenta.receiver", canPostFrames: false)
+    private var otherPID: Int32 { target.pid + 1 }
     private var options: WheelInputTap.Options {
         .init(reverse: true, smooth: true, response: WheelTuning.response, speed: 1, minimumStep: 0,
-              frontPID: target.pid, running: [target.pid, 1943], excluded: [])
+              frontPID: target.pid, running: [target.pid, otherPID], excluded: [])
+    }
+
+    func testExtraWheelFramesRequireBothExistingGrantsAndTheSameRunningApplication() {
+        for ax in [false, true] {
+            for posting in [false, true] {
+                XCTAssertEqual(WheelInputTap.Target.hasFrameAccess(.init(accessibility: ax, eventPosting: posting)),
+                               ax && posting)
+            }
+        }
+        XCTAssertFalse(target.canDeliverFrame(to: target.pid))
+        let unrelated = WheelInputTap.Target(application: .current, pid: 1942, bundleID: "other.bundle", canPostFrames: true)
+        XCTAssertFalse(unrelated.canDeliverFrame(to: otherPID))
+        XCTAssertFalse(unrelated.isAuthorized)
     }
 
     private func event(_ delta: Int32 = 3, at time: UInt64 = 1_000_000_000) throws -> CGEvent {
@@ -22,7 +36,7 @@ final class ScopedWheelTests: XCTestCase {
 
     func testScopedWheelReturnsEachPhysicalStepWithoutPostingAndResetsBetweenBursts() throws {
         let tap = WheelInputTap(options: options, target: target, frames: nil,
-                                authorized: { $0 == self.target.bundleID }, screenChanged: { _ in XCTFail() })
+                                authorized: { $0 == self.target }, screenChanged: { _ in XCTFail() })
         defer { tap.shutdown() }
         func step(_ delta: Int32, _ milliseconds: UInt64) throws -> Double {
             let original = try event(delta, at: milliseconds * 1_000_000)
@@ -53,14 +67,14 @@ final class ScopedWheelTests: XCTestCase {
             XCTAssertTrue(result === original)
             XCTAssertEqual(result.getDoubleValueField(.scrollWheelEventPointDeltaAxis1), before)
         }
-        try assertNative { $0.setIntegerValueField(.eventTargetUnixProcessID, value: 1943) }
+        try assertNative { $0.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(otherPID)) }
         try assertNative { $0.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
         try assertNative { $0.flags = .maskControl }
         try assertNative { $0.flags = .maskCommand }
         authorized = false
         try assertNative()
         authorized = true
-        settings.frontPID = 1943
+        settings.frontPID = otherPID
         tap.update(settings)
         try assertNative()
         settings.frontPID = target.pid

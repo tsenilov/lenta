@@ -1,15 +1,31 @@
+import AppKit
 import ApplicationServices
-import Foundation
 import LentaCore
 
-/// The input run loop never waits for AppKit or the main actor. Policy and
-/// process identities arrive as immutable snapshots from the controller.
+/// The input run loop checks the captured process identity without dispatching
+/// to the main actor.
 final class WheelInputTap: @unchecked Sendable {
     /// A process-bound tap cannot be retargeted by changing its options.
     struct Target: Equatable, Sendable {
+        let application: NSRunningApplication
         let pid: Int32
         let bundleID: String
         let canPostFrames: Bool
+
+        static func hasFrameAccess(_ snapshot: PastePermission.Snapshot) -> Bool {
+            snapshot.accessibility && snapshot.eventPosting
+        }
+
+        var isAuthorized: Bool {
+            guard pid > 0, application.processIdentifier == pid, application.isActive, !application.isTerminated,
+                  application.bundleIdentifier == bundleID,
+                  NSRunningApplication(processIdentifier: pid)?.isEqual(application) == true else { return false }
+            return PastePermission.isAuthorized(for: bundleID)
+        }
+
+        func canDeliverFrame(to recipient: Int32) -> Bool {
+            canPostFrames && recipient == pid && Self.hasFrameAccess(.read()) && isAuthorized
+        }
     }
 
     struct Display: Sendable {
@@ -30,7 +46,7 @@ final class WheelInputTap: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var options: Options
     let target: Target?
-    private let authorized: (String) -> Bool
+    private let authorized: (Target) -> Bool
     private let frames: WheelFramePump?
     private var impulse = WheelImpulse()
     private let screenChanged: (CGDirectDisplayID) -> Void
@@ -42,7 +58,7 @@ final class WheelInputTap: @unchecked Sendable {
     private var closed = false
 
     init(options: Options, target: Target? = nil, frames: WheelFramePump?,
-         authorized: @escaping (String) -> Bool = { PastePermission.isAuthorized(for: $0) },
+         authorized: @escaping (Target) -> Bool = { $0.isAuthorized },
          screenChanged: @escaping (CGDirectDisplayID) -> Void) {
         self.target = target
         self.authorized = authorized
@@ -57,7 +73,7 @@ final class WheelInputTap: @unchecked Sendable {
         }
         var mask = CGEventMask(1) << CGEventType.scrollWheel.rawValue
         if #available(macOS 27.3, *) {
-            guard let target, target.pid > 0, authorized(target.bundleID) else { return nil }
+            guard let target, target.pid > 0, authorized(target) else { return nil }
             return CGEvent.tapCreateForPid(pid: target.pid, place: .tailAppendEventTap, options: .defaultTap,
                                             eventsOfInterest: mask, callback: callback, userInfo: pointer)
         }
@@ -136,7 +152,7 @@ final class WheelInputTap: @unchecked Sendable {
             impulse = WheelImpulse()
             return Unmanaged.passUnretained(event)
         }
-        if let target, !authorized(target.bundleID) {
+        if let target, !authorized(target) {
             frames?.cancel()
             impulse = WheelImpulse()
             return Unmanaged.passUnretained(event)
@@ -149,7 +165,7 @@ final class WheelInputTap: @unchecked Sendable {
         }
         let input = ScrollVector(x: points(.scrollWheelEventPointDeltaAxis2, .scrollWheelEventFixedPtDeltaAxis2, .scrollWheelEventDeltaAxis2),
                                  y: points(.scrollWheelEventPointDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventDeltaAxis1))
-        if let target, !target.canPostFrames || !CGPreflightPostEventAccess() {
+        if let target, !target.canPostFrames || !Target.hasFrameAccess(.read()) {
             frames?.cancel()
             // Scoped AX access does not imply that Quartz can deliver additional
             // frames. Return each physical step through the authorized tap.
@@ -162,6 +178,17 @@ final class WheelInputTap: @unchecked Sendable {
         guard let frames else { return Unmanaged.passUnretained(event) }
         if let display = options.displays.first(where: { $0.bounds.contains(event.location) }), screen != display.id {
             screen = display.id; screenChanged(display.id)
+        }
+        if target != nil {
+            // Return the first pixel synchronously. A grant can be revoked while
+            // the remaining distance is waiting for its first display frame.
+            func firstPixel(_ value: Double) -> Int32 { Int32(max(-1, min(1, value))) }
+            let x = firstPixel(input.x), y = firstPixel(input.y)
+            let remaining = ScrollVector(x: input.x - Double(x), y: input.y - Double(y))
+            if (x != 0 || y != 0), frames.submit(remaining, template: event, recipient: pid, response: options.response) {
+                MouseScrollController.applyPixelDeltas(to: event, x: x, y: y)
+            }
+            return Unmanaged.passUnretained(event)
         }
         return frames.submit(input, template: event, recipient: pid, response: options.response) ? nil : Unmanaged.passUnretained(event)
     }

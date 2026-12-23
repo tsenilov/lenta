@@ -55,16 +55,18 @@ import LentaCore
     private var inputTap: WheelInputTap?
     private var declinedTap: WheelInputTap.Target?
     private var framePump: WheelFramePump?
-    private func prepareFrames() -> WheelFramePump {
+    private func prepareFrames(for target: WheelInputTap.Target?) -> WheelFramePump {
         if let framePump { return framePump }
         let pump = WheelFramePump(post: { event, pid in
-            if #available(macOS 27.3, *), !CGPreflightPostEventAccess() { return false }
+            if #available(macOS 27.3, *), target?.canDeliverFrame(to: pid) != true { return false }
             event.postToPid(pid)
             return true
         }, failed: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if #available(macOS 27.3, *), !CGPreflightPostEventAccess() {
+                if #available(macOS 27.3, *) {
+                    // A change of recipient or grant cancels this burst only.
+                    guard self.inputTap?.target == target else { return }
                     self.update()
                     return
                 }
@@ -123,8 +125,8 @@ import LentaCore
                 status = L10n.tr("Прокрутка в разрешённых приложениях")
                 return
             }
-            target = WheelInputTap.Target(pid: app.processIdentifier, bundleID: destination.bundleID,
-                                          canPostFrames: CGPreflightPostEventAccess())
+            target = WheelInputTap.Target(application: app, pid: app.processIdentifier, bundleID: destination.bundleID,
+                                          canPostFrames: WheelInputTap.Target.hasFrameAccess(.read()))
             guard target != declinedTap else { return }
         } else {
             guard PastePermission.Snapshot.read().legacyAllowed else {
@@ -138,7 +140,7 @@ import LentaCore
             if !inputTap.update(options) { tapUnavailable(target) }
             return
         }
-        let frames = target?.canPostFrames == false ? nil : prepareFrames()
+        let frames = target?.canPostFrames == false ? nil : prepareFrames(for: target)
         if frames != nil {
             selectScreen(NSScreen.main.flatMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
         }
@@ -191,6 +193,10 @@ import LentaCore
     }
     private func stop() {
         inputTap?.shutdown(); inputTap = nil; resetMotion()
+        if #available(macOS 27.3, *) {
+            // The poster captures the exact NSRunningApplication instance.
+            framePump?.shutdown(); framePump = nil; clockScreen = nil
+        }
     }
     private func save() {
         let d = defaults
