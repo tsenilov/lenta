@@ -20,7 +20,8 @@ python3 scripts/test-translations.py
 ```
 
 On a physical Apple Silicon Mac with Xcode selected, compile the app and its
-native tests. The interaction test below checks selection, drag formats and
+native tests using the macOS 27.3 SDK or later, which provides the scoped app-control API.
+The deployment target remains macOS 14. The interaction test below checks selection, drag formats and
 cancellation without opening windows.
 
 ```sh
@@ -31,7 +32,7 @@ python3 scripts/test-headless-interactions.py "$(swift build --show-bin-path)/Le
 ### Build the app
 
 Use a dedicated graphical session on a physical Apple Silicon Mac with
-macOS 14 or later, Xcode selected and Python 3 available. The first build
+Xcode selected (macOS 27.3 SDK or later) and Python 3 available. The first build
 downloads Sparkle. The tests open windows and can replace the clipboard.
 From the repository root, run
 
