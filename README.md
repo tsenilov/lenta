@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Download for Mac</strong></a> · <a href="#install">Install</a> · <a href="https://tsenilov.github.io/lenta/">Website</a> · <a href="docs/USER-GUIDE.md">User guide</a></p>
 
-<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Open history, find a train ticket and paste it into a note](docs/media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -15,7 +15,7 @@
 
 1. Download the ZIP and `SHA256SUMS` from the [same release](https://github.com/tsenilov/lenta/releases/latest). In Terminal, run `shasum -a 256 -c SHA256SUMS` in the folder containing both. Only continue if the ZIP passes with `OK`.
 2. Unzip the app, move `Lenta.app` to Applications, open it and choose **Start recording**.
-3. Allow Accessibility for automatic paste. Without it, press <kbd>⌘V</kbd> after selecting a card.
+3. Optional automatic paste: on macOS 27.3 or later, choose the destination app in **Settings → General → Auto Paste** and grant access only to that app in macOS Privacy & Security. On earlier versions, use Accessibility. Manual <kbd>⌘V</kbd> works without app-control permission.
 
 > [!IMPORTANT]
 > **First launch.** The app has no Apple Developer ID signature or notarization. If macOS cannot verify the developer, check the download and decide whether you trust its source. After trying to open Lenta, use **System Settings → Privacy &amp; Security → Open Anyway** for Lenta if offered. Stop if macOS reports malware or damage. [Apple’s guide](https://support.apple.com/en-us/102445).

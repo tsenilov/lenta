@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">모든 언어</a></p>
-<p align="center"><strong>복사한 내용을 다시 꺼내 쓰는 클립보드</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>복사한 내용을 다시 꺼내 쓰는 클립보드</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 어제 복사한 링크, 인용할 문장, 다음 메시지에 넣을 사진을 다시 찾아보세요. Lenta는 복사한 텍스트, 링크, 이미지와 PDF를 화면 아래에 카드로 보여 줍니다.
 
-<strong>기록 시작</strong>을 선택한 뒤 항목을 복사하고 <kbd>⌃⌘V</kbd>로 패널을 여세요. 스페이스 바로 카드를 미리 보고 <kbd>⌘1–9</kbd>로 처음 아홉 장 중 하나를 붙여 넣을 수 있습니다. 손쉬운 사용 권한이 없다면 마지막에 <kbd>⌘V</kbd>를 누르세요.
+<strong>기록 시작</strong>을 선택한 뒤 항목을 복사하고 <kbd>⌃⌘V</kbd>로 패널을 여세요. 스페이스 바로 카드를 미리 보고 <kbd>⌘1–9</kbd>로 처음 아홉 장 중 하나를 붙여 넣을 수 있습니다. macOS 27.3 이상에서는 Lenta 설정에서 자동 붙여넣기를 허용할 대상 앱을 선택하세요. 권한이 없다면 마지막에 <kbd>⌘V</kbd>를 누르세요.
 
 [![Lenta · 복사한 내용을 다시 꺼내 쓰는 클립보드](../media/guides/ko.png)](../media/guides/ko.png)
 

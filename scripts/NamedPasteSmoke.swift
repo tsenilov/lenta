@@ -39,10 +39,6 @@ private enum Fixture {
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.prohibited)
         let permission = PastePermission()
-        guard permission.allowed else {
-            throw SmokeFailure(message: "permissionRequired (Accessibility: \(permission.snapshot.accessibility), event posting: \(permission.snapshot.eventPosting))")
-        }
-
         let nonce = UUID().uuidString
         let expected = "Lenta QA \(nonce)\nПроверка вставки 🧪"
         let board = NSPasteboard(name: NSPasteboard.Name(Fixture.boardPrefix + nonce))
@@ -73,6 +69,10 @@ private enum Fixture {
             throw SmokeFailure(message: "The ready Cocoa receiver did not match the launched application and PID.")
         }
 
+        permission.setTarget(target)
+        guard permission.allowed else {
+            throw SmokeFailure(message: "permissionRequired (Accessibility: \(permission.snapshot.accessibility), event posting: \(permission.snapshot.eventPosting))")
+        }
         guard let window = PasteWindow.focused(in: pid) else {
             throw SmokeFailure(message: "Could not identify the original receiver window.")
         }
@@ -141,6 +141,18 @@ private enum Fixture {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let main = NSMenu()
+        let appMenu = NSMenuItem()
+        appMenu.submenu = NSMenu(title: "Receiver")
+        main.addItem(appMenu)
+        let edit = NSMenuItem()
+        let submenu = NSMenu(title: "Edit")
+        let paste = NSMenuItem(title: "Paste", action: #selector(pasteFromMenu), keyEquivalent: "v")
+        paste.target = self
+        submenu.addItem(paste)
+        edit.submenu = submenu
+        main.addItem(edit)
+        NSApp.mainMenu = main
         window.title = "Lenta named paste test"
         text.font = .systemFont(ofSize: 17)
         text.textContainerInset = NSSize(width: 14, height: 14)
@@ -182,7 +194,7 @@ private enum Fixture {
                 catch { fail("Could not record window switch."); return }
             }
             try? await Task.sleep(for: .seconds(12))
-            fail("The Cocoa receiver did not finish receiving the marked shortcut.")
+            fail("The Cocoa receiver did not receive a paste command.")
         }
     }
 
@@ -193,6 +205,14 @@ private enum Fixture {
     private var focused: Bool {
         NSApp.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
             && window.isVisible && window.isKeyWindow && window.firstResponder === text
+    }
+
+    @objc private func pasteFromMenu() {
+        guard focused, text.string.isEmpty, !receivedKeyDown, text.readSelection(from: NSPasteboard(name: boardName)) else {
+            fail("The scoped Paste command did not reach the original text view.")
+            return
+        }
+        finish()
     }
 
     private func handle(_ event: NSEvent) {
@@ -211,23 +231,32 @@ private enum Fixture {
             }
             receivedKeyDown = true
         case .keyUp:
-            guard receivedKeyDown, let layout = text.layoutManager, let container = text.textContainer else {
-                fail("The marked key release arrived without an inserted text layout.")
+            guard receivedKeyDown else {
+                fail("The marked key release arrived without a key press.")
                 return
             }
-            layout.ensureLayout(for: container)
-            text.displayIfNeeded()
-            let origin = text.textContainerOrigin
-            let bounds = text.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-            let glyphs = layout.glyphRange(forBoundingRect: bounds, in: container).length
-            let receipt = Fixture.Receipt(pid: pid, text: text.string, glyphCount: glyphs)
-            do {
-                try JSONEncoder().encode(receipt).write(to: directory.appendingPathComponent("receipt.json"), options: .atomic)
-                NSApp.terminate(nil)
-            } catch { fail("Could not record the marked shortcut receipt.") }
+            finish()
         default:
             break
         }
+    }
+
+    private func finish() {
+        guard let layout = text.layoutManager, let container = text.textContainer else {
+            fail("The receiver did not produce an inserted text layout.")
+            return
+        }
+        layout.ensureLayout(for: container)
+        text.displayIfNeeded()
+        let origin = text.textContainerOrigin
+        let bounds = text.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: bounds, in: container).length
+        let receipt = Fixture.Receipt(pid: pid, text: text.string, glyphCount: glyphs)
+        do {
+            try JSONEncoder().encode(receipt).write(to: directory.appendingPathComponent("receipt.json"), options: .atomic)
+            // Let the menu action return before the AX client receives the reply.
+            RunLoop.main.perform { NSApp.terminate(nil) }
+        } catch { fail("Could not record the paste receipt.") }
     }
 
     private func fail(_ message: String) {

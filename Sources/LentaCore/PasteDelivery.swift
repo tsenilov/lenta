@@ -36,7 +36,8 @@ public enum PasteResult: Equatable, Sendable {
                     stable = 0
                     continue
                 }
-                return await post(target) ? .sent : .eventFailed
+                if await post(target) { return .sent }
+                return Task.isCancelled ? .cancelled : .eventFailed
             }
         }
         return .timedOut

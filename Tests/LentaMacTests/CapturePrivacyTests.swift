@@ -5,6 +5,31 @@ import LentaCore
 @testable import Lenta
 
 @MainActor final class CapturePrivacyTests: XCTestCase {
+    func testDeniedClipboardCopiesAreNotImportedWhenPermissionReturns() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        var permitted = false
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "clipboard-permission-test",
+                             testClipboardAccess: { permitted })
+        model.paused = false
+        board.clearContents()
+        XCTAssertTrue(board.setString("denied copy", forType: .string))
+        await model.captureAsync(sourceApplication: nil)
+        XCTAssertTrue(model.clipboardAccessDenied)
+        XCTAssertTrue(model.library.visible.isEmpty)
+
+        permitted = true
+        await model.captureAsync(sourceApplication: nil)
+        XCTAssertFalse(model.clipboardAccessDenied)
+        XCTAssertTrue(model.library.visible.isEmpty)
+        board.clearContents()
+        XCTAssertTrue(board.setString("new permitted copy", forType: .string))
+        await model.captureAsync(sourceApplication: nil)
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["new permitted copy"])
+        await model.prepareForTermination()
+    }
+
     func testReadBatchSurvivesANewCopyButStopsForNewExclusions() async throws {
         for exclude in [false, true] {
             let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

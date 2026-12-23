@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Скачать для Mac</strong></a> · <a href="#установка">Установка</a> · <a href="https://tsenilov.github.io/lenta/ru.html">Сайт</a> · <a href="docs/USER-GUIDE.ru.md">Руководство</a></p>
 
-<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Бесплатно · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Как открыть историю, найти билет и вставить его в заметку](docs/media/ru/flow.webp)](https://tsenilov.github.io/lenta/ru.html#demo)
 
@@ -15,7 +15,7 @@
 
 1. Скачайте ZIP и `SHA256SUMS` из [одного выпуска](https://github.com/tsenilov/lenta/releases/latest). Откройте Терминал в папке с обоими файлами и выполните `shasum -a 256 -c SHA256SUMS`. Продолжайте только при результате `OK`.
 2. Распакуйте архив и перенесите `Lenta.app` в «Программы». Откройте приложение и нажмите **Начать запись**.
-3. Для автоматической вставки разрешите «Универсальный доступ». Без него после выбора карточки нажмите <kbd>⌘V</kbd>.
+3. Для автовставки на macOS 27.3 и новее выберите приложение-получатель в **Настройки → Основные → Автовставка** и разрешите доступ только к нему в настройках приватности macOS. В более ранних версиях используется «Универсальный доступ». Ручная вставка <kbd>⌘V</kbd> работает без разрешения на управление приложениями.
 
 > [!IMPORTANT]
 > **Первый запуск.** У сборки нет подписи Apple Developer ID и нотариализации. Если macOS не может проверить разработчика, откройте [инструкцию по установке](docs/UPDATES.md) или [справку Apple](https://support.apple.com/en-us/102445). При сообщении о повреждении файла или вредоносном ПО остановитесь.

@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Descargar para Mac</strong></a> · <a href="#instalación">Instalación</a> · <a href="https://tsenilov.github.io/lenta/">Sitio web</a> · <a href="../USER-GUIDE.md">Guía en inglés</a></p>
 
-<p align="center">Gratis · macOS 14 o posterior · Apple Silicon e Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">Gratis · macOS 14 o posterior · Apple Silicon e Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta en acción. Busca en el historial, agrupa billetes de tren y pega una tarjeta](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -15,7 +15,7 @@
 
 1. Descarga el archivo ZIP y el fichero `SHA256SUMS` de la [misma versión](https://github.com/tsenilov/lenta/releases/latest). En Terminal, abre la carpeta que contiene ambos y ejecuta `shasum -a 256 -c SHA256SUMS`. Continúa solo si aparece `OK` junto al nombre del ZIP.
 2. Descomprime el ZIP, mueve `Lenta.app` a Aplicaciones, abre la app y elige **Iniciar registro**.
-3. Para que Lenta pegue automáticamente, dale permiso en **Accesibilidad**. Sin ese permiso, selecciona una tarjeta y pulsa <kbd>⌘V</kbd>.
+3. En macOS 27.3 o posterior, elige la aplicación de destino en los ajustes de Lenta y concede permiso solo para esa aplicación. En versiones anteriores, usa **Accesibilidad**. Puedes pegar manualmente con <kbd>⌘V</kbd>.
 
 > [!IMPORTANT]
 > **Primer inicio.** Esta versión no tiene firma de Apple Developer ID ni está notarizada por Apple. Si macOS no puede verificar al desarrollador, comprueba el archivo y asegúrate de que confías en su origen. Tras intentar abrir Lenta, ve a **Ajustes del Sistema → Privacidad y seguridad** y elige **Abrir igualmente** si aparece para Lenta. Si macOS detecta software malicioso o indica que la app está dañada, detente. [Guía de Apple](https://support.apple.com/es-es/102445).

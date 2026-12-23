@@ -15,6 +15,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 app="$scratch/Receiver.app/Contents"
 mkdir -p "$app/MacOS" "$scratch/state"
+sparkle="$repo/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64"
+if [ ! -d "$sparkle/Sparkle.framework" ]; then
+    swift package --package-path "$repo" resolve
+fi
 
 xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -module-name LentaCore -package-name Lenta \
     -module-cache-path "$scratch/module-cache" \
@@ -22,7 +26,8 @@ xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -module-name LentaCore -pack
     "$repo"/Sources/LentaCore/*.swift -o "$scratch/libLentaCore.a"
 xcrun swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library \
     -module-cache-path "$scratch/module-cache" \
-    -I "$scratch" -L "$scratch" -lLentaCore \
+    -I "$scratch" -L "$scratch" -lLentaCore -F "$sparkle" -Xlinker -rpath -Xlinker "$sparkle" \
+    "$repo/Sources/Lenta/Diagnostic.swift" "$repo/Sources/Lenta/ErrorBanner.swift" \
     "$repo/Sources/Lenta/PastePermission.swift" "$repo/Sources/Lenta/PasteEventPoster.swift" \
     "$scripts/NamedPasteSmoke.swift" -o "$scratch/Sender"
 

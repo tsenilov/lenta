@@ -7,12 +7,12 @@ import LentaCore
 /// Controls scroll wheel input through Quartz events.
 @MainActor final class MouseScrollController: NSObject, ObservableObject {
     @Published var enabled = false { didSet { save(); update() } }
-    @Published var reverse = true { didSet { save(); resetMotion() } }
-    @Published var smooth = true { didSet { save(); resetMotion() } }
+    @Published var reverse = true { didSet { save(); resetMotion(); update() } }
+    @Published var smooth = true { didSet { save(); resetMotion(); update() } }
     @Published var response = WheelTuning.response { didSet { save(); resetMotion() } }
     @Published var speed = WheelTuning.speed { didSet { save(); resetMotion() } }
     @Published var minimumStep = WheelTuning.minimumStep { didSet { save(); resetMotion() } }
-    @Published var excludedApps = "" { didSet { save(); resetMotion() } }
+    @Published var excludedApps = "" { didSet { save(); resetMotion(); update() } }
     private let defaults: UserDefaults
     var duration: Double {
         get { WheelTuning.duration(forResponse: response) }
@@ -53,12 +53,21 @@ import LentaCore
 
     @Published private(set) var status = L10n.tr("Выключено")
     private var inputTap: WheelInputTap?
+    private var declinedTap: WheelInputTap.Target?
     private var framePump: WheelFramePump?
     private func prepareFrames() -> WheelFramePump {
         if let framePump { return framePump }
-        let pump = WheelFramePump(post: { event, pid in event.postToPid(pid); return true }, failed: { [weak self] in
+        let pump = WheelFramePump(post: { event, pid in
+            if #available(macOS 27.3, *), !CGPreflightPostEventAccess() { return false }
+            event.postToPid(pid)
+            return true
+        }, failed: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if #available(macOS 27.3, *), !CGPreflightPostEventAccess() {
+                    self.update()
+                    return
+                }
                 self.smooth = false
                 self.status = L10n.tr("Плавность отключена из-за ошибки. Обычная прокрутка работает.")
             }
@@ -92,33 +101,87 @@ import LentaCore
     }
     @objc private func applicationsChanged() { update() }
     @objc private func woke() {
+        declinedTap = nil
         stop(); framePump?.shutdown(); framePump = nil; clockScreen = nil
         update()
     }
     func update() {
-        guard enabled else { stop(); status = L10n.tr("Выключено"); return }
-        guard PastePermission.Snapshot.read().allowed else { stop(); status = L10n.tr("Нужен Универсальный доступ"); return }
-        guard reverse || smooth else { stop(); status = L10n.tr("Включите реверс или плавность"); return }
-        let options = inputOptions()
-        if let inputTap { inputTap.update(options); status = L10n.tr("Работает · только колесо мыши"); return }
-        let frames = prepareFrames()
-        selectScreen(NSScreen.main.flatMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
-        let input = WheelInputTap(options: options, frames: frames, screenChanged: { [weak self] id in
+        guard enabled else { declinedTap = nil; stop(); status = L10n.tr("Выключено"); return }
+        guard reverse || smooth else { declinedTap = nil; stop(); status = L10n.tr("Включите реверс или плавность"); return }
+        let target: WheelInputTap.Target?
+        if #available(macOS 27.3, *) {
+            guard let app = NSWorkspace.shared.frontmostApplication, let destination = PastePermission.Target(app) else {
+                stop()
+                // Preserve a denial while the user opens Lenta's settings.
+                if declinedTap == nil { status = L10n.tr("Прокрутка в разрешённых приложениях") }
+                return
+            }
+            guard !excludedBundleIDs.contains(destination.bundleID),
+                  PastePermission.isAuthorized(for: destination.bundleID) else {
+                stop()
+                declinedTap = nil
+                status = L10n.tr("Прокрутка в разрешённых приложениях")
+                return
+            }
+            target = WheelInputTap.Target(pid: app.processIdentifier, bundleID: destination.bundleID,
+                                          canPostFrames: CGPreflightPostEventAccess())
+            guard target != declinedTap else { return }
+        } else {
+            guard PastePermission.Snapshot.read().legacyAllowed else {
+                stop(); status = L10n.tr("Нужен Универсальный доступ"); return
+            }
+            target = nil
+        }
+        if inputTap?.target != target { stop() }
+        let options = inputOptions(target: target)
+        if let inputTap {
+            if !inputTap.update(options) { tapUnavailable(target) }
+            return
+        }
+        let frames = target?.canPostFrames == false ? nil : prepareFrames()
+        if frames != nil {
+            selectScreen(NSScreen.main.flatMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
+        }
+        let input = WheelInputTap(options: options, target: target, frames: frames, screenChanged: { [weak self] id in
             Task { @MainActor [weak self] in self?.selectScreen(id) }
         })
-        guard input.start() else { input.shutdown(); status = L10n.tr("Не удалось запустить обработку колеса"); return }
-        inputTap = input; status = L10n.tr("Работает · только колесо мыши")
+        guard input.start() else {
+            input.shutdown()
+            tapUnavailable(target)
+            return
+        }
+        declinedTap = nil
+        inputTap = input
+        status = L10n.tr("Работает · только колесо мыши")
     }
-    private func inputOptions() -> WheelInputTap.Options {
-        let ids = Set(excludedApps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    private func tapUnavailable(_ target: WheelInputTap.Target?) {
+        stop()
+        // A scoped AX grant does not guarantee that this tap is permitted.
+        // Wait for a change of external app or grant before retrying.
+        declinedTap = target
+        status = L10n.tr("macOS не разрешила обработку колеса. Работает системная прокрутка.")
+    }
+    private var excludedBundleIDs: Set<String> {
+        Set(excludedApps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
+    private func inputOptions(target: WheelInputTap.Target?) -> WheelInputTap.Options {
+        if let target {
+            return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
+                frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, running: [target.pid],
+                excluded: excludedBundleIDs.contains(target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [])
+        }
+        let ids = excludedBundleIDs
         let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
         return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
             frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { ids.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)),
-            displays: NSScreen.screens.compactMap { screen in
-                guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return nil }
-                return WheelInputTap.Display(id: id, bounds: CGDisplayBounds(id))
-            })
+            displays: displays)
+    }
+    private var displays: [WheelInputTap.Display] {
+        NSScreen.screens.compactMap { screen in
+            guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else { return nil }
+            return WheelInputTap.Display(id: id, bounds: CGDisplayBounds(id))
+        }
     }
     private func selectScreen(_ id: CGDirectDisplayID?) {
         guard enabled, let frames = framePump, clockScreen != id || !frames.hasDisplayClock,
@@ -184,6 +247,11 @@ import LentaCore
     nonisolated static func makeSmoothEvent(from template: CGEvent, x: Int32, y: Int32) -> CGEvent? {
         guard let event = template.copy() else { return nil }
         event.setIntegerValueField(.eventSourceUserData,value:Self.marker)
+        applyPixelDeltas(to: event, x: x, y: y)
+        event.timestamp = DispatchTime.now().uptimeNanoseconds
+        return event
+    }
+    nonisolated static func applyPixelDeltas(to event: CGEvent, x: Int32, y: Int32) {
         event.setIntegerValueField(.scrollWheelEventIsContinuous,value:1)
         event.setIntegerValueField(.scrollWheelEventScrollPhase,value:0)
         event.setIntegerValueField(.scrollWheelEventMomentumPhase,value:0)
@@ -198,12 +266,10 @@ import LentaCore
             event.setDoubleValueField(fixed,value:Double(value)/10)
             event.setDoubleValueField(point,value:Double(value))
         }
-        event.timestamp = DispatchTime.now().uptimeNanoseconds
-        return event
     }
     private func resetMotion() {
         framePump?.cancel()
-        inputTap?.update(inputOptions())
+        if let inputTap { inputTap.update(inputOptions(target: inputTap.target), reset: true) }
     }
     func stopForTermination() {
         stop()

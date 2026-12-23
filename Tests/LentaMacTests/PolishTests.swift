@@ -178,7 +178,7 @@ final class PolishTests: XCTestCase {
 
     @MainActor func testAccessibilityGrantIsNotVetoedByStaleCGPreflight() async {
         var ax = true, cg = false, prompts = 0, posts = 0
-        let permission = PastePermission(accessibility: { ax }, preflight: { cg }, request: { prompts += 1; return false }, showSettings: {})
+        let permission = PastePermission(scoped: false, accessibility: { ax }, preflight: { cg }, request: { prompts += 1; return false }, showSettings: {})
         XCTAssertTrue(permission.allowed)
         permission.requestAccess(); XCTAssertEqual(prompts, 0)
         let delivery = PasteDelivery(trusted: { permission.refresh() }, frontmost: { 42 }, keysHeld: { false }, activate: { _ in },

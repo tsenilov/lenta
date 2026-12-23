@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Alle Sprachen</a></p>
-<p align="center"><strong>Zwischenablage mit Gedächtnis</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>Zwischenablage mit Gedächtnis</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 Der Link von gestern, ein Satz aus einer Notiz, das Bild für die nächste Nachricht. Lenta zeigt kopierte Texte, Links, Bilder und PDFs als Karten am unteren Bildschirmrand.
 
-Wähle <strong>Aufzeichnung starten</strong> und kopiere etwas. <kbd>⌃⌘V</kbd> öffnet die Leiste. Mit der Leertaste siehst du die ganze Karte, mit <kbd>⌘1–9</kbd> fügst du eine der ersten neun ein. Ohne Zugriff auf die Bedienungshilfen drückst du danach <kbd>⌘V</kbd>.
+Wähle <strong>Aufzeichnung starten</strong> und kopiere etwas. <kbd>⌃⌘V</kbd> öffnet die Leiste. Mit der Leertaste siehst du die ganze Karte, mit <kbd>⌘1–9</kbd> fügst du eine der ersten neun ein. Ab macOS 27.3 wählst du in den Lenta-Einstellungen die Apps aus, für die das automatische Einfügen erlaubt ist. Ohne Berechtigung drückst du danach <kbd>⌘V</kbd>.
 
 [![Lenta · Zwischenablage mit Gedächtnis](../media/guides/de.png)](../media/guides/de.png)
 

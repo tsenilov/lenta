@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Todos os idiomas</a></p>
-<p align="center"><strong>Seu histórico da área de transferência, sempre à mão</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>Seu histórico da área de transferência, sempre à mão</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 O link de ontem, uma frase para citar ou uma imagem para a próxima mensagem. O Lenta organiza textos, links, imagens e PDFs copiados em cartões na parte de baixo da tela.
 
-Escolha <strong>Iniciar gravação</strong> e copie algo. Abra o painel com <kbd>⌃⌘V</kbd>. Pressione a barra de espaço para ver o cartão inteiro ou <kbd>⌘1–9</kbd> para colar um dos nove primeiros. Sem permissão de acessibilidade, conclua com <kbd>⌘V</kbd>.
+Escolha <strong>Iniciar gravação</strong> e copie algo. Abra o painel com <kbd>⌃⌘V</kbd>. Pressione a barra de espaço para ver o cartão inteiro ou <kbd>⌘1–9</kbd> para colar um dos nove primeiros. No macOS 27.3 ou posterior, escolha nos ajustes do Lenta os apps de destino que podem receber a colagem automática. Sem permissão, conclua com <kbd>⌘V</kbd>.
 
 [![Lenta · Seu histórico da área de transferência, sempre à mão](../media/guides/pt-BR.png)](../media/guides/pt-BR.png)
 

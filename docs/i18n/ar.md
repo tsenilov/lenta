@@ -5,7 +5,7 @@
 
 <p align="center" dir="rtl"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>تنزيل التطبيق لأجهزة Mac</strong></a> · <a href="#التثبيت">التثبيت</a> · <a href="https://tsenilov.github.io/lenta/">الموقع</a> · <a href="../USER-GUIDE.md">دليل المستخدم بالإنجليزية</a></p>
 
-<p align="center" dir="rtl">مجاني · <span dir="ltr">macOS 14</span> أو أحدث · معالجات Apple Silicon وIntel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center" dir="rtl">مجاني · <span dir="ltr">macOS 14</span> أو أحدث · معالجات Apple Silicon وIntel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![البحث في السجل وتجميع تذاكر القطار ولصق محتوى بطاقة](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -19,7 +19,7 @@
 
 1. نزّل أرشيف ZIP وملف `SHA256SUMS` من [الإصدار نفسه](https://github.com/tsenilov/lenta/releases/latest). افتح المجلد الذي يحتوي عليهما في تطبيق «الوحدة الطرفية» ونفّذ الأمر <code dir="ltr">shasum -a 256 -c SHA256SUMS</code>. تابع فقط إذا ظهرت النتيجة `OK` بجانب اسم الأرشيف.
 2. فك ضغط الأرشيف، وانقل `Lenta.app` إلى مجلد «التطبيقات». افتح التطبيق واختر **Start recording** لبدء تسجيل ما تنسخه.
-3. للصق التلقائي، امنح التطبيق الإذن ضمن «تسهيلات الاستخدام». من دون هذا الإذن، اختر بطاقة ثم اضغط على <kbd dir="ltr">⌘V</kbd>.
+3. للصق التلقائي في macOS 27.3 أو أحدث، اختر التطبيق المستهدف في إعدادات Lenta وامنح الإذن لهذا التطبيق فقط. في الإصدارات الأقدم، استخدم «تسهيلات الاستخدام». يمكنك دائمًا اختيار بطاقة ثم الضغط على <kbd dir="ltr">⌘V</kbd>.
 
 > **عند التشغيل لأول مرة.** لا يحمل هذا الإصدار توقيع Apple Developer ID ولم يخضع للتوثيق من Apple. إذا تعذّر على macOS التحقق من هوية المطوّر، فتحقّق من الملف وتأكد من أنك تثق بمصدره. بعد محاولة فتح التطبيق، انتقل إلى **إعدادات النظام ← الخصوصية والأمن** واختر **فتح على أية حال** إذا ظهر هذا الخيار لتطبيق Lenta. توقّف إذا أبلغك النظام بأن التطبيق تالف أو يحتوي على برمجيات ضارة. [دليل Apple](https://support.apple.com/ar-sa/102445).
 

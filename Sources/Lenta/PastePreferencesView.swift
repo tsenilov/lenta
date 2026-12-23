@@ -3,6 +3,38 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// Apps are listed only while the settings UI is visible. The menu never
+/// requests access until the user picks a specific running application.
+struct AppPermissionPicker: View {
+    let title: String
+    let request: (NSRunningApplication) -> Void
+    @State private var applications: [NSRunningApplication] = []
+
+    var body: some View {
+        Menu(title) {
+            ForEach(applications, id: \.processIdentifier) { app in
+                Button(app.localizedName ?? app.bundleIdentifier ?? "") {
+                    if PastePermission.Target(app) != nil { request(app) }
+                }
+            }
+            Divider()
+            Button(L10n.tr("Открыть разрешения macOS")) { PastePermission.openAppPermissions() }
+        }
+        .fixedSize()
+        .onAppear(perform: reload)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in reload() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in reload() }
+    }
+
+    private func reload() {
+        var seen = Set<String>()
+        applications = NSWorkspace.shared.runningApplications.filter { app in
+            guard let target = PastePermission.Target(app) else { return false }
+            return seen.insert(target.bundleID).inserted
+        }.sorted { ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending }
+    }
+}
+
 struct PastePreferencesView: View {
     @ObservedObject var permission: PastePermission
     @State var inspected = false
@@ -15,7 +47,7 @@ struct PastePreferencesView: View {
             PreferenceActions {
                 primaryAction
                 checkButton.settingsRow(L10n.tr("Проверить доступ"))
-                if !permission.allowed {
+                if PastePermission.usesScopedAccess || !permission.allowed {
                     Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
                 }
             }
@@ -32,7 +64,9 @@ struct PastePreferencesView: View {
                 Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }.settingsRow(L10n.tr("Копировать диагностику"))
                 Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }.settingsRow(L10n.tr("Показать Lenta в Finder"))
             }
-            resetButton.settingsRow(L10n.tr("Сбросить разрешение только Lenta"))
+            if !PastePermission.usesScopedAccess {
+                resetButton.settingsRow(L10n.tr("Сбросить разрешение только Lenta"))
+            }
         }
         .onAppear { permission.refresh() }
         .onReceive(timer) { _ in permission.refresh() }
@@ -44,15 +78,30 @@ struct PastePreferencesView: View {
             Image(systemName: permission.allowed ? "checkmark.circle.fill" : "info.circle")
                 .foregroundStyle(permission.allowed ? Color.green : Color.secondary)
                 .accessibilityHidden(true)
-            Text(permission.allowed ? L10n.tr("Универсальный доступ разрешён") :
-                    permission.restartNeeded ? L10n.tr("Доступ выдан — перезапустите Lenta") :
-                    L10n.tr("Сейчас вставляйте вручную через ⌘V."))
+            Text(verbatim: statusText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    private var statusText: String {
+        if PastePermission.usesScopedAccess {
+            guard let target = permission.target else { return L10n.tr("Выберите приложение для автовставки.") }
+            return permission.allowed
+                ? L10n.tr("Доступ для {0} разрешён", arguments: [target.name])
+                : L10n.tr("Доступ для {0} не выдан", arguments: [target.name])
+        }
+        if permission.allowed { return L10n.tr("Универсальный доступ разрешён") }
+        return permission.restartNeeded ? L10n.tr("Доступ выдан — перезапустите Lenta") :
+            L10n.tr("Сейчас вставляйте вручную через ⌘V.")
+    }
+
     @ViewBuilder private var primaryAction: some View {
-        if permission.restartNeeded {
+        if PastePermission.usesScopedAccess {
+            AppPermissionPicker(title: L10n.tr("Разрешить автовставку…")) { app in
+                permission.setTarget(app)
+                permission.requestAccess()
+            }.settingsRow(L10n.tr("Разрешить автовставку…"))
+        } else if permission.restartNeeded {
             Button(L10n.tr("Перезапустить Lenta")) { permission.restartApplication() }
                 .buttonStyle(.borderedProminent)
         } else if !permission.allowed {

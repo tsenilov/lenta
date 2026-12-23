@@ -260,7 +260,11 @@ struct PreferencesView: View {
                     Button(L10n.tr("Перезапустить Lenta")) { model.pastePermission.restartApplication() }
                 }
             }
-            SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")) {
+            SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: [
+                L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")
+            ] + (PastePermission.usesScopedAccess ? [
+                L10n.tr("В разделе «Обход защиты системы и приложений» добавьте Lenta и выберите только нужные приложения.")
+            ] : [])) {
                 PastePreferencesView(permission: model.pastePermission, inspected: showPasteOptions)
             }
             if !model.historyOrder.isEmpty {
@@ -289,6 +293,14 @@ struct PreferencesView: View {
             L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale))
         } ?? "")
         .settingsRow(L10n.tr("Записывать историю"))
+        if model.clipboardAccessDenied {
+            caption(L10n.tr("macOS запретила чтение буфера обмена. Разрешите его в настройках приватности."))
+            Button(L10n.tr("Открыть разрешения macOS")) {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
         if let failure = model.storageWarning ?? model.fatalError {
             Text(failure).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
             Button(L10n.tr("Повторить сохранение на диск")) {

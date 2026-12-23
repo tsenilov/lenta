@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">すべての言語</a></p>
-<p align="center"><strong>コピーしたものを、もう一度手元に</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>コピーしたものを、もう一度手元に</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 昨日のリンク、引用したい一文、次のメッセージに添える画像。Lenta はコピーしたテキスト、リンク、画像、PDF を画面下のパネルにカードとして並べます。
 
-<strong>記録を開始</strong>を選んで何かをコピーし、<kbd>⌃⌘V</kbd> でパネルを開きます。スペースキーでプレビューを表示し、<kbd>⌘1–9</kbd> で先頭の 9 枚から 1 枚を選んでペーストできます。アクセシビリティの許可がない場合は、最後に <kbd>⌘V</kbd> を押します。
+<strong>記録を開始</strong>を選んで何かをコピーし、<kbd>⌃⌘V</kbd> でパネルを開きます。スペースキーでプレビューを表示し、<kbd>⌘1–9</kbd> で先頭の 9 枚から 1 枚を選んでペーストできます。macOS 27.3 以降では、Lenta の設定で自動ペーストを許可する対象アプリを選択します。許可がない場合は、最後に <kbd>⌘V</kbd> を押します。
 
 [![Lenta · コピーしたものを、もう一度手元に](../media/guides/ja.png)](../media/guides/ja.png)
 

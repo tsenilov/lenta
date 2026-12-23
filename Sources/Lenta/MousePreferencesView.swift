@@ -28,7 +28,12 @@ struct MousePreferencesView: View {
                 .accessibilityHint(status)
                 .help(scrollingHelp).settingsRow(L10n.tr("Управление прокруткой мыши"))
 
-                if mouse.enabled && !PastePermission.Snapshot.read().allowed {
+                if mouse.enabled && PastePermission.usesScopedAccess {
+                    AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { application in
+                        PastePermission.requestAppAccess(for: application)
+                        mouse.update()
+                    }.settingsRow(L10n.tr("Выбрать приложение…"))
+                } else if mouse.enabled && !PastePermission.Snapshot.read().legacyAllowed {
                     Button {
                         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
                         _ = AXIsProcessTrustedWithOptions(options)
@@ -43,6 +48,7 @@ struct MousePreferencesView: View {
                 L10n.tr("Минимальный шаг") + ". " + L10n.tr("Помогает мышам с мелкими шагами колеса. Ноль сохраняет исходное расстояние; более крупные движения не ограничиваются."),
                 L10n.tr("Скорость") + ". " + L10n.tr("Чем выше скорость, тем дальше сдвигается страница за один шаг колеса."),
                 L10n.tr("Плавность колеса") + ". " + L10n.tr("Меньше — быстрее останавливается. Больше — мягче начало и затухание движения.")
+                    + (PastePermission.usesScopedAccess ? " " + L10n.tr("Без отправки событий Лента сглаживает только последовательные шаги колеса.") : "")
             ]) {
                 SettingsSwitch(title: reverseTitle, isOn: $mouse.reverse, hint: reverseHelp)
                 Divider()

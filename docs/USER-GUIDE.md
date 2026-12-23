@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.42 · build 62**
+**Lenta 0.5.43 · build 63**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -59,7 +59,7 @@ for slots 1–9. Lenta checks for duplicates among the configurable shortcuts. P
 using the Russian keyboard layout.
 
 Automatic paste waits for the destination to regain focus and shortcut keys to
-be released. It needs macOS **Accessibility** permission. Without permission,
+be released. On macOS 27.3 or later, choose each permitted destination under **General → Auto Paste**. In macOS Privacy & Security, add Lenta under **System & App Protection Override**, choose specific apps and select the intended destination. Earlier macOS releases use Accessibility. If access or the target's Paste command is unavailable,
 Lenta copies the card; paste manually with ⌘V. An image/PDF-only card is not replaced
 with its filename by a plain-text shortcut.
 
@@ -433,6 +433,7 @@ check the displayed status rather than expecting every image immediately.
 If the encrypted journal cannot open, the temporary session keeps newly recognized text in memory. The saved search index stays on disk until the journal opens again.
 
 In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (enabled when smooth scrolling is on) and Defaults. App exclusions have their own section.
+On macOS 27.3 or later, select an app for mouse control. Lenta tries a wheel-only event tap for the authorized foreground app. When the system permits the tap but prevents additional events, Lenta can filter successive wheel steps in place; there is no generated inertia. If the tap is denied, use native scrolling.
 **Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
 values are preserved. Smoothness is now shown as a tuning value instead of
 milliseconds. Wheel frames now run independently of Lenta's interface thread, and
@@ -446,10 +447,7 @@ if scrolling is wrong; ordinary clipboard history is independent of it.
 
 ## 13. Permissions and updates
 
-In General settings, click **Check permission** to view diagnostics next to the Accessibility status. If macOS only
-recognizes permission in a new process, use the offered restart. Permission reset
-is an additional recovery action, not a requirement after every update.
-Lenta cannot grant itself system permission.
+In General settings, click **Check permission** to view the access status. On macOS 27.3 and later, permissions apply to individual destinations chosen by the user. On older versions, restart if macOS only recognizes the grant in a new process. The older permission reset is a recovery action. Lenta cannot grant itself system permission.
 
 **Settings → Updates** shows the installed version. Choose **Check for updates** here or **Check** in the sidebar. Public GitHub Releases checks require no account or token. If there is a new version, review the notes and choose **Update**. Sparkle verifies the downloaded archive signature before installation. Lenta then restarts.
 
@@ -463,7 +461,7 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 
 | Symptom | What to do |
 |---|---|
-| Card copies but does not paste | Check Accessibility, focus the target app, release shortcut keys; try manual ⌘V |
+| Card copies but does not paste | Check access for the target app in General settings, focus it, release shortcut keys or press ⌘V manually |
 | A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
 | Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |

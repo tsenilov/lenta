@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">所有語言</a></p>
-<p align="center"><strong>隨時找回剪貼簿裡的內容</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>隨時找回剪貼簿裡的內容</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 昨天的連結、想引用的一句話、準備傳給朋友的照片。Lenta 會將拷貝過的文字、連結、圖片和 PDF 整理成一張張卡片，排列在螢幕下方。
 
-選取<strong>開始記錄</strong>，拷貝一段文字，再按 <kbd>⌃⌘V</kbd> 開啟面板。按空白鍵預覽卡片，按 <kbd>⌘1–9</kbd> 貼上前九張卡片中的一張。如果尚未允許輔助使用權限，請再按 <kbd>⌘V</kbd> 手動貼上。
+選取<strong>開始記錄</strong>，拷貝一段文字，再按 <kbd>⌃⌘V</kbd> 開啟面板。按空白鍵預覽卡片，按 <kbd>⌘1–9</kbd> 貼上前九張卡片中的一張。在 macOS 27.3 或更新版本中，請在 Lenta 設定中選擇允許自動貼上的目標 App。如未授權，請再按 <kbd>⌘V</kbd> 手動貼上。
 
 [![Lenta · 隨時找回剪貼簿裡的內容](../media/guides/zh-Hant.png)](../media/guides/zh-Hant.png)
 

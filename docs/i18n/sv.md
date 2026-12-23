@@ -1,11 +1,11 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Alla språk</a></p>
-<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.42 (62) · GPLv3</p>
+<p align="center"><strong>Urklippshistoriken nära till hands</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
 
 Länken från i går, en mening du vill citera eller bilden till nästa meddelande. Lenta visar kopierad text, länkar, bilder och pdf-filer som kort längst ned på skärmen.
 
-Välj <strong>Börja registrera</strong> och kopiera något. Öppna panelen med <kbd>⌃⌘V</kbd>. Tryck på mellanslag för att förhandsvisa ett kort eller på <kbd>⌘1–9</kbd> för att klistra in ett av de nio första korten. Utan behörighet för hjälpmedel avslutar du med <kbd>⌘V</kbd>.
+Välj <strong>Börja registrera</strong> och kopiera något. Öppna panelen med <kbd>⌃⌘V</kbd>. Tryck på mellanslag för att förhandsvisa ett kort eller på <kbd>⌘1–9</kbd> för att klistra in ett av de nio första korten. Från macOS 27.3 väljer du i Lentas inställningar vilka målprogram som får automatisk inklistring. Utan behörighet avslutar du med <kbd>⌘V</kbd>.
 
 [![Lenta · Urklippshistoriken nära till hands](../media/guides/sv.png)](../media/guides/sv.png)
 

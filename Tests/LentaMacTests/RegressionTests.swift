@@ -26,7 +26,7 @@ final class RegressionTests: XCTestCase {
 
     @MainActor func testPermissionRefreshTracksGrantAndRevocationWithoutPrompts() {
         var granted = false, prompts = 0, opened = 0
-        let permission = PastePermission(accessibility: { false }, preflight: { granted }, request: { prompts += 1; return true }, showSettings: { opened += 1 })
+        let permission = PastePermission(scoped: false, accessibility: { false }, preflight: { granted }, request: { prompts += 1; return true }, showSettings: { opened += 1 })
         XCTAssertFalse(permission.allowed)
         granted = true; XCTAssertTrue(permission.refresh())
         permission.requestAccess(); XCTAssertEqual(prompts, 0); XCTAssertEqual(opened, 0)

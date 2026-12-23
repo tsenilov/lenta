@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Télécharger pour Mac</strong></a> · <a href="#installation">Installation</a> · <a href="https://tsenilov.github.io/lenta/">Site web</a> · <a href="../USER-GUIDE.md">Guide en anglais</a></p>
 
-<p align="center">Gratuit · macOS 14 ou version ultérieure · Apple Silicon et Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">Gratuit · macOS 14 ou version ultérieure · Apple Silicon et Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta en action. Recherche dans l’historique, regroupement des billets de train et collage d’une fiche](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -15,7 +15,7 @@
 
 1. Téléchargez l’archive ZIP et le fichier `SHA256SUMS` de la [même version](https://github.com/tsenilov/lenta/releases/latest). Dans Terminal, placez-vous dans leur dossier et exécutez `shasum -a 256 -c SHA256SUMS`. Continuez uniquement si la mention `OK` apparaît à côté du nom de l’archive.
 2. Décompressez l’archive, placez `Lenta.app` dans le dossier Applications, ouvrez l’app et choisissez **Démarrer l’enregistrement**.
-3. Pour le collage automatique, autorisez Lenta dans **Accessibilité**. Sans cette autorisation, sélectionnez une fiche puis appuyez sur <kbd>⌘V</kbd>.
+3. Sous macOS 27.3 ou ultérieur, choisissez l’application cible dans les réglages de Lenta et autorisez uniquement cette application. Pour les versions précédentes, utilisez **Accessibilité**. Le collage manuel reste possible avec <kbd>⌘V</kbd>.
 
 > [!IMPORTANT]
 > **Premier lancement.** Cette version n’a ni signature Apple Developer ID ni notarisation par Apple. Si macOS ne peut pas vérifier l’identité du développeur, vérifiez le fichier et assurez-vous que sa source est fiable. Après avoir essayé d’ouvrir Lenta, allez dans **Réglages Système → Confidentialité et sécurité** et choisissez **Ouvrir quand même** si cette option est proposée pour Lenta. Si macOS signale un logiciel malveillant ou une app endommagée, arrêtez l’installation. [Guide d’Apple](https://support.apple.com/fr-fr/102445).

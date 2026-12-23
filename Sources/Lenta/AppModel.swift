@@ -414,6 +414,7 @@ import UniformTypeIdentifiers
     @Published var paused = true {
         didSet { if paused && !oldValue { invalidateCaptures() } }
     }
+    @Published private(set) var clipboardAccessDenied = false
     @Published var status = L10n.tr("Локально · синхронизация отключена")
     @Published var syncSummary = L10n.tr("Ожидаем обмена")
     @Published var syncFailed = false
@@ -973,6 +974,7 @@ import UniformTypeIdentifiers
         auth.connected && googleRecoveryRequired == nil && !auth.signingIn && !reconnectingGoogleDrive
     }
     let pasteboard: NSPasteboard
+    private let readClipboardAllowed: () -> Bool
     private var emptyReplica: Replica
     private var session: HistorySession? { didSet { prunePasteSequence() } }
     var replica: Replica { session?.replica ?? emptyReplica }
@@ -995,7 +997,7 @@ import UniformTypeIdentifiers
     init(testDirectory: URL? = nil, pasteboard: NSPasteboard = .general, deviceID: String? = nil,
          testVersion: String? = nil, testTextIndex: LocalTextIndex? = nil, deferHistory: Bool = false,
          settingsDefaults suppliedDefaults: UserDefaults? = nil, updateChannelEnabled: Bool = true,
-         testSpotlightIndex: SpotlightIndex? = nil) {
+         testSpotlightIndex: SpotlightIndex? = nil, testClipboardAccess: (() -> Bool)? = nil) {
         // Isolated histories represent different Macs, even inside one XCTest process.
         // Reopening the same history must reuse only its own sharing and retention flags.
         let settingsDefaults = suppliedDefaults ?? testDirectory.flatMap {
@@ -1011,6 +1013,10 @@ import UniformTypeIdentifiers
         }
         keepDuplicates = settingsDefaults.bool(forKey: "history.keepDuplicates")
         self.pasteboard = pasteboard; lastChange = pasteboard.changeCount
+        readClipboardAllowed = testClipboardAccess ?? {
+            if #available(macOS 15.4, *) { return pasteboard.accessBehavior != .alwaysDeny }
+            return true
+        }
         file = (testDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Lenta", isDirectory: true)).appendingPathComponent("vault.bin")
         let defaults = UserDefaults.standard
@@ -2012,12 +2018,21 @@ import UniformTypeIdentifiers
 
     private func canFinishCapture(_ valid: () -> Bool) -> Bool {
         // Avoid inspecting a replacement copy, and reject changes during the type check.
-        valid() && isRecordablePasteboard() && valid()
+        valid() && refreshClipboardAccess() && isRecordablePasteboard() && valid()
+    }
+
+    /// macOS manages permission for background reading separately from app control.
+    /// Do not request or retry a read once the user has explicitly denied it.
+    @discardableResult func refreshClipboardAccess() -> Bool {
+        let denied = !readClipboardAllowed()
+        if clipboardAccessDenied != denied { clipboardAccessDenied = denied }
+        return !denied
     }
 
     private func readCapture(sourceApplication: NSRunningApplication?) -> (() -> Bool)? {
         let pb = pasteboard
         let count = pb.changeCount
+        let canRead = refreshClipboardAccess()
         // Cancel a manual queue even when recording is paused or the new copy is private.
         // Observe only the version here, before any access to clipboard types or data.
         if sequenceSelectionID != nil, count != selectionPasteboardVersion { restartPasteSequence() }
@@ -2025,7 +2040,7 @@ import UniformTypeIdentifiers
         let sourceID = sourceApplication?.bundleIdentifier
         guard captureSource.shouldCapture(changeCount: count, lastChange: &lastChange,
                                           foreground: sourceID, excludedApps: excludedApps),
-              !paused, fatalError == nil, sourceID != Bundle.main.bundleIdentifier else { return nil }
+              canRead, !paused, fatalError == nil, sourceID != Bundle.main.bundleIdentifier else { return nil }
         let generation = captureGeneration
         let readingDuringStartup = session == nil && startupMonitor != nil
         guard isRecordablePasteboard() else { return nil }

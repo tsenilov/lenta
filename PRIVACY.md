@@ -62,7 +62,9 @@ content still apply. A password copied as ordinary text can enter history.
 
 macOS does not provide an authenticated writer identity for each pasteboard change. The frontmost application at polling time is not necessarily the application that copied the data. When the exclusion list is nonempty, Lenta checks the foreground bundle identifier across consecutive polls and observes application activations. It skips a change if the source is excluded, unknown, or not stable across the interval, including a switch away and back observed between polls. Skipped changes are not retried when focus changes. This can also skip legitimate copies, for example immediately after switching applications or before the first baseline poll.
 
-Background writers, helpers and delayed or missed activation notifications can cause incorrect attribution. Pause recording before copying sensitive data if you need to avoid capture. An empty exclusion list does not require a stable foreground application. Lenta checks the clipboard generation even with an empty list and drops the entire capture if the clipboard changes while it is being read. No additional system permission is requested.
+Background writers, helpers and delayed or missed activation notifications can cause incorrect attribution. Pause recording before copying sensitive data if you need to avoid capture. An empty exclusion list does not require a stable foreground application. Lenta checks the clipboard generation even with an empty list and drops the entire capture if the clipboard changes while it is being read. macOS independently controls background clipboard reading. If reading is denied, Lenta skips clipboard changes and displays the permission status.
+
+On macOS 27.3 and later, automatic paste and app-specific mouse control use separate capability checks. Lenta requests only access to an individually selected application. If a target is unavailable or the system rejects the action, the card is available for manual paste and native scrolling remains available. System permissions are managed per Mac and are not synchronized.
 
 ## Checking for updates
 

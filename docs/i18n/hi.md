@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Mac के लिए डाउनलोड करें</strong></a> · <a href="#install">इंस्टॉल करें</a> · <a href="https://tsenilov.github.io/lenta/">वेबसाइट (अंग्रेज़ी)</a> · <a href="../USER-GUIDE.md">गाइड (अंग्रेज़ी)</a></p>
 
-<p align="center">मुफ़्त · macOS 14 या बाद का संस्करण · Apple Silicon और Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">मुफ़्त · macOS 14 या बाद का संस्करण · Apple Silicon और Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta का अंग्रेज़ी डेमो। क्लिपबोर्ड में पहले कॉपी की गई सामग्री ढूँढें और पेस्ट करें।](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -17,7 +17,7 @@
 
 1. [एक ही रिलीज़](https://github.com/tsenilov/lenta/releases/latest) से ZIP और `SHA256SUMS` डाउनलोड करके एक ही फ़ोल्डर में रखें। टर्मिनल में उस फ़ोल्डर में जाकर `shasum -a 256 -c SHA256SUMS` चलाएँ। ZIP के आगे `OK` दिखने पर ही आगे बढ़ें।
 2. ZIP खोलें और `Lenta.app` को Applications फ़ोल्डर में ले जाएँ। ऐप खोलें और **रिकॉर्डिंग शुरू करें** चुनें।
-3. अपने आप पेस्ट करने के लिए Accessibility की अनुमति दें। इसके बिना कार्ड चुनने के बाद <kbd>⌘V</kbd> दबाकर पेस्ट करें।
+3. macOS 27.3 या बाद के संस्करण में, अपने आप पेस्ट करने के लिए Lenta की सेटिंग में लक्षित ऐप चुनें और केवल उसी ऐप की अनुमति दें। पुराने संस्करणों में Accessibility का उपयोग करें। आप <kbd>⌘V</kbd> से मैन्युअल रूप से पेस्ट कर सकते हैं।
 
 > [!IMPORTANT]
 > **पहली बार खोलते समय** ध्यान रखें कि इस संस्करण पर Apple Developer ID के हस्ताक्षर नहीं हैं और Apple ने इसका नोटरीकरण नहीं किया है। अगर macOS डेवलपर की पुष्टि नहीं कर पाता, तो डाउनलोड की जाँच करें और सुनिश्चित करें कि आपको स्रोत पर भरोसा है। ऐप खोलने की कोशिश के बाद **System Settings → Privacy & Security** में Lenta के लिए **Open Anyway** का विकल्प दिखे तो उसे चुन सकते हैं। अगर macOS फ़ाइल के खराब होने या उसमें मैलवेयर होने की चेतावनी दे, तो वहीं रुक जाएँ। [Apple की गाइड](https://support.apple.com/en-us/102445)

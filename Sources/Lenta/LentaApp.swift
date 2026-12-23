@@ -45,6 +45,7 @@ final class ClipboardPanel: NSPanel {
     private var previousApp: NSRunningApplication? {
         didSet {
             pasteTargetGeneration = UUID()
+            model.pastePermission.setTarget(previousApp)
             previousWindow = previousApp.flatMap { PasteWindow.focused(in: $0.processIdentifier) }
         }
     }
@@ -104,12 +105,14 @@ final class ClipboardPanel: NSPanel {
             let output = URL(fileURLWithPath: CommandLine.arguments[outIndex + 1])
             Task { @MainActor in
                 let permission = PastePermission()
+                let target = NSRunningApplication(processIdentifier: pid)
+                permission.setTarget(target)
                 let result: PasteResult
                 if permission.allowed {
                     let pb = NSPasteboard.general; pb.clearContents()
                     pb.setString("Lenta external paste smoke", forType: .string)
-                    let target = NSRunningApplication(processIdentifier: pid)
-                    result = await PasteEventPoster.delivery(to: target, permission: permission).deliver(to: pid)
+                    result = await PasteEventPoster.delivery(to: target, permission: permission,
+                                                           window: PasteWindow.focused(in: pid)).deliver(to: pid)
                 } else { result = .permissionRequired }
                 if result == .sent {
                     // The normal app remains running while the target handles its menu event.
@@ -751,8 +754,10 @@ final class ClipboardPanel: NSPanel {
                 self.model.recordPasted(clips.map(\.id))
                 if let sequenceEntryID { self.model.finishSequenceEntry(sequenceEntryID) }
                 self.model.status = L10n.tr("Вставлено в {0}", arguments: [String(describing: target?.localizedName ?? L10n.tr("приложение"))])
-            case .permissionRequired:
-                await self.model.pastePermission.checkAgain(force: true)
+            case .permissionRequired, .eventFailed:
+                if result == .permissionRequired {
+                    await self.model.pastePermission.checkAgain(force: true)
+                }
                 guard !Task.isCancelled else { return }
                 guard board.changeCount == expectedChangeCount else { return }
                 self.pasteNotice.show(restart: self.model.pastePermission.restartNeeded) { [weak self] in

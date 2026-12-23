@@ -3,52 +3,134 @@ import AppKit
 import ApplicationServices
 import Combine
 
-/// Accessibility grants posting, too. Some macOS versions report inconsistent
-/// AX and CG preflight values, so one negative preflight must not veto an AX grant.
 @MainActor final class PastePermission: ObservableObject {
+    nonisolated static var usesScopedAccess: Bool {
+        if #available(macOS 27.3, *) { return true }
+        return false
+    }
+
     struct Snapshot: Codable, Sendable {
         let accessibility: Bool
         let eventPosting: Bool
-        var allowed: Bool { accessibility || eventPosting }
-        static func read() -> Snapshot { Snapshot(accessibility: AXIsProcessTrusted(), eventPosting: CGPreflightPostEventAccess()) }
+        // Earlier releases can return a stale event preflight for a trusted AX client.
+        var legacyAllowed: Bool { accessibility || eventPosting }
+        static func read() -> Snapshot {
+            let accessibility: Bool
+            if #available(macOS 27.3, *) {
+                let options = [kAXTrustedCheckOptionTargetBundleIdentifier as String: kAXTrustedCheckTargetAllApplications]
+                accessibility = AXIsProcessTrustedWithOptions(options as CFDictionary)
+            } else {
+                accessibility = AXIsProcessTrusted()
+            }
+            return Snapshot(accessibility: accessibility, eventPosting: CGPreflightPostEventAccess())
+        }
     }
+    struct Target: Equatable {
+        let bundleID: String
+        let name: String
+
+        init?(bundleID: String, name: String?) {
+            guard PastePermission.validBundleID(bundleID) else { return nil }
+            self.bundleID = bundleID
+            self.name = name ?? bundleID
+        }
+
+        init?(_ application: NSRunningApplication) {
+            guard !application.isTerminated, application.activationPolicy == .regular,
+                  application.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  let id = application.bundleIdentifier else { return nil }
+            self.init(bundleID: id, name: application.localizedName)
+        }
+    }
+    @Published private(set) var target: Target?
     @Published private(set) var allowed = false
     @Published private(set) var snapshot = Snapshot(accessibility: false, eventPosting: false)
     @Published private(set) var freshSnapshot: Snapshot?
     @Published private(set) var checking = false
     @Published private(set) var recoveryStatus: String?
-    var restartNeeded: Bool { !allowed && freshSnapshot?.allowed == true }
+    var restartNeeded: Bool { !scoped && !allowed && freshSnapshot?.legacyAllowed == true }
+    private let scoped: Bool
+    private let authorize: (String, Bool) -> Bool
     private var lastFreshCheck = Date.distantPast
     private var recoveryGeneration = UUID()
     private var resetting = false
     private let accessibility: () -> Bool
     private let preflight: () -> Bool
     private let request: () -> Bool
-    private let showSettings: () -> Void
+    private let showSettings: @MainActor () -> Void
     private let freshProbe: (() async -> Snapshot?)?
     private let resetPermission: () async -> Int32
-    init(accessibility: @escaping () -> Bool = { AXIsProcessTrusted() },
+    init(scoped: Bool = PastePermission.usesScopedAccess,
+         authorize: @escaping (String, Bool) -> Bool = { PastePermission.isAuthorized(for: $0, prompt: $1) },
+         accessibility: @escaping () -> Bool = { AXIsProcessTrusted() },
          preflight: @escaping () -> Bool = { CGPreflightPostEventAccess() },
          request: @escaping () -> Bool = {
              let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
              return AXIsProcessTrustedWithOptions(options)
-         }, showSettings: @escaping () -> Void = {
-             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-         }, freshProbe: (() async -> Snapshot?)? = nil,
+         }, showSettings: @escaping @MainActor () -> Void = { PastePermission.openAppPermissions() },
+         freshProbe: (() async -> Snapshot?)? = nil,
          resetPermission: @escaping () async -> Int32 = PastePermission.resetSystemPermission) {
+        self.scoped = scoped
+        self.authorize = authorize
         self.accessibility = accessibility; self.preflight = preflight; self.request = request; self.showSettings = showSettings
         self.freshProbe = freshProbe; self.resetPermission = resetPermission
         refresh()
     }
+    nonisolated static func validBundleID(_ id: String) -> Bool {
+        guard !id.isEmpty, id != Bundle.main.bundleIdentifier,
+              !id.contains(where: { $0.isWhitespace || $0 == "/" }) else { return false }
+        if #available(macOS 27.3, *), id == kAXTrustedCheckTargetAllApplications as String { return false }
+        return true
+    }
+
+    nonisolated static func isAuthorized(for bundleID: String, prompt: Bool = false) -> Bool {
+        guard validBundleID(bundleID) else { return false }
+        guard #available(macOS 27.3, *) else { return AXIsProcessTrusted() }
+        let options: [String: Any] = [
+            kAXTrustedCheckOptionTargetBundleIdentifier as String: bundleID,
+            kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt
+        ]
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    static func openAppPermissions() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    static func requestAppAccess(for application: NSRunningApplication) {
+        guard usesScopedAccess, let target = Target(application), !isAuthorized(for: target.bundleID) else { return }
+        _ = isAuthorized(for: target.bundleID, prompt: true)
+        if !isAuthorized(for: target.bundleID) { openAppPermissions() }
+    }
+
+    func setTarget(_ application: NSRunningApplication?) {
+        select(application.flatMap(Target.init))
+    }
+
+    func select(_ destination: Target?) {
+        guard scoped else { return }
+        if target != destination { target = destination }
+        refresh()
+    }
+
+    // The settings selection is advisory. Delivery always checks its own destination.
+    func canPaste(to destination: Target?) -> Bool {
+        guard scoped else { return refresh() }
+        guard let destination else { return false }
+        return authorize(destination.bundleID, false)
+    }
+
     @discardableResult func refresh() -> Bool {
-        let current = Snapshot(accessibility: accessibility(), eventPosting: preflight())
+        let ax = scoped ? target.map { authorize($0.bundleID, false) } ?? false : accessibility()
+        let current = Snapshot(accessibility: ax, eventPosting: preflight())
         if current.accessibility != snapshot.accessibility || current.eventPosting != snapshot.eventPosting { snapshot = current }
-        if allowed != current.allowed { allowed = current.allowed }
-        return current.allowed
+        let granted = scoped ? current.accessibility : current.legacyAllowed
+        if allowed != granted { allowed = granted }
+        return granted
     }
     func checkAgain(force: Bool = false) async {
         guard !checking, !resetting else { return }
-        if refresh() { freshSnapshot = nil; return }
+        if refresh() || scoped { freshSnapshot = nil; return }
         guard force || Date().timeIntervalSince(lastFreshCheck) >= 5 else { return }
         lastFreshCheck = Date()
         let generation = recoveryGeneration
@@ -98,7 +180,7 @@ import Combine
             : L10n.tr("Не удалось записать содержимое в буфер обмена.")
     }
     func resetAccess() async {
-        guard !resetting else { return }
+        guard !scoped, !resetting else { return }
         resetting = true; defer { resetting = false }
         recoveryGeneration = UUID()
         freshSnapshot = nil
@@ -117,7 +199,12 @@ import Combine
     func openSettings() { refresh(); showSettings() }
     func requestAccess() {
         guard !refresh() else { return }
-        _ = request()
+        if scoped {
+            guard let target else { return }
+            _ = authorize(target.bundleID, true)
+        } else {
+            _ = request()
+        }
         // Prompt results are not permission grants. Re-read both OS signals.
         if !refresh() { showSettings() }
     }

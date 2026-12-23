@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>下载 Mac 版</strong></a> · <a href="#安装">安装</a> · <a href="https://tsenilov.github.io/lenta/">官网（英文）</a> · <a href="../USER-GUIDE.md">使用指南（英文）</a></p>
 
-<p align="center">免费 · macOS 14 及以上版本 · Apple 芯片和 Intel 处理器 · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.42">0.5.42</a> · <a href="../../LICENSE">GPLv3</a></p>
+<p align="center">免费 · macOS 14 及以上版本 · Apple 芯片和 Intel 处理器 · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.43">0.5.43</a> · <a href="../../LICENSE">GPLv3</a></p>
 
 [![Lenta 英文演示，展示如何在剪贴板历史记录中查找并粘贴内容](../media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 
@@ -15,7 +15,7 @@
 
 1. 在[同一个发布页面](https://github.com/tsenilov/lenta/releases/latest)下载 ZIP 压缩包和 `SHA256SUMS`，存入同一文件夹。在“终端”中进入该文件夹，运行 `shasum -a 256 -c SHA256SUMS`。确认 ZIP 文件的校验结果为 `OK` 后再继续。
 2. 解压 ZIP，把 `Lenta.app` 移到“应用程序”文件夹，打开应用并选择**开始记录**。
-3. 如需自动粘贴，请授予“辅助功能”权限。也可以选中卡片后按 <kbd>⌘V</kbd> 手动粘贴。
+3. 在 macOS 27.3 或更高版本中，请在 Lenta 设置中选择目标应用，仅授权该应用进行自动粘贴。较早的系统版本使用“辅助功能”权限。也可以选中卡片后按 <kbd>⌘V</kbd> 手动粘贴。
 
 > [!IMPORTANT]
 > **首次打开**时请注意，此版本没有 Apple Developer ID 签名，也未经 Apple 公证。如果 macOS 无法验证开发者，请先核对下载文件，确认来源可信。尝试打开后，如果“系统设置 → 隐私与安全性”里出现针对 Lenta 的“仍要打开”选项，可在此确认。若系统提示文件已损坏或含有恶意软件，请停止安装。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
