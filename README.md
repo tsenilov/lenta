@@ -15,7 +15,9 @@
 
 1. Download the ZIP and `SHA256SUMS` from the [same release](https://github.com/tsenilov/lenta/releases/latest). In Terminal, run `shasum -a 256 -c SHA256SUMS` in the folder containing both. Only continue if the ZIP passes with `OK`.
 2. Unzip the app, move `Lenta.app` to Applications, open it and choose **Start recording**.
-3. Optional automatic paste: on macOS 27.3 or later, choose the destination app in **Settings → General → Auto Paste** and grant access only to that app in macOS Privacy & Security. On earlier versions, use Accessibility. Manual <kbd>⌘V</kbd> works without app-control permission.
+3. For automatic paste on macOS 27.3 or later, choose the destination in **Settings → General → Auto-paste**. In macOS Privacy & Security, change **Ask First** to **Always** only for that app to avoid repeated prompts. Earlier versions use Accessibility. Manual <kbd>⌘V</kbd> works without app-control permission.
+
+Optional mouse controls use the same per-app permission. In this mode, Lenta can reverse the wheel and smooth consecutive steps without adding momentum.
 
 > [!IMPORTANT]
 > **First launch.** The app has no Apple Developer ID signature or notarization. If macOS cannot verify the developer, check the download and decide whether you trust its source. After trying to open Lenta, use **System Settings → Privacy &amp; Security → Open Anyway** for Lenta if offered. Stop if macOS reports malware or damage. [Apple’s guide](https://support.apple.com/en-us/102445).

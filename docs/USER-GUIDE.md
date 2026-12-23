@@ -58,9 +58,9 @@ menu commands above have no entries there. Use digit 1 to set the modifiers
 for slots 1–9. Lenta checks for duplicates among the configurable shortcuts. Physical key labels stay Latin when
 using the Russian keyboard layout.
 
-Automatic paste waits for the destination to regain focus and shortcut keys to
-be released. On macOS 27.3 or later, choose each permitted destination under **General → Auto Paste**. In macOS Privacy & Security, add Lenta under **System & App Protection Override**, choose specific apps and select the intended destination. Earlier macOS releases use Accessibility. If access or the target's Paste command is unavailable,
-Lenta copies the card; paste manually with ⌘V. An image/PDF-only card is not replaced
+Automatic paste waits for the destination to regain focus and for you to release the shortcut keys. On macOS 27.3 or later, choose the destination in **General → Auto-paste**. In **System Settings → Privacy & Security → System & App Protection Override**, add Lenta and choose only the apps you need. macOS defaults to **Ask First**. To paste automatically without repeated prompts, choose **Always** beside the destination app. This works without global access.
+
+Earlier macOS versions use Accessibility. If access or the app’s Paste command is unavailable, Lenta copies the card for manual pasting with ⌘V. An image/PDF-only card is not replaced
 with its filename by a plain-text shortcut.
 
 If Lenta detects that the target window changed before a paste, the card stays on the clipboard. Select the intended window and press ⌘V. When macOS does not identify a window, Lenta can check only the target application.
@@ -433,12 +433,10 @@ check the displayed status rather than expecting every image immediately.
 If the encrypted journal cannot open, the temporary session keeps newly recognized text in memory. The saved search index stays on disk until the journal opens again.
 
 In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (enabled when smooth scrolling is on) and Defaults. App exclusions have their own section.
-On macOS 27.3 or later, select an app for mouse control. Lenta tries a wheel-only event tap for the authorized foreground app. When the system permits the tap but prevents additional events, Lenta can filter successive wheel steps in place; there is no generated inertia. If the tap is denied, use native scrolling.
+On macOS 27.3 or later, select the app where you want to control the wheel. The per-app permission also works for mouse controls. In the authorized foreground app, Lenta can reverse the wheel and smooth successive steps as you scroll. It adds no momentum after you stop. If macOS denies wheel control, system scrolling continues.
 **Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
 values are preserved. Smoothness is now shown as a tuning value instead of
-milliseconds. Wheel frames now run independently of Lenta's interface thread, and
-movement starts without an extra zero frame. Small pointer movements within the
-same receiving window no longer interrupt the wheel tail.
+milliseconds. When macOS allows additional wheel events, Lenta generates scrolling frames independently of its interface thread. Small pointer movements within the same window preserve momentum.
 The newer response/speed/minimum-step controls require acceptance on a physical
 mouse. Trackpad gestures, continuous events and Ctrl/Command-wheel pass through;
 some mouse drivers also emit continuous events and will be skipped. Avoid running

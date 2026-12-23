@@ -263,7 +263,8 @@ struct PreferencesView: View {
             SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: [
                 L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")
             ] + (PastePermission.usesScopedAccess ? [
-                L10n.tr("В разделе «Обход защиты системы и приложений» добавьте Lenta и выберите только нужные приложения.")
+                L10n.tr("В разделе «Обход защиты системы и приложений» добавьте Lenta и выберите только нужные приложения."),
+                L10n.tr("По умолчанию macOS предлагает «Только по запросу». Для автовставки без повторных запросов выберите «Всегда» только для нужного приложения.")
             ] : [])) {
                 PastePreferencesView(permission: model.pastePermission, inspected: showPasteOptions)
             }

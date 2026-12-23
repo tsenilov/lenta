@@ -19387,5 +19387,28 @@
     "sv": "macOS blockerade styrning av mushjulet. Systemets rullning är aktiv.",
     "da": "macOS har blokeret styring af musehjulet. Systemets rulning er aktiv.",
     "nb": "macOS blokkerte styring av musehjulet. Systemets rulling er aktiv."
+  },
+  "По умолчанию macOS предлагает «Только по запросу». Для автовставки без повторных запросов выберите «Всегда» только для нужного приложения.": {
+    "en": "macOS defaults to “Ask First”. To paste automatically without repeated prompts, choose “Always” only for the app you need.",
+    "fr": "Par défaut, macOS propose « Demander d’abord ». Pour coller automatiquement sans nouvelle demande, choisissez « Toujours » uniquement pour l’app voulue.",
+    "hi": "macOS में डिफ़ॉल्ट रूप से “पहले पूछें” चुना जाता है। बार-बार पूछे बिना अपने आप पेस्ट करने के लिए केवल ज़रूरी ऐप के लिए “हमेशा” चुनें।",
+    "id": "Secara default, macOS memilih “Tanya Dulu”. Agar dapat menempelkan secara otomatis tanpa diminta berulang kali, pilih “Selalu” hanya untuk aplikasi yang diperlukan.",
+    "es": "La opción predeterminada de macOS es «Preguntar primero». Para pegar automáticamente sin que se repita la solicitud, elige «Siempre» solo para la app que necesites.",
+    "zh-Hans": "macOS 默认选择“先请求许可”。如需自动粘贴且不再反复询问，请仅为所需 App 选择“始终”。",
+    "pt-BR": "Por padrão, o macOS usa “Perguntar Primeiro”. Para colar automaticamente sem novos pedidos, escolha “Sempre” apenas para o app desejado.",
+    "de": "macOS verwendet standardmäßig „Erst fragen“. Wähle nur für die gewünschte App „Immer“, um automatisch und ohne erneute Nachfrage einzufügen.",
+    "zh-Hant": "macOS 預設為「永遠先詢問」。若要自動貼上且不再重複詢問，請只為所需的 App 選擇「總是」。",
+    "kk": "macOS әдепкіде «Алдымен сұрау» нұсқасын ұсынады. Қайта сұрамай автоматты түрде қою үшін «Әрқашан» нұсқасын тек қажетті қолданбаға таңдаңыз.",
+    "it": "L’opzione predefinita di macOS è “Chiedi prima”. Per incollare automaticamente senza ulteriori richieste, scegli “Sempre” solo per l’app che ti serve.",
+    "ja": "macOS の初期設定は「最初に尋ねる」です。毎回確認せずに自動ペーストするには、必要なアプリだけに「常に許可」を選択してください。",
+    "ko": "macOS의 기본값은 ‘먼저 물어보기’입니다. 매번 묻지 않고 자동으로 붙여넣으려면 필요한 앱에만 ‘항상’을 선택하세요.",
+    "pl": "Domyślnie macOS wybiera „Najpierw pytaj”. Aby wklejać automatycznie bez kolejnych pytań, wybierz „Zawsze” tylko dla potrzebnej aplikacji.",
+    "nl": "macOS gebruikt standaard ‘Vraag eerst’. Kies alleen voor de gewenste app ‘Altijd’ om automatisch te plakken zonder herhaalde vragen.",
+    "tr": "macOS’te saptanmış seçenek “Önce Sor”dur. Her seferinde sorulmadan otomatik yapıştırmak için yalnızca gereken uygulamada “Her Zaman”ı seçin.",
+    "vi": "Theo mặc định, macOS chọn “Hỏi trước”. Để tự động dán mà không bị hỏi lại, hãy chọn “Luôn luôn” chỉ cho ứng dụng cần dùng.",
+    "cs": "Výchozí volba v macOS je „Nejprve se zeptat“. Pro automatické vkládání bez dalších dotazů zvolte „Vždy“ jen u požadované aplikace.",
+    "sv": "Förvalet i macOS är ”Fråga först”. Välj ”Alltid” bara för den app du behöver för att klistra in automatiskt utan upprepade frågor.",
+    "da": "macOS bruger som standard ”Spørg først”. Vælg kun ”Altid” for den ønskede app for at indsætte automatisk uden gentagne spørgsmål.",
+    "nb": "Standardvalget i macOS er «Spør først». Velg «Alltid» bare for appen du trenger, for å lime inn automatisk uten gjentatte spørsmål."
   }
 }
