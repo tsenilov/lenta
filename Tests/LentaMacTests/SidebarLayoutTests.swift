@@ -154,17 +154,94 @@ final class SidebarLayoutTests: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 992, height: 313), styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host; window.orderFront(nil)
         defer { window.orderOut(nil) }
-        for width in [992, 1200] {
-            window.setContentSize(NSSize(width: width, height: 313))
-            for compact in [false, true] {
-                model.sidebarCollapsed = compact
-                model.filter.type = compact ? .text : .all
-                try await Task.sleep(nanoseconds: 250_000_000)
-                host.layoutSubtreeIfNeeded()
-                XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1, "The toolbar must not force the window wider")
-                try captureSettingsPreview(host, name: "toolbar-" + String(width) + (compact ? "-compact" : "-expanded"))
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for width in [992, 1200] {
+                window.setContentSize(NSSize(width: width, height: 313))
+                for compact in [false, true] {
+                    model.sidebarCollapsed = compact
+                    model.filter.type = compact ? .text : .all
+                    try await Task.sleep(for: .milliseconds(250))
+                    host.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1, "The toolbar must not force the window wider")
+                    let name = "toolbar-\(width)" + (compact ? "-compact" : "-expanded") + (dark ? "-dark" : "")
+                    try captureSettingsPreview(host, name: name)
+                }
             }
         }
+    }
+
+    @MainActor func testToolbarKeyboardHelpShowsCurrentShortcutsWithoutRunningActions() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pasteboard = NSPasteboard.withUniqueName()
+        let suite = "org.lenta.test.keyboard-help." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            pasteboard.releaseGlobally()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: pasteboard, deviceID: "keyboard-help",
+                             testVersion: try MediaBuild.load().version, settingsDefaults: defaults)
+        let previewKey = KeyBinding(code: 35, modifiers: NSEvent.ModifierFlags.option.rawValue, key: "P")
+        try model.shortcuts.set(previewKey, for: .preview)
+        var invokedAction = false
+        let view = ClipboardView(model: model, paste: { _, _ in invokedAction = true }, settings: {}, connectMac: {},
+                                 synchronize: { invokedAction = true })
+        let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
+        let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 992, height: 313),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = host
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        let help = try XCTUnwrap(accessibilityNodes(from: host).first {
+            accessibilityString($0, "accessibilityIdentifier") == "lenta.toolbar.shortcuts"
+        })
+        XCTAssertTrue(help.responds(to: #selector(NSAccessibilityButton.accessibilityPerformPress)))
+        XCTAssertTrue((help as AnyObject).accessibilityPerformPress())
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            for window in NSApp.windows where window.isVisible && window !== panel {
+                guard let content = window.contentView else { continue }
+                let labels = accessibilityNodes(from: content).flatMap { node in
+                    ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { accessibilityString(node, $0) }
+                }
+                if labels.contains(where: { $0.contains(ShortcutAction.preview.title) }),
+                   labels.contains(where: { $0.contains(previewKey.title) }) {
+                    XCTAssertFalse(invokedAction)
+                    try captureSettingsPreview(content, name: "toolbar-shortcuts")
+                    return
+                }
+            }
+        } while clock.now < deadline
+        XCTFail("The shortcuts popover must announce the configured preview binding")
+    }
+
+    @MainActor private func accessibilityNodes(from view: NSView) -> [NSObject] {
+        var pending: [NSObject] = [view]
+        var visited = Set<ObjectIdentifier>()
+        var nodes: [NSObject] = []
+        while let node = pending.popLast(), nodes.count < 1500 {
+            guard visited.insert(ObjectIdentifier(node)).inserted else { continue }
+            nodes.append(node)
+            let selector = NSSelectorFromString("accessibilityChildren")
+            if node.responds(to: selector) {
+                pending += node.perform(selector)?.takeUnretainedValue() as? [NSObject] ?? []
+            }
+        }
+        return nodes
+    }
+
+    @MainActor private func accessibilityString(_ node: NSObject, _ selectorName: String) -> String? {
+        let selector = NSSelectorFromString(selectorName)
+        guard node.responds(to: selector) else { return nil }
+        return node.perform(selector)?.takeUnretainedValue() as? String
     }
 
     @MainActor func testUpdateActionsInNarrowContentColumn() async throws {

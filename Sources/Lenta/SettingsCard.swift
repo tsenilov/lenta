@@ -171,13 +171,14 @@ struct SettingsSwitch: View {
     let title: String
     @Binding var isOn: Bool
     var hint: String = ""
+    var context: String?
 
     var body: some View {
         Toggle(isOn: $isOn) {
             Text(title).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .toggleStyle(.switch).accessibilityLabel(title).accessibilityHint(hint)
+        .toggleStyle(.switch).accessibilityLabel(context.map { $0 + " · " + title } ?? title).accessibilityHint(hint)
         .help(hint.isEmpty ? title : hint)
         .settingsRow(title)
     }

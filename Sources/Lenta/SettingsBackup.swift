@@ -247,10 +247,12 @@ struct BackupPreferencesView: View {
             }
             Divider()
             SettingsSwitch(title: L10n.tr("Каждый день на Google Drive"), isOn: $model.automaticSettingsBackups,
-                           hint: L10n.tr("Ежедневная копия настроек на Google Drive"))
+                           hint: L10n.tr("Ежедневная копия настроек на Google Drive"), context: L10n.tr("Только настройки"))
             PreferenceActions {
                 Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
-                Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }.settingsRow(L10n.tr("Копии на Google Drive…"))
+                Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
+                    .accessibilityLabel(L10n.tr("Только настройки") + " · " + L10n.tr("Копии на Google Drive…"))
+                    .settingsRow(L10n.tr("Копии на Google Drive…"))
             }.disabled(!driveReady)
             if !model.canUseGoogleDrive {
                 Text(L10n.tr("Подключите Google Drive.")).font(.caption).foregroundStyle(.secondary)

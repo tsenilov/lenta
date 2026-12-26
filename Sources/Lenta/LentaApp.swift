@@ -835,6 +835,50 @@ enum ShelfMotion: CaseIterable {
     }
 }
 
+private struct PanelShortcutHelp: View {
+    @ObservedObject var shortcuts: KeyboardShortcuts
+    @State private var showingShortcuts = false
+
+    var body: some View {
+        let title = L10n.tr("Клавиши")
+        Button { showingShortcuts.toggle() } label: {
+            Image(systemName: "keyboard")
+                .font(.system(size: 14))
+                .foregroundStyle(showingShortcuts ? Color.accentColor : Color.primary)
+                .frame(width: 30, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("lenta.toolbar.shortcuts")
+        .accessibilityLabel(title)
+        .help(title)
+        .popover(isPresented: $showingShortcuts, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                shortcutRow(ShortcutAction.open.title, keys: shortcuts.binding(.open).title)
+                shortcutRow(L10n.tr("Выбрать"), keys: "← →")
+                ForEach([ShortcutAction.paste, .slots, .preview, .plainPaste, .plainSlots], id: \.self) { action in
+                    shortcutRow(action.title, keys: shortcuts.binding(action).title)
+                }
+            }
+            .padding(14)
+            .frame(width: 282)
+        }
+    }
+
+    private func shortcutRow(_ title: String, keys: String) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Spacer(minLength: 0)
+            Text(keys)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct ClipboardView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -890,57 +934,64 @@ struct ClipboardView: View {
                         }
                     }.padding(.horizontal, 12).frame(minWidth: 150, maxWidth: .infinity).frame(height: 38)
                         .modifier(SearchBackground(style: style))
-                    LibraryFilterButton(model: model)
-                    let selectionID = model.sequenceSelectionID
-                    let sequenceTitle = selectionID == nil ? L10n.tr("Вставлять историю с последних") : L10n.tr("Вставить следующее из очереди")
-                    Menu {
-                        Button(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title) {
-                            if selectionID == model.sequenceSelectionID { sequencePaste?() }
-                        }.disabled(selectionID != nil && model.sequenceRemaining == 0)
-                        if let next = model.nextSequenceClip { Text(L10n.tr("Следующее: {0}", arguments:[String(next.displayTitle.prefix(80))])) }
-                        if model.sequenceStarted {
-                            Text(model.sequenceProgress)
-                            Button(selectionID != nil && model.sequenceRemaining > 0
-                                   ? L10n.tr("Отменить вставку по одной") : L10n.tr("Начать с последних заново")) {
-                                if selectionID == model.sequenceSelectionID { model.restartPasteSequence() }
+                    HStack(spacing: 4) {
+                        LibraryFilterButton(model: model)
+                        let selectionID = model.sequenceSelectionID
+                        let sequenceTitle = selectionID == nil ? L10n.tr("Вставлять историю с последних") : L10n.tr("Вставить следующее из очереди")
+                        Menu {
+                            Button(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title) {
+                                if selectionID == model.sequenceSelectionID { sequencePaste?() }
+                            }.disabled(selectionID != nil && model.sequenceRemaining == 0)
+                            if let next = model.nextSequenceClip { Text(L10n.tr("Следующее: {0}", arguments:[String(next.displayTitle.prefix(80))])) }
+                            if model.sequenceStarted {
+                                Text(model.sequenceProgress)
+                                Button(selectionID != nil && model.sequenceRemaining > 0
+                                       ? L10n.tr("Отменить вставку по одной") : L10n.tr("Начать с последних заново")) {
+                                    if selectionID == model.sequenceSelectionID { model.restartPasteSequence() }
+                                }
                             }
-                        }
-                    } label: {
-                        Label(model.sequenceStarted ? "\(model.sequenceRemaining)" : "", systemImage:"clock.arrow.circlepath")
-                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityIdentifier("lenta.toolbar.sequence")
-                        .help(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title)
-                        .accessibilityLabel(sequenceTitle)
-                        .accessibilityValue(model.sequenceStarted ? model.sequenceProgress : "")
-                    ViewThatFits(in: .horizontal) {
-                        Text(L10n.tr("← → выбрать   {0} / {1}   {2} просмотр", arguments: [String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.slots).title), String(describing: model.shortcuts.binding(.preview).title)])).fixedSize(horizontal: true, vertical: false)
-                        Text("← →   \(model.shortcuts.binding(.slots).title)   \(model.shortcuts.binding(.plainSlots).title)").fixedSize(horizontal: true, vertical: false)
-                        Text(model.shortcuts.binding(.slots).title).fixedSize(horizontal: true, vertical: false)
-                    }.font(.system(size: 10)).foregroundStyle(.secondary)
-                        .help(L10n.tr("{0} открыть · ← → выбрать · {1} вставить · {2} обычный текст", arguments: [String(describing: model.shortcuts.binding(.open).title), String(describing: model.shortcuts.binding(.paste).title), String(describing: model.shortcuts.binding(.plainSlots).title)]))
-                    if let until = model.pauseUntil, model.paused {
-                        Text(until, format: .dateTime.hour().minute().locale(L10n.locale))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.orange).fixedSize()
+                        } label: {
+                            Label(model.sequenceStarted ? "\(model.sequenceRemaining)" : "", systemImage: "clock.arrow.circlepath")
+                                .font(.system(size: 16))
+                                .frame(minWidth: 30, minHeight: 30)
+                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .accessibilityIdentifier("lenta.toolbar.sequence")
+                            .help(sequenceTitle + " · " + model.shortcuts.binding(.queueNext).title)
+                            .accessibilityLabel(sequenceTitle)
+                            .accessibilityValue(model.sequenceStarted ? model.sequenceProgress : "")
+                        PanelShortcutHelp(shortcuts: model.shortcuts)
                     }
-                    Button { model.toggleRecording() } label: {
-                        Image(systemName: model.paused ? "play.fill" : "pause.fill").frame(width: 24, height: 26)
-                    }.buttonStyle(.borderless)
-                        .help(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
-                        .accessibilityLabel(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
-                        .contextMenu {
-                            if model.paused { Button(L10n.tr("Продолжить сейчас")) { model.toggleRecording() }; Divider() }
-                            Button(L10n.tr("Пауза до ручного включения")) { model.pauseRecording(until: nil) }
-                            Button(L10n.tr("Пауза до завтра")) { model.pauseRecording(until: RecordingPause.tomorrow()) }
-                            ForEach([5, 15, 60], id: \.self) { minutes in
-                                Button(model.paused ? L10n.tr("Начать через {0} мин", arguments: [String(describing: minutes)]) : L10n.tr("Пауза на {0} мин", arguments: [String(describing: minutes)])) { model.pauseFor(minutes: minutes) }
-                            }
+                    Rectangle().fill(style.border).frame(width: 1, height: 16).accessibilityHidden(true)
+                    HStack(spacing: 4) {
+                        if let until = model.pauseUntil, model.paused {
+                            Text(until, format: .dateTime.hour().minute().locale(L10n.locale))
+                                .font(.caption.monospacedDigit()).foregroundStyle(.orange).fixedSize()
                         }
-                    Button(action: synchronize) {
-                        Image(systemName: model.googleRecoveryRequired == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.circle.fill")
-                            .foregroundStyle(model.googleRecoveryRequired == nil ? Color.primary : Color.orange).frame(width: 24, height: 26)
-                    }.buttonStyle(.borderless).disabled(model.syncing)
-                        .help(driveActionTitle)
-                        .accessibilityLabel(driveActionTitle)
+                        Button { model.toggleRecording() } label: {
+                            Image(systemName: model.paused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.primary)
+                                .frame(width: 30, height: 30).contentShape(Rectangle())
+                        }.buttonStyle(.borderless)
+                            .help(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
+                            .accessibilityLabel(model.pauseUntil.map { L10n.tr("Пауза до ") + $0.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.locale)) } ?? (model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")))
+                            .contextMenu {
+                                if model.paused { Button(L10n.tr("Продолжить сейчас")) { model.toggleRecording() }; Divider() }
+                                Button(L10n.tr("Пауза до ручного включения")) { model.pauseRecording(until: nil) }
+                                Button(L10n.tr("Пауза до завтра")) { model.pauseRecording(until: RecordingPause.tomorrow()) }
+                                ForEach([5, 15, 60], id: \.self) { minutes in
+                                    Button(model.paused ? L10n.tr("Начать через {0} мин", arguments: [String(describing: minutes)]) : L10n.tr("Пауза на {0} мин", arguments: [String(describing: minutes)])) { model.pauseFor(minutes: minutes) }
+                                }
+                            }
+                        Button(action: synchronize) {
+                            Image(systemName: model.googleRecoveryRequired == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.circle.fill")
+                                .font(.system(size: 15))
+                                .foregroundStyle(model.googleRecoveryRequired == nil ? Color.primary : Color.orange)
+                                .frame(width: 30, height: 30).contentShape(Rectangle())
+                        }.buttonStyle(.borderless).disabled(model.syncing)
+                            .help(driveActionTitle)
+                            .accessibilityLabel(driveActionTitle)
+                    }
                 }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
             HStack(spacing: 0) {
                 if model.sidebarCollapsed {

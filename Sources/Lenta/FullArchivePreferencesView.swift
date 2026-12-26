@@ -109,7 +109,7 @@ struct FullArchivePreferencesView: View {
                 if enabled { configuringSchedule = true }
                 else { model.automaticArchiveBackups = false }
             }
-        ), hint: L10n.tr("Ежедневная копия на Google Drive")).disabled(busy)
+        ), hint: L10n.tr("Ежедневная копия на Google Drive"), context: L10n.tr("Архив истории")).disabled(busy)
         PreferenceActions {
             Button(L10n.tr("Копии на Google Drive…")) {
                 perform {
@@ -120,7 +120,9 @@ struct FullArchivePreferencesView: View {
                         model.archiveStatus = L10n.tr("Резервных копий пока нет.")
                     }
                 }
-            }.disabled(!driveReady).settingsRow(L10n.tr("Копии на Google Drive…"))
+            }.disabled(!driveReady)
+                .accessibilityLabel(L10n.tr("Архив истории") + " · " + L10n.tr("Копии на Google Drive…"))
+                .settingsRow(L10n.tr("Копии на Google Drive…"))
         }
         if !model.canUseGoogleDrive {
             Text(L10n.tr("Подключите Google Drive.")).font(.caption).foregroundStyle(.secondary)

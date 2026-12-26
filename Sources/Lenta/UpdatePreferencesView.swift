@@ -30,7 +30,7 @@ struct UpdatePreferencesView: View {
                     }
                     VStack(alignment: .leading, spacing: 8) { status; updateActions }
                 }
-                if updater.hasInstallOffer && updater.stage == "available" {
+                if updater.hasInstallOffer {
                     Text(L10n.tr("После установки Lenta перезапустится."))
                         .font(.callout).foregroundStyle(.secondary)
                 }

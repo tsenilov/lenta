@@ -569,7 +569,9 @@ struct PreferencesView: View {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                Text(model.status).font(.caption).textSelection(.enabled)
+                if model.canUseGoogleDrive && !model.changingDriveLocation && !model.sharedFolderNeedsConsent {
+                    Text(model.syncSummary).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
             }
             driveAction
@@ -616,14 +618,12 @@ struct PreferencesView: View {
                     }
                 }
                 ForEach(state.candidates) { peer in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(protectedDeviceLabel(peer.device))
-                            if let fingerprint = peer.fingerprint {
-                                Text(fingerprint).font(.caption.monospaced()).textSelection(.enabled)
-                            }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(protectedDeviceLabel(peer.device)).fixedSize(horizontal: false, vertical: true)
+                        if let fingerprint = peer.fingerprint {
+                            Text(fingerprint).font(.caption.monospaced()).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer()
                         if peer.request == nil {
                             Button(L10n.tr("Предложить сопряжение")) {
                                 Task { await model.proveProtectedPairing(peer) }

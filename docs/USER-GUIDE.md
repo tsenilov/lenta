@@ -78,6 +78,8 @@ of the screen; card width stays fixed. New installs start near square cards;
 resizing changes their height. **Default size** resets the shelf height.
 The button next to Lenta collapses/restores the sidebar.
 
+Click the keyboard icon to see the current shortcuts for moving between cards, pasting and previewing.
+
 Drag the sidebar's right edge to
 change its width. Collapsing keeps a 56-point icon rail with clickable History,
 Favorites, device and collection destinations, plus Settings pinned at the bottom.
