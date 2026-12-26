@@ -105,12 +105,11 @@ continue working after an update.
 
 Drive remains disconnected until you connect it. The default is the app's hidden
 folder. Selecting a normal folder asks for `drive.file`, rather than access to
-your entire Drive. Key exchange in the default hidden folder is automatic.
-In a manually selected folder, compare the code of each peer on both Macs
-before granting access. Shared folders also require explicit trust. Approvals
-remain local to the account, folder and device key. Update every Mac first.
-Older clients may still share keys automatically. Revoking folder access cannot
-invalidate keys already received.
+your entire Drive. Before sharing keys with a new device in either location,
+compare its code on both Macs and confirm access. Shared folders also require
+explicit trust. Each approval belongs to a specific account, storage location
+and device key. Older clients may still share keys automatically. Revoking
+folder access cannot invalidate keys already received.
 
 Shared settings are on by default when you connect Drive. To customize a Mac
 independently, turn off **Settings → Sync → Shared settings across all Macs**
