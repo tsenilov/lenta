@@ -1,11 +1,14 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import LentaCore
 
 final class UpdateReleaseTests: XCTestCase {
     func testNumericVersionOrdering() {
         XCTAssertLessThan(ReleaseVersion("0.2.9")!, ReleaseVersion("0.2.10")!)
         XCTAssertLessThan(ReleaseVersion("0.9.0")!, ReleaseVersion("1.0.0")!)
-        for value in ["", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "1.-2.3", "1.2.x", "1..3"] { XCTAssertNil(ReleaseVersion(value)) }
+        for value in ["", "01.2.3", "1.02.3", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta", "1.-2.3", "1.2.x", "1..3"] { XCTAssertNil(ReleaseVersion(value)) }
     }
     func testPublicChannelUsesOnlyCanonicalReleaseAssetAddresses() {
         let releases = "https://api.github.com/repos/tsenilov/lenta/releases"
@@ -21,6 +24,18 @@ final class UpdateReleaseTests: XCTestCase {
                       releases + "/assets/-1", releases + "/assets/0", releases + "/assets/01",
                       releases + "/assets/%31", releases + "/assets/1/", releases + "/assets/1/other"] {
             XCTAssertFalse(LentaUpdateChannel.isAssetURL(URL(string: value)!), value)
+        }
+    }
+
+    func testFeedRedirectsAreLimitedToHTTPSAssetHosts() throws {
+        let origin = LentaUpdateChannel.assetURL(123)
+        let hosts: Set<String> = ["release-assets.githubusercontent.com"]
+        let valid = URLRequest(url: URL(string: "https://release-assets.githubusercontent.com/path")!)
+        XCTAssertNoThrow(try BoundedHTTP.redirected(valid, from: origin, redirectHosts: hosts))
+        for target in ["https://example.org/", "http://release-assets.githubusercontent.com/",
+                       "https://release-assets.githubusercontent.com:8080/", "https://user@release-assets.githubusercontent.com/"] {
+            XCTAssertThrowsError(try BoundedHTTP.redirected(URLRequest(url: URL(string: target)!), from: origin,
+                                                           redirectHosts: hosts))
         }
     }
 

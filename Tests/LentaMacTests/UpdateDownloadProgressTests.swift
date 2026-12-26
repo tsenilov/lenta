@@ -2,6 +2,23 @@ import XCTest
 @testable import Lenta
 
 final class UpdateDownloadProgressTests: XCTestCase {
+    @MainActor func testArchiveSizeLimitCancelsOversizedHeadersAndUnboundedResponses() {
+        for header in [true, false] {
+            let service = AppUpdateService()
+            var cancelled = false
+            service.showDownloadInitiated { cancelled = true }
+            if header {
+                service.showDownloadDidReceiveExpectedContentLength(1_000_000_000)
+            } else {
+                service.showDownloadDidReceiveData(ofLength: 999_999_999)
+                XCTAssertFalse(cancelled)
+                service.showDownloadDidReceiveData(ofLength: UInt64.max)
+            }
+            XCTAssertTrue(cancelled)
+            XCTAssertFalse(service.hasInstallOffer)
+        }
+    }
+
     @MainActor func testRevisedExpectedLengthImmediatelyUpdatesDeterminateProgress() throws {
         let service = AppUpdateService()
         service.showDownloadInitiated { }

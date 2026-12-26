@@ -44,10 +44,19 @@ extension AppUpdateService {
         handleDownloadStart()
     }
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
+        guard expectedContentLength <= (signedArchiveLength ?? 999_999_999) else {
+            cancelCurrentUpdate()
+            return
+        }
         expectedBytes = expectedContentLength
         updateDownloadProgress()
     }
     func showDownloadDidReceiveData(ofLength length: UInt64) {
+        let limit = signedArchiveLength ?? 999_999_999
+        guard downloadedBytes <= limit, length <= limit - downloadedBytes else {
+            cancelCurrentUpdate()
+            return
+        }
         downloadedBytes += length
         updateDownloadProgress()
     }

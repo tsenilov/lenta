@@ -612,6 +612,8 @@ struct PreferencesView: View {
     @ViewBuilder private var privacy: some View {
         SettingsCard(L10n.tr("Запись истории"), icon: "doc.on.clipboard", help: L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю.")) {
             recording
+            SettingsSwitch(title: L10n.tr("Пропускать ключи и токены известных форматов"), isOn: $model.skipClipboardSecrets)
+            caption(L10n.tr("Если в тексте найдено совпадение, вся копия останется вне истории. При ошибке выключите фильтр и скопируйте заново."))
         }
         SettingsCard(L10n.tr("Исключённые приложения"), icon: "hand.raised", help: [
             L10n.tr("Приложения из списка не добавляют записи в историю. Уже сохранённые карточки остаются."),

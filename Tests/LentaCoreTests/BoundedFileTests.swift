@@ -5,6 +5,23 @@ import Darwin
 @testable import LentaCore
 
 final class BoundedFileTests: XCTestCase {
+    func testManagedRecordRejectsHardLinksWhileDocumentsCanStillOpen() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(OperationCodec.filename(UUID()))
+        let link = directory.appendingPathComponent("linked-document")
+        let bytes = Data([42])
+        try bytes.write(to: file)
+        XCTAssertEqual(try BoundedFile.readJournalRecord(file), bytes)
+        try files.linkItem(at: file, to: link)
+        XCTAssertEqual(try BoundedFile.read(link, maximumBytes: 1), bytes)
+        XCTAssertThrowsError(try BoundedFile.readJournalRecord(file)) {
+            XCTAssertEqual($0 as? HistoryError, .corruptRecord)
+        }
+    }
+
     #if canImport(Darwin)
     func testFramedReaderDoesNotOpenLinksOrPipes() throws {
         let files = FileManager.default

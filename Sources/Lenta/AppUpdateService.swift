@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import Sparkle
 import LentaCore
 
@@ -18,6 +19,11 @@ import LentaCore
     private var probeTimeout: Task<Void, Never>?
     private var feedURL: URL?
     private var expectedArchive: URL?
+    private(set) var signedArchiveLength: UInt64?
+    private var expectedBuild: Int?
+    private var expectedVersion: String?
+    private let installedBuild: Int?
+    private let feedPublicKey: Data?
     private var timer: Timer?
     private let transport: BoundedHTTP
     let channelEnabled: Bool
@@ -218,7 +224,10 @@ import LentaCore
         status = L10n.tr("Обновление отменено")
     }
     func setDriverStatus(_ text: String) { status = text }
-    init(session: URLSession = .shared, installedVersion: String? = nil, channelEnabled: Bool = true) {
+    init(session: URLSession = .shared, installedVersion: String? = nil, channelEnabled: Bool = true,
+         installedBuild: Int? = nil, feedPublicKey: Data? = nil) {
+        self.installedBuild = installedBuild ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { Int($0) }
+        self.feedPublicKey = feedPublicKey ?? (Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String).flatMap { Data(base64Encoded: $0) }
         self.channelEnabled = channelEnabled
         let configuration = session.configuration
         // BoundedHTTP also disables shared credentials, cookies and caching.
@@ -261,6 +270,9 @@ import LentaCore
         updateReply = nil
         cancelUpdate = nil
         expectedArchive = nil
+        expectedVersion = nil
+        expectedBuild = nil
+        signedArchiveLength = nil
         status = L10n.tr("Проверяем новую версию…")
         defer { checking = false }
         do {
@@ -273,6 +285,9 @@ import LentaCore
                 return
             }
             expectedArchive = release.archive
+            expectedVersion = release.version
+            expectedBuild = release.build
+            signedArchiveLength = release.length
             offeredNotes = release.notes
             feedServer?.stop()
             let server = UpdateFeedServer(xml: release.xml); feedServer = server
@@ -290,7 +305,7 @@ import LentaCore
 
     private static let assetHeaders = ["Accept": "application/octet-stream", "X-GitHub-Api-Version": "2022-11-28"]
 
-    func resolveRelease(probe: Bool) async throws -> (xml: Data, archive: URL, notes: String)? {
+    func resolveRelease(probe: Bool) async throws -> (xml: Data, archive: URL, notes: String, version: String, build: Int, length: UInt64)? {
         guard channelEnabled else { throw LentaError.message(status) }
         var request = URLRequest(url: LentaUpdateChannel.latest, timeoutInterval: 25)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -307,14 +322,23 @@ import LentaCore
         var feedRequest = URLRequest(url: LentaUpdateChannel.assetURL(assets.feed.id), timeoutInterval: 25)
         feedRequest.allHTTPHeaderFields = Self.assetHeaders
         let xml = try await releaseDocument(feedRequest, feed: true)
-        try Self.validateFeed(xml, archive: archive, length: assets.archive.size, version: assets.version)
-        let notes = try Self.localizedNotes(in: xml, language: L10n.language)
-        return (xml, archive, notes)
+        guard xml.count == assets.feed.size, let feedPublicKey, let installedBuild,
+              let current = ReleaseVersion(currentVersion) else { throw UpdateReleaseError.incomplete }
+        let content = try Self.authenticatedFeed(xml, publicKey: feedPublicKey)
+        let build = try Self.validateFeed(content, archive: archive, length: assets.archive.size, version: assets.version)
+        guard installedBuild > 0,
+              (latest > current && build > installedBuild) ||
+              (probe && latest == current && build == installedBuild) else { throw UpdateReleaseError.incomplete }
+        let notes = try Self.localizedNotes(in: content, language: L10n.language)
+        // Sparkle independently verifies the signature on the exact bytes received from GitHub.
+        return (xml, archive, notes, assets.version, build, UInt64(assets.archive.size))
     }
 
     private func releaseDocument(_ request: URLRequest, feed: Bool) async throws -> Data {
         let (data, response) = try await transport.data(for: request, maximumBytes: feed ? 999_999 : 1_999_999,
-                                                        allowRedirects: feed, oversizedSuccessError: UpdateReleaseError.incomplete)
+                                                        allowRedirects: feed,
+                                                        redirectHosts: ["release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+                                                        oversizedSuccessError: UpdateReleaseError.incomplete)
         guard let http = response as? HTTPURLResponse else { throw LentaError.message(L10n.tr("GitHub не ответил.")) }
         if http.statusCode == 200 { return data }
         guard http.url?.host == request.url?.host else {
@@ -343,18 +367,42 @@ import LentaCore
         return error.message.range(of: "secondary rate limit", options: .caseInsensitive) != nil
     }
 
-    static func validateFeed(_ data: Data, archive: URL, length: Int64, version: String) throws {
+    // Sparkle 2.11.1 common_cli/Signing.swift appends this canonical trailer to
+    // the signed bytes. Never parse unverified XML or reserialize the feed.
+    static func authenticatedFeed(_ data: Data, publicKey: Data) throws -> Data {
+        let marker = Data("<!-- sparkle-signatures:\n".utf8)
+        guard data.count < 1_000_000,
+              let range = data.range(of: marker), range.lowerBound > data.startIndex,
+              data.endIndex - range.upperBound < 160,
+              let trailer = String(data: data[range.upperBound...], encoding: .utf8),
+              trailer.hasPrefix("edSignature: "),
+              let signature = Data(base64Encoded: String(trailer.dropFirst("edSignature: ".count).prefix(88))),
+              signature.count == 64 else { throw UpdateReleaseError.incomplete }
+        let content = data.prefix(upTo: range.lowerBound)
+        guard trailer == "edSignature: \(signature.base64EncodedString())\nlength: \(content.count)\n-->\n",
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey),
+              key.isValidSignature(signature, for: content) else { throw UpdateReleaseError.incomplete }
+        return content
+    }
+
+    @discardableResult
+    static func validateFeed(_ data: Data, archive: URL, length: Int64, version: String) throws -> Int {
         let sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
         guard LentaUpdateChannel.isAssetURL(archive) else { throw UpdateReleaseError.unsafeAddress }
-        guard data.count < 1_000_000,
+        guard data.count < 1_000_000, length > 0, length < 1_000_000_000, ReleaseVersion(version) != nil,
               let document = try? XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever),
               document.dtd == nil,
+              let channels = try? document.nodes(forXPath: "/rss/channel"), channels.count == 1,
+              let channel = channels.first as? XMLElement,
+              channel.elements(forLocalName: "bundleIdentifier", uri: sparkle).count == 1,
+              channel.elements(forLocalName: "bundleIdentifier", uri: sparkle).first?.stringValue == "org.lenta.clipboard",
               (try? document.nodes(forXPath: "//enclosure").count) == 1,
               let items = try? document.nodes(forXPath: "/rss/channel/item"), items.count == 1,
               let item = items.first as? XMLElement,
               let builds = item.elements(forLocalName: "version", uri: sparkle).first?.stringValue,
               let build = Int(builds), build > 0, String(build) == builds,
               item.elements(forLocalName: "version", uri: sparkle).count == 1,
+              item.elements(forLocalName: "shortVersionString", uri: sparkle).count == 1,
               item.elements(forLocalName: "shortVersionString", uri: sparkle).compactMap(\.stringValue) == [version],
               let node = item.elements(forName: "enclosure").first, item.elements(forName: "enclosure").count == 1,
               node.attribute(forName: "url")?.stringValue == archive.absoluteString,
@@ -363,6 +411,7 @@ import LentaCore
               Data(base64Encoded: signature)?.count == 64 else {
             throw LentaError.message(L10n.tr("GitHub вернул неверный список обновлений. Ожидался XML со ссылкой на подписанный архив Lenta."))
         }
+        return build
     }
     static func localizedNotes(in data: Data, language: L10n.Language) throws -> String {
         let document = try XMLDocument(data: data, options: .nodeLoadExternalEntitiesNever)
@@ -413,7 +462,10 @@ import LentaCore
     }
     func feedURLString(for updater: SPUUpdater) -> String? { feedURL?.absoluteString }
     func updater(_ updater: SPUUpdater, shouldProceedWithUpdate updateItem: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
-        guard let url = updateItem.fileURL, LentaUpdateChannel.isAssetURL(url), url == expectedArchive else { throw UpdateReleaseError.unsafeAddress }
+        guard let url = updateItem.fileURL, LentaUpdateChannel.isAssetURL(url), url == expectedArchive,
+              updateItem.contentLength == signedArchiveLength,
+              updateItem.displayVersionString == expectedVersion, let expectedBuild,
+              updateItem.versionString == String(expectedBuild) else { throw UpdateReleaseError.unsafeAddress }
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate updateItem: SUAppcastItem) -> Bool { false }
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) { offeredVersion = item.displayVersionString; status = L10n.tr("Доступна версия {0}", arguments: [String(describing: item.displayVersionString)]); completeProbe(.success(())) }

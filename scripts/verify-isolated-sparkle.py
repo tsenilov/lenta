@@ -2,7 +2,7 @@
 """Exercise real Sparkle replacement with a disposable bundle and no account."""
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,9 +26,12 @@ import CryptoKit
 let key = Curve25519.Signing.PrivateKey()
 print(key.publicKey.rawRepresentation.base64EncodedString())
 fflush(stdout)
-guard let path = readLine() else { exit(2) }
-let data = try Data(contentsOf: URL(fileURLWithPath: path))
-print(try key.signature(for: data).base64EncodedString())
+for _ in 0..<3 {
+    guard let path = readLine() else { exit(2) }
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    print(try key.signature(for: data).base64EncodedString())
+    fflush(stdout)
+}
 """
 
 
@@ -69,7 +72,8 @@ def bundle(path, products, binary, identifier, pubkey, version, build, *, separa
     info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundleIdentifier=identifier,
                 CFBundlePackageType="APPL", CFBundleShortVersionString=version, CFBundleVersion=str(build),
                 LSMinimumSystemVersion="14.0", LSUIElement=True, SUPublicEDKey=pubkey,
-                SUVerifyUpdateBeforeExtraction=True,
+                SUVerifyUpdateBeforeExtraction=True, SURequireSignedFeed=True,
+                SURequireFeedBundleIdentifier=True, SUSignedFeedFailureExpirationInterval=0.0,
                 SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False, SUSendProfileInfo=False,
                 SUEnableInstallerLauncherService=False, NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),
                 FixtureVersion=CONFIG["version"])
@@ -217,7 +221,39 @@ def check_archive_signature(case, archive, key, signature):
     print("LENTA_ARCHIVE_SIGNATURE_OK", hashlib.sha256(archive.read_bytes()).hexdigest(), flush=True)
 
 
+def sign_fixture(signer, path):
+    signer.stdin.write(str(path) + "\n")
+    signer.stdin.flush()
+    signature = base64.b64decode(signer.stdout.readline().strip(), validate=True)
+    require(len(signature) == 64, "fixture signing failed")
+    return signature
+
+
+def fixture_feed(case, identifier, endpoint, data, signature, signer):
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, f"{{{NS}}}bundleIdentifier").text = identifier
+    item = ET.SubElement(channel, "item")
+    ET.SubElement(item, "title").text = "Disposable test"
+    ET.SubElement(item, f"{{{NS}}}version").text = str(CONFIG["build"])
+    ET.SubElement(item, f"{{{NS}}}shortVersionString").text = CONFIG["version"]
+    ET.SubElement(item, "enclosure", {"url": endpoint, "length": str(len(data)),
+                  "type": "application/octet-stream",
+                  f"{{{NS}}}edSignature": base64.b64encode(signature).decode()})
+    ET.register_namespace("sparkle", NS)
+    content = ET.tostring(rss, encoding="utf-8", xml_declaration=True)
+    path = case / "unsigned.xml"
+    path.write_bytes(content)
+    encoded = base64.b64encode(sign_fixture(signer, path)).decode("ascii")
+    return content + f"<!-- sparkle-signatures:\nedSignature: {encoded}\nlength: {len(content)}\n-->\n".encode("ascii")
+
+
 def exercise(products, work, binary, hosts=None, *, native_entry=False):
+    with ExitStack() as stack:
+        exercise_with_server(products, work, binary, hosts, native_entry, stack)
+
+
+def exercise_with_server(products, work, binary, hosts, native_entry, stack):
     identifier = "org.lenta.qa.sparkle." + uuid.uuid4().hex
     case = work / identifier
     old, new = case / "Probe.app", case / "candidate/Probe.app"
@@ -255,43 +291,44 @@ def exercise(products, work, binary, hosts=None, *, native_entry=False):
             else:
                 bundle(new, products, binary, identifier, key, CONFIG["version"], CONFIG["build"])
             run("ditto", "-c", "-k", "--keepParent", new, archive)
-            output, _ = signer.communicate(str(archive) + "\n", timeout=15)
-            signature = bytearray(base64.b64decode(output.strip(), validate=True))
-            require(signer.returncode == 0 and len(signature) == 64, "fixture signing failed")
+            signature = sign_fixture(signer, archive)
+            data = archive.read_bytes()
+            endpoint, hits = stack.enter_context(serve(data))
+            damaged = bytearray(signature)
+            damaged[0] ^= 1
+            invalid_zip_feed = fixture_feed(case, identifier, endpoint, data, damaged, signer)
+            valid_feed = fixture_feed(case, identifier, endpoint, data, signature, signer)
+            require(signer.wait(timeout=15) == 0, "fixture signing failed")
         finally:
             if signer.poll() is None:
                 signer.kill()
     check_archive_signature(case, archive, key, signature)
-    data = archive.read_bytes()
     if hosts:
         env, clip = prepare_history(case, hosts[0])
         local = case / "smoke-storage/Local"
         initial = journal_files(local)
         require(len(initial) == 2, "unexpected seeded journal")
         check_history(case, env, clip, before)
-    with serve(data) as (endpoint, hits):
-        (case / "endpoint").write_text(endpoint)
-        damaged = bytearray(signature)
-        damaged[0] ^= 1
-        exercise_one(case, identifier, key, endpoint, data, hits, damaged, reject=True, previous=previous,
-                     native_digest=after if native_entry else None)
-        if hosts:
-            check_history(case, env, clip, before)
-            require(journal_files(local) == initial, "rejection changed history")
-        original = journal_files(case)
-        require(len(original) == 2, "expected one insertion and a favorite")
-        with observe_panel(case, old, enabled=bool(hosts)) as observation:
-            exercise_one(case, identifier, key, endpoint, data, hits, signature, reject=False, previous=previous,
-                         native_digest=after if native_entry else None, observation=observation)
-        require(journal_files(case) == original, "replacement changed the encrypted journal")
-        print("LENTA_SPARKLE_JOURNAL_OK", len(original), flush=True)
-        if hosts:
-            check_history(case, env, clip, after)
-            require(journal_files(local) == initial, "installed build changed history")
-            print("LENTA_FULL_HOST_OK", json.dumps(dict(previous=previous, current=CONFIG,
-                  before=before.hex(), after=after.hex(), journal_files=len(initial),
-                  relaunched="Probe then Lenta" if native_entry else "Lenta via SmokeLauncher",
-                  verified_by="Lenta", distribution_signature=False)), flush=True)
+    (case / "endpoint").write_text(endpoint)
+    exercise_one(case, identifier, key, data, hits, invalid_zip_feed, reject=True, previous=previous,
+                 native_digest=after if native_entry else None)
+    if hosts:
+        check_history(case, env, clip, before)
+        require(journal_files(local) == initial, "rejection changed history")
+    original = journal_files(case)
+    require(len(original) == 2, "expected one insertion and a favorite")
+    with observe_panel(case, old, enabled=bool(hosts)) as observation:
+        exercise_one(case, identifier, key, data, hits, valid_feed, reject=False, previous=previous,
+                     native_digest=after if native_entry else None, observation=observation)
+    require(journal_files(case) == original, "replacement changed the encrypted journal")
+    print("LENTA_SPARKLE_JOURNAL_OK", len(original), flush=True)
+    if hosts:
+        check_history(case, env, clip, after)
+        require(journal_files(local) == initial, "installed build changed history")
+        print("LENTA_FULL_HOST_OK", json.dumps(dict(previous=previous, current=CONFIG,
+              before=before.hex(), after=after.hex(), journal_files=len(initial),
+              relaunched="Probe then Lenta" if native_entry else "Lenta via SmokeLauncher",
+              verified_by="Lenta", distribution_signature=False)), flush=True)
 
 
 def journal_files(case):
@@ -371,22 +408,13 @@ def check_observation(observed, reopened, initial):
             "panel observation does not match the relaunched process")
 
 
-def exercise_one(case, identifier, key, endpoint, data, hits, signature, reject, *, previous=None,
+def exercise_one(case, identifier, key, data, hits, feed, reject, *, previous=None,
                  native_digest=None, observation=None):
     launcher = case / "Probe.app"
     old = case / "Lenta.app" if previous else launcher
     initial = previous or {"version":"0.0.0", "build":1}
     hits.clear()
-    rss = ET.Element("rss", version="2.0")
-    item = ET.SubElement(ET.SubElement(rss, "channel"), "item")
-    ET.SubElement(item, "title").text = "Disposable test"
-    ET.SubElement(item, f"{{{NS}}}version").text = str(CONFIG["build"])
-    ET.SubElement(item, f"{{{NS}}}shortVersionString").text = CONFIG["version"]
-    ET.SubElement(item, "enclosure", {"url": endpoint, "length": str(len(data)),
-                  "type": "application/octet-stream",
-                  f"{{{NS}}}edSignature": base64.b64encode(signature).decode()})
-    ET.register_namespace("sparkle", NS)
-    ET.ElementTree(rss).write(case / "appcast.xml", encoding="utf-8", xml_declaration=True)
+    (case / "appcast.xml").write_bytes(feed)
     for artifact in ("reopened.json", "launched.pid", "reopened.png", "settings-lifecycle.png", "handoff.json"):
         require(not (case / artifact).exists(), "unexpected prior relaunch")
     with subprocess.Popen([launcher / "Contents/MacOS/Probe"]) as process:

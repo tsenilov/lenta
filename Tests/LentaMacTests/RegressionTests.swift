@@ -468,12 +468,14 @@ final class RegressionTests: XCTestCase {
     }
     @MainActor func testUpdateFeedRejectsGitHubJSONAndWrongArchive() throws {
         let archive = LentaUpdateChannel.assetURL(123), signature = Data(repeating: 1, count: 64).base64EncodedString()
-        let xml = Data("<rss xmlns:sparkle=\"http://www.andymatuschak.org/xml-namespaces/sparkle\"><channel><item><sparkle:version>30</sparkle:version><sparkle:shortVersionString>0.5.0</sparkle:shortVersionString><enclosure url=\"\(archive)\" length=\"400\" sparkle:edSignature=\"\(signature)\"/></item></channel></rss>".utf8)
+        let xml = Data("<rss xmlns:sparkle=\"http://www.andymatuschak.org/xml-namespaces/sparkle\"><channel><sparkle:bundleIdentifier>org.lenta.clipboard</sparkle:bundleIdentifier><item><sparkle:version>30</sparkle:version><sparkle:shortVersionString>0.5.0</sparkle:shortVersionString><enclosure url=\"\(archive)\" length=\"400\" sparkle:edSignature=\"\(signature)\"/></item></channel></rss>".utf8)
         XCTAssertNoThrow(try AppUpdateService.validateFeed(xml, archive: archive, length: 400, version: "0.5.0"))
         XCTAssertThrowsError(try AppUpdateService.validateFeed(xml, archive: archive, length: 400, version: "0.5.1"))
         XCTAssertThrowsError(try AppUpdateService.validateFeed(Data("{\"name\":\"appcast.xml\"}".utf8), archive: archive, length: 400, version: "0.5.0"))
         let source = String(decoding: xml, as: UTF8.self)
-        for malformed in [source.replacingOccurrences(of: signature, with: "AQ=="),
+        for malformed in [source.replacingOccurrences(of: "org.lenta.clipboard", with: "org.lenta.other"),
+                          source.replacingOccurrences(of: "<sparkle:bundleIdentifier>org.lenta.clipboard</sparkle:bundleIdentifier>", with: ""),
+                          source.replacingOccurrences(of: signature, with: "AQ=="),
                           source.replacingOccurrences(of: ">30<", with: ">0<"),
                           source.replacingOccurrences(of: "</item>", with: "<sparkle:deltas><enclosure/></sparkle:deltas></item>")] {
             XCTAssertThrowsError(try AppUpdateService.validateFeed(Data(malformed.utf8), archive: archive, length: 400, version: "0.5.0"))

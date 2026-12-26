@@ -16,6 +16,27 @@ import LentaCore
     func remove(_ account: String) throws { values.removeValue(forKey: account) }
 }
 
+/// One authenticated record prevents partial initialization or a missing seed
+/// from silently turning a new profile into a legacy one.
+struct HistoryKeys {
+    let journalKey: Data
+    let cloudSeed: Data
+
+    fileprivate init(record: Data) throws {
+        if record.count == 32 {
+            // Existing v1 profiles may already have shared their journal key.
+            // Keeping them readable is not a migration or a revocation.
+            journalKey = record
+            cloudSeed = record
+            return
+        }
+        guard record.count == 65, record.first == 2 else { throw HistoryError.corruptRecord }
+        journalKey = Data(record.dropFirst().prefix(32))
+        cloudSeed = Data(record.suffix(32))
+        guard journalKey != cloudSeed else { throw HistoryError.corruptRecord }
+    }
+}
+
 @MainActor final class LocalSecretStore: SecretStore {
     private static let maximumEnvelopeBytes = 64_000_000
     let directory: URL
@@ -52,6 +73,26 @@ import LentaCore
         cipher = try Vault(rawKey: key)
         PrivateFile.clearAbandonedOCR(in: directory, root: root)
     }
+    func historyKeys() throws -> HistoryKeys {
+        let account = "vault-key"
+        if let record = try get(account) { return try HistoryKeys(record: record) }
+
+        // Listing also detects an empty journal or dangling link. An unreadable
+        // directory is never evidence that this is a fresh profile.
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        // Preferences can be provisioned before the first journal opens.
+        let bootstrap = ["master.key", "store.lock", "drive-location.secret", "devices.secret", "collections.secret"]
+        guard names.allSatisfy({ bootstrap.contains($0) || $0.hasPrefix(".write-") }) else {
+            throw LentaError.message(L10n.tr("Ключ истории отсутствует. Архив сохранён и не заменён."))
+        }
+        let record = try Data([2]) + Vault.randomKey() + Vault.randomKey()
+        let keys = try HistoryKeys(record: record)
+        // Sync the staged file and publish exclusively. A competing initializer
+        // cannot replace the winning pair. A retry reads the committed record.
+        try PrivateFile.write(cipher.seal(record), to: url(account), createOnly: true)
+        return keys
+    }
+
     private func url(_ account: String) throws -> URL {
         guard !account.isEmpty, account.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
             throw LentaError.message(L10n.tr("Недопустимое имя локального секрета."))

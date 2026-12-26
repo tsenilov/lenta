@@ -14,6 +14,8 @@ public struct GitHubRelease: Decodable, Sendable {
     public func updateAssets() throws -> (version: String, feed: Asset, archive: Asset) {
         let version = tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name
         guard !draft, !prerelease, ReleaseVersion(version) != nil,
+              assets.filter({ $0.name == "appcast.xml" }).count == 1,
+              assets.filter({ $0.name == "Lenta-\(version)-macOS.zip" }).count == 1,
               let feed = assets.first(where: { $0.name == "appcast.xml" && $0.id > 0 && $0.size > 0 && $0.size < 1_000_000 }),
               let archive = assets.first(where: { $0.name == "Lenta-\(version)-macOS.zip" && $0.id > 0 && $0.size > 0 && $0.size < 1_000_000_000 }),
               feed.id != archive.id else {
@@ -39,7 +41,7 @@ public struct ReleaseVersion: Comparable, Equatable, Sendable {
         let values = string.split(separator: ".", omittingEmptySubsequences: false)
         guard values.count == 3 else { return nil }
         let parts = values.compactMap { value -> Int? in
-            guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(value), number <= 99999 else { return nil }
+            guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(value), number <= 99999, String(number) == String(value) else { return nil }
             return number
         }
         guard parts.count == 3 else { return nil }; self.parts = parts

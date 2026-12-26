@@ -1,5 +1,7 @@
 """Offline checks for false positives in the isolated macOS restart test."""
 import base64
+import hashlib
+from xml.etree import ElementTree as ET
 import plistlib
 import runpy
 import tempfile
@@ -9,6 +11,41 @@ from pathlib import Path
 
 probe = runpy.run_path(str(Path(__file__).with_name("verify-isolated-sparkle.py")))
 check = probe["check_reopened"]
+
+
+release = runpy.run_path(str(Path(__file__).with_name("prepare-update-feed.py")))
+
+
+class DraftFeedTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.archive = Path(folder.name) / "Lenta-0.5.47-macOS.zip"
+        data = b"fixture"
+        self.archive.write_bytes(data)
+        self.asset = dict(id=14, url=release["ASSETS"] + "14", name=self.archive.name, size=len(data),
+                          state="uploaded", digest="sha256:" + hashlib.sha256(data).hexdigest())
+
+    def test_asset_receipt_is_bound_to_zip_and_repository(self):
+        check = release["checked_asset"]
+        check(self.archive, self.asset, "0.5.47")
+        for field, value in dict(id=15, url="https://example.org/", size=1, digest="", state="new").items():
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(self.archive, dict(self.asset, **{field: value}), "0.5.47")
+
+    def test_legacy_enclosure_and_new_bundle_id(self):
+        signature = base64.b64encode(bytes(64)).decode()
+        content = release["document"](self.asset, signature, "0.5.47", 67, [("ru", "Тест & проверка")])
+        channel = ET.fromstring(content).find("channel")
+        ns = "{" + release["NS"] + "}"
+        self.assertEqual(channel.findtext(ns + "bundleIdentifier"), "org.lenta.clipboard")
+        self.assertEqual(channel.findtext("item/" + ns + "version"), "67")
+        enclosure = channel.find("item/enclosure")
+        self.assertEqual(enclosure.get("url"), self.asset["url"])
+        self.assertEqual(enclosure.get(ns + "edSignature"), signature)
+        for malformed in [content, content + b"<!-- sparkle-signatures:\n-->\n", content.replace(b"67", b"66")]:
+            with self.assertRaises(ValueError):
+                release["verify_feed"](malformed, content)
 
 
 class ReopenTests(unittest.TestCase):

@@ -25,12 +25,22 @@ release. This detects a damaged or mismatched download. Both files come
 from the same source, so the checksum alone cannot authenticate the publisher.
 
 By default, the app checks public GitHub Releases without a token.
-When you choose **Update**, Sparkle verifies the downloaded archive against
-the [Ed25519 public key](Config/update-public-key.txt) included in Lenta.
-This verification applies to in-app updates. It provides no assurance of
-an Apple Developer ID signature or Apple notarization. Local builds use an
-ad hoc code signature by default. Keep macOS protections enabled. Stop if
-signature verification fails.
+The app authenticates the update feed with the embedded
+[Ed25519 public key](Config/update-public-key.txt) before displaying release
+information. Sparkle checks the same signed feed, requires the Lenta bundle
+identifier and verifies the archive before extraction. Both the version and the
+build number must advance. Local builds use an ad hoc code signature by default.
+First installation relies on the distribution channel you trust. Keep macOS
+protections enabled and independently verify the source of a manual download.
+
+Release maintainers prepare the feed after the draft ZIP has a GitHub asset ID.
+On the signing Mac, sign the exact XML using the pinned Sparkle `sign_update`
+tool and verify it with `scripts/prepare-update-feed.py` before making the draft
+public. Keep the signing key in the restricted signing environment and keep a
+separate recoverable copy. If the key is lost or compromised, suspend publication,
+revoke exposed publication credentials and communicate recovery through an
+independently verified channel. Existing installations require a manually
+verified build to establish trust in a replacement key under this ad hoc model.
 
 The official signed app includes its Google OAuth Desktop app configuration
 at packaging time. Client configuration and account tokens are kept out of the
@@ -45,6 +55,9 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
 - The local journal uses AES-256-GCM. The key is stored in the same user's private
   directory. This does not defend against malware running with that user's rights
   or a compromised operating system.
+- Newly initialized profiles generate an independent journal key and cloud seed.
+  Existing profiles using the shared key format keep their original keys for
+  compatibility until the encrypted journal and cloud history can be migrated.
 - Google Drive receives encrypted clipboard payloads. Automatic device enrollment
   in the default hidden folder trusts the account's roster. A malicious roster
   service could undermine enrollment. For a manually selected folder, approve

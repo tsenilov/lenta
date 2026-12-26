@@ -938,6 +938,15 @@ import UniformTypeIdentifiers
             marked.subtract(ids)
         } catch { self.error = L10n.tr("Массовое действие остановлено. Уже сохранённые изменения остаются, выделение сохранено: ") + error.localizedDescription }
     }
+    // Local to this Mac. A preference change must also cancel in-flight
+    // reads and discard startup copies accepted under the previous policy.
+    @Published var skipClipboardSecrets = true {
+        didSet {
+            guard skipClipboardSecrets != oldValue else { return }
+            invalidateCaptures()
+            settingsDefaults.set(skipClipboardSecrets, forKey: "privacy.skipClipboardSecrets")
+        }
+    }
     @Published var excludedApps = "" {
         didSet {
             guard excludedApps != oldValue else { return }
@@ -1023,8 +1032,8 @@ import UniformTypeIdentifiers
     private var emptyReplica: Replica
     private var session: HistorySession? { didSet { prunePasteSequence() } }
     var replica: Replica { session?.replica ?? emptyReplica }
-    private var vault: Vault?
-    private var rawKey: Data?
+    private var historyKeys: HistoryKeys?
+    private var rawKey: Data? { historyKeys?.journalKey }
     private let file: URL
     private var secrets: any SecretStore
     @Published private(set) var temporaryStorage = false
@@ -1055,6 +1064,7 @@ import UniformTypeIdentifiers
         if !share {
             independentTheme = settingsDefaults.string(forKey: "settings.localTheme").flatMap(LentaTheme.init(rawValue:)) ?? .system
         }
+        skipClipboardSecrets = settingsDefaults.object(forKey: "privacy.skipClipboardSecrets") as? Bool ?? true
         keepDuplicates = settingsDefaults.bool(forKey: "history.keepDuplicates")
         self.pasteboard = pasteboard; lastChange = pasteboard.changeCount
         readClipboardAllowed = testClipboardAccess ?? {
@@ -1389,20 +1399,12 @@ import UniformTypeIdentifiers
         pauseUntil != nil || !recordingDefaults.bool(forKey: "recordingEnabled")
     }
 
-    private func prepareStorage() throws -> (LocalSecretStore, URL, Data, Vault) {
+    private func prepareStorage() throws -> (LocalSecretStore, URL, HistoryKeys, Vault) {
         let store = try LocalSecretStore(directory: localDirectory)
         try ArchiveRestoreTransaction.recover(local:localDirectory,store:store)
         let journalDirectory = localDirectory.appendingPathComponent("Journal", isDirectory: true)
-        let key: Data
-        if let stored = try store.get("vault-key") { key = stored }
-        else {
-            guard !FileManager.default.fileExists(atPath: journalDirectory.path) else {
-                throw LentaError.message(L10n.tr("Ключ истории отсутствует. Архив сохранён и не заменён."))
-            }
-            key = try Vault.randomKey()
-            try store.set(key, account: "vault-key")
-        }
-        return (store, journalDirectory, key, try Vault(rawKey: key))
+        let keys = try store.historyKeys()
+        return (store, journalDirectory, keys, try Vault(rawKey: keys.journalKey))
     }
 
     private enum CapturePhase { case stopped, startup, running }
@@ -1548,12 +1550,12 @@ import UniformTypeIdentifiers
             finishStartupObservation()
         }
         do {
-            let (store, directory, key, cipher) = try prepareStorage()
+            let (store, directory, keys, cipher) = try prepareStorage()
             let ocr = textIndex.prepareStore(store)
             defer { ocr.cancel() }
             let result = try await HistorySession.open(device: emptyReplica.device, directory: directory, cipher: cipher)
             let snapshot = await ocr.value
-            installHistory(result.session, store: store, key: key, nextVault: cipher, library: result.library, ocr: snapshot)
+            installHistory(result.session, store: store, keys: keys, library: result.library, ocr: snapshot)
         } catch {
             useTemporaryHistory(after: error)
         }
@@ -1575,7 +1577,7 @@ import UniformTypeIdentifiers
         // Keep this check and the snapshot of the temporary session on the same actor turn.
         guard !hasPendingWrites else { return false }
         do {
-            let (store, journalDirectory, key, nextVault) = try prepareStorage()
+            let (store, journalDirectory, keys, nextVault) = try prepareStorage()
             let journal = try EncryptedFileJournal(directory: journalDirectory, cipher: nextVault)
             let loaded = try HistorySession(device: emptyReplica.device, journal: journal, cipher: nextVault)
             if temporaryStorage, let session {
@@ -1599,7 +1601,7 @@ import UniformTypeIdentifiers
                 collectionCatalog = merged
                 cachedSearch = nil
             }
-            installHistory(loaded, store: store, key: key, nextVault: nextVault, library: nil)
+            installHistory(loaded, store: store, keys: keys, library: nil)
             return true
         } catch {
             useTemporaryHistory(after: error)
@@ -1607,7 +1609,7 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func installHistory(_ loaded: HistorySession, store: LocalSecretStore, key: Data, nextVault: Vault,
+    private func installHistory(_ loaded: HistorySession, store: LocalSecretStore, keys: HistoryKeys,
                                 library: LibrarySnapshot?, ocr: LocalTextIndex.Snapshot? = nil) {
         let shouldPause = shouldStartPaused
         secrets = store
@@ -1616,7 +1618,7 @@ import UniformTypeIdentifiers
         loadDriveLocation()
         auth.useSecretStore(store)
         textIndex.useStore(store, prepared: ocr)
-        rawKey = key; vault = nextVault; session = loaded; temporaryStorage = false; storageWarning = nil
+        historyKeys = keys; session = loaded; temporaryStorage = false; storageWarning = nil
         observe(loaded)
         pasteUsage = (try? store.get(PasteUsage.account).map { try PasteUsage(data: $0) }) ?? PasteUsage()
         needsUsagePruning = true
@@ -1637,7 +1639,7 @@ import UniformTypeIdentifiers
                 let key = try Vault.randomKey(), cipher = try Vault(rawKey: key)
                 session = try HistorySession(device: emptyReplica.device, journal: MemoryJournal(), cipher: cipher)
                 if let session { observe(session) }
-                vault = cipher; rawKey = nil; temporaryStorage = true
+                historyKeys = nil; temporaryStorage = true
                 paused = shouldPause
             } catch { fatalError = error.localizedDescription; paused = true }
         }
@@ -2178,7 +2180,8 @@ import UniformTypeIdentifiers
         guard let valid = readCapture(sourceApplication: sourceApp), valid() else { return }
         var notices: [String] = []
         let capture = RichClipboard.read(pasteboard) { notices.append($0) }
-        guard canFinishCapture(valid) else { return }
+        guard canFinishCapture(valid),
+              !skipClipboardSecrets || !ClipboardSecretFilter.shouldSkip(capture.items) else { return }
         reportCapture(capture, notices: notices)
         let mixed = capture.items.contains { !($0.text ?? "").isEmpty } && capture.items.contains(where: \.hasImage)
         if mixed {
@@ -2244,7 +2247,22 @@ import UniformTypeIdentifiers
         let copiedAt = Date()
         guard let valid = readCapture(sourceApplication: sourceApp, polling: polling),
               let capture = await RichClipboard.readAsync(pasteboard, isCurrent: valid, skipped: { notices.append($0) }),
-              canFinishCapture(valid) else { return }
+              valid() else { return }
+        if skipClipboardSecrets {
+            // Keep short copies on the existing path. Scan large text off the
+            // main actor and recheck the clipboard version before enqueueing.
+            let textBytes = capture.items.reduce(0) { total, item in
+                let plain = item.text?.utf8.count ?? item.representations["public.utf8-plain-text"]?.count ?? 0
+                return total + plain + (item.representations["public.url"]?.count ?? 0)
+            }
+            if textBytes > 16_384 {
+                let skip = await Task.detached(priority: .userInitiated) { [items = capture.items] in
+                    ClipboardSecretFilter.shouldSkip(items)
+                }.value
+                if skip { return }
+            } else if ClipboardSecretFilter.shouldSkip(capture.items) { return }
+        }
+        guard canFinishCapture(valid) else { return }
         let cost = capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
         let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt, cost: cost)
         guard let session else {
@@ -2418,7 +2436,8 @@ import UniformTypeIdentifiers
         do {
             let prefix = "lenta-settings-v2-" + CloudVault.identity(Data(deviceID.utf8)) + "-"
             let name = prefix + String(Int(now.timeIntervalSince1970 * 1000)) + ".json"
-            guard let cipher = cipher ?? vault else { throw HistoryError.invalidOperation }
+            guard let historyKeys else { throw HistoryError.invalidOperation }
+            let cipher = try cipher ?? Vault(rawKey: historyKeys.cloudSeed)
             let bytes = try CloudSettingsBackup.seal(SettingsSnapshot(model: self), name: name, cipher: cipher)
             let outcome = try await destination.saveSettingsBackup(name: name, bytes: bytes,
                                                                    devicePrefix: prefix, deviceName: deviceName)
@@ -2450,7 +2469,8 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func prepareCloud(for automatic: any AutomaticSyncProvider, key: Data) async throws -> CloudVault {
+    private func prepareCloud(for automatic: any AutomaticSyncProvider) async throws -> CloudVault {
+        guard let cloudSeed = historyKeys?.cloudSeed else { throw HistoryError.invalidOperation }
         try await verifyFolderTrust()
         let pairing: P256.KeyAgreement.PrivateKey
         if let data = try secrets.get("device-pairing-key") {
@@ -2464,14 +2484,14 @@ import UniformTypeIdentifiers
             var review = PairingReview(account: account, folder: folder,
                                        ownID: CloudVault.identity(pairing.publicKey.rawRepresentation))
             let approved = try review.approvals(in: secrets)
-            let vault = try await CloudVault.prepare(localKey: key, pairingKey: pairing, provider: automatic, approvedPeers: approved)
+            let vault = try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing, provider: automatic, approvedPeers: approved)
             review.pending = vault.pendingPeers.sorted()
             pairingReview = review
             deviceTrustNotice = nil
             return vault
         }
         pairingReview = nil
-        let vault = try await CloudVault.prepare(localKey: key, pairingKey: pairing, provider: automatic)
+        let vault = try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing, provider: automatic)
         if let drive = automatic as? GoogleDriveProvider {
             let peers = drive.pairedDeviceIDs
             let previous = try secrets.get("known-pairings").map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
@@ -2591,8 +2611,8 @@ import UniformTypeIdentifiers
                 }
             }
             let transport: (any EnvelopeCipher)?
-            if let automatic = provider as? any AutomaticSyncProvider, let rawKey {
-                let cloud = try await prepareCloud(for: automatic, key: rawKey)
+            if let automatic = provider as? any AutomaticSyncProvider {
+                let cloud = try await prepareCloud(for: automatic)
                 if cloud.awaitingApproval { throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac.")) }
                 transport = cloud
                 if let preferences = provider as? any SettingsSyncTransport, sharesSettings {
@@ -2801,10 +2821,10 @@ import UniformTypeIdentifiers
             _ = try SettingsSnapshot.decode(data)
             return data
         }
-        guard let automatic = provider as? any AutomaticSyncProvider, let rawKey else {
+        guard let automatic = provider as? any AutomaticSyncProvider else {
             throw HistoryError.invalidOperation
         }
-        let cloud = try await prepareCloud(for: automatic, key: rawKey)
+        let cloud = try await prepareCloud(for: automatic)
         return try CloudSettingsBackup.open(data, name: record.name, cipher: cloud)
     }
     func listCloudArchives() async throws -> [CloudArchiveCopy] {

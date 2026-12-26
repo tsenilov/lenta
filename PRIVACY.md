@@ -59,7 +59,12 @@ as transient. Other programs may still read it.
 
 New profiles have no preselected apps. Upgrading preserves saved exclusions. Add any app that handles sensitive text
 under **Settings → Privacy**. Clipboard markers for concealed and temporary
-content still apply. A password copied as ordinary text can enter history.
+content still apply. The local filter in **Settings → Privacy → History
+recording** skips the whole copy when its text or URL matches a recognized
+private key or credential format. This includes common tokens and explicit
+API-key fields. The filter leaves the current clipboard available for pasting.
+Review the setting if legitimate input is skipped. A password copied as ordinary
+text or shown in an image can still enter history.
 
 macOS does not provide an authenticated writer identity for each pasteboard change. The frontmost application at polling time is not necessarily the application that copied the data. When the exclusion list is nonempty, Lenta checks the foreground bundle identifier across consecutive polls and observes application activations. It skips a change if the source is excluded, unknown, or not stable across the interval, including a switch away and back observed between polls. Skipped changes are not retried when focus changes. This can also skip legitimate copies, for example immediately after switching applications or before the first baseline poll.
 
@@ -75,7 +80,7 @@ Opening **Settings → Updates** can trigger a fresh check after five minutes.
 Turn off **Check automatically** there to limit checks to manual requests.
 
 Lenta requests the latest public release metadata and, for a newer version,
-the update feed. Choosing **Update** downloads the archive. GitHub and its
+the signed update feed. Choosing **Update** downloads the archive. GitHub and its
 download hosts can see your IP address, request headers, timing and requested
 files. Lenta sends no clipboard contents, Google credentials or GitHub token
 with these requests. Sparkle system profile reporting is disabled.
@@ -117,9 +122,9 @@ schedules stay outside this profile. Clipboard exclusions are combined on joinin
 
 Daily settings backup is opt-in. An explicit previous choice is preserved.
 The app retains up to seven encrypted settings backups per Mac after cleanup.
-Older unencrypted Drive JSON backups remain separate and readable. Local settings
-exports are plain JSON. New full archives omit the payloads and titles of deleted
-cards and retain deletion markers. Old archives are unchanged.
+Local export uses a separately password-protected settings file. Older JSON
+backups remain readable. New full archives omit the payloads and titles of
+deleted cards and retain deletion markers.
 
 ## Previews and file transfers
 

@@ -41,6 +41,83 @@ import LentaCore
         model.library.visible.compactMap { $0.content?.value.text }
     }
 
+    func testSecretFilterRecognizesOnlyStructuredText() {
+        let payload = String(repeating: "X", count: 32)
+        func skip(_ text: String) -> Bool {
+            ClipboardSecretFilter.shouldSkip([ClipItem(representations: [:], text: text)])
+        }
+        XCTAssertTrue(skip("🔒\n-----BEGIN PRIVATE KEY-----\r\n" + payload))
+        XCTAssertTrue(skip("-----BEGIN OPENSSH PRIVATE KEY-----\n" + payload))
+        XCTAssertTrue(skip("Authorization: bEaReR\t" + payload))
+        XCTAssertTrue(skip("credential: " + "ghp_" + String(repeating: "A", count: 36)))
+        XCTAssertTrue(skip("credential: " + "github_" + "pat_" + String(repeating: "A", count: 48)))
+        XCTAssertTrue(skip("field=" + "ya" + "29." + payload))
+        XCTAssertTrue(skip("eyJ" + String(repeating: "A", count: 12) + "." + payload + "." + payload))
+        XCTAssertTrue(skip("\"api_key\": \"" + payload + "\""))
+        XCTAssertFalse(skip("-----BEGIN PUBLIC KEY-----\n" + payload))
+        XCTAssertFalse(skip("-----BEGIN PRIVATE KEY-----"))
+        XCTAssertFalse(skip("Bearer placeholder"))
+        XCTAssertFalse(skip("cupbearer " + payload))
+        XCTAssertFalse(skip(payload))
+        XCTAssertFalse(skip("ordinary synthetic passphrase"))
+        let alternate = ClipItem(representations: ["public.url": Data(("Bearer " + payload).utf8)], text: "title")
+        XCTAssertTrue(ClipboardSecretFilter.shouldSkip([alternate]))
+    }
+
+    func testSecretFilterSkipsStartupAndLiveBatchesWithoutChangingClipboard() async throws {
+        try await fixture(access: { true }) { model, board in
+            let sample = "Bearer " + String(repeating: "X", count: 32)
+            XCTAssertTrue(model.skipClipboardSecrets)
+            self.write(String(repeating: "a", count: 20_000) + " " + sample, to: board)
+            await model.captureAsync(sourceApplication: nil)
+            await model.openInitialHistory()
+            await model.waitForPendingEdits()
+            XCTAssertTrue(model.library.visible.isEmpty)
+
+            for asynchronous in [false, true] {
+                let first = NSPasteboardItem(), second = NSPasteboardItem()
+                first.setString("normal", forType: .string)
+                second.setString(sample, forType: .string)
+                board.clearContents()
+                XCTAssertTrue(board.writeObjects([first, second]))
+                let version = board.changeCount
+                if asynchronous { await model.captureAsync(sourceApplication: nil) }
+                else { model.capture(sourceApplication: nil) }
+                await model.waitForPendingEdits()
+                XCTAssertEqual(board.changeCount, version)
+                XCTAssertEqual(board.pasteboardItems?.count, 2)
+                XCTAssertTrue(board.pasteboardItems?.last?.string(forType: .string) == sample)
+                XCTAssertTrue(model.library.visible.isEmpty)
+            }
+
+            model.skipClipboardSecrets = false
+            await model.captureAsync(sourceApplication: nil)
+            XCTAssertTrue(model.library.visible.isEmpty)
+            self.write(sample, to: board, marker: "org.nspasteboard.ConcealedType")
+            await model.captureAsync(sourceApplication: nil)
+            XCTAssertTrue(model.library.visible.isEmpty)
+            self.write(sample, to: board)
+            await model.captureAsync(sourceApplication: nil)
+            await model.waitForPendingEdits()
+            XCTAssertEqual(model.library.visible.count, 1)
+        }
+    }
+
+    func testEnablingFilterDropsStartupCopiesReadWithFilterOff() async throws {
+        try await fixture(access: { true }) { model, board in
+            model.skipClipboardSecrets = false
+            self.write("Bearer " + String(repeating: "X", count: 32), to: board)
+            await model.captureAsync(sourceApplication: nil)
+            model.skipClipboardSecrets = true
+            self.write("ordinary synthetic passphrase", to: board)
+            await model.captureAsync(sourceApplication: nil)
+            await model.openInitialHistory()
+            await model.waitForPendingEdits()
+            XCTAssertEqual(model.library.visible.count, 1)
+            XCTAssertTrue(self.texts(model).first == "ordinary synthetic passphrase")
+        }
+    }
+
     func testPausedObserverSleepsUntilDeadlineAndIgnoresCopiesFromThePause() async throws {
         var permissionChecks = 0
         try await fixture(enabled: false, access: {

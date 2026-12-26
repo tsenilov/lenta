@@ -170,6 +170,9 @@ cat > "$app_dir/Contents/Info.plist" <<PLIST
 </dict></array>
 <key>SUPublicEDKey</key><string>${update_public_key}</string>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUSignedFeedFailureExpirationInterval</key><real>0</real>
 <key>LentaUpdatesEnabled</key><true/>
 <key>SUEnableAutomaticChecks</key><false/>
 <key>SUAutomaticallyUpdate</key><false/>
@@ -187,7 +190,10 @@ info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 if info.get("LentaUpdatesEnabled") is not True or info.get("SUEnableAutomaticChecks") is not False:
     raise SystemExit("Unexpected update configuration in public build.")
 if (info.get("SUPublicEDKey") != Path("Config/update-public-key.txt").read_text().strip()
-        or info.get("SUVerifyUpdateBeforeExtraction") is not True):
+        or info.get("SUVerifyUpdateBeforeExtraction") is not True
+        or info.get("SURequireSignedFeed") is not True
+        or info.get("SURequireFeedBundleIdentifier") is not True
+        or info.get("SUSignedFeedFailureExpirationInterval") != 0):
     raise SystemExit("Unexpected update verification key.")
 if "LentaPasteProbeEnabled" in info:
     raise SystemExit("A disposable paste probe cannot be distributed.")

@@ -125,8 +125,34 @@ public enum StreamingArchive {
                 try visit(record.operation)
             }
         }
-        guard try frame(from: input, cipher: cipher, maximum: 1024) == Data("LENTA-DONE:\(manifest.operationCount)".utf8),
-              (try input.read(upToCount: 1) ?? Data()).isEmpty else { throw HistoryError.corruptRecord }
-        try Task.checkCancellation(); return manifest
+        try finish(input, cipher: cipher, count: manifest.operationCount)
+        return manifest
     }
+
+    private static func finish(_ input: FileHandle, cipher: any EnvelopeCipher, count: Int) throws {
+        guard try frame(from: input, cipher: cipher, maximum: 1024) == Data("LENTA-DONE:\(count)".utf8),
+              (try input.read(upToCount: 1) ?? Data()).isEmpty else { throw HistoryError.corruptRecord }
+        try Task.checkCancellation()
+    }
+
+    #if canImport(Darwin)
+    /// Read a settings-only archive without opening a journal or accepting
+    /// any operation frames. Size, header and payload share one descriptor.
+    package static func readSettings(from url: URL, makeCipher: (ArchiveHeader) throws -> any EnvelopeCipher) throws -> Data {
+        try BoundedFile.withRegularFile(url) { input, size in
+            // Header (28), two length words (8), manifest and bounded footer.
+            guard size <= Int64(28 + 8 + maximumManifestFrameBytes + 1024) else { throw HistoryError.oversizedRecord }
+            try Task.checkCancellation()
+            let cipher = try makeCipher(header(from: input))
+            try Task.checkCancellation()
+            let bytes = try frame(from: input, cipher: cipher, maximum: maximumManifestFrameBytes)
+            let manifest = try JSONDecoder().decode(ArchiveManifest.self, from: bytes)
+            try manifest.validate()
+            guard manifest.operationCount == 0, manifest.catalog.isEmpty, manifest.devices.isEmpty,
+                  !manifest.settings.isEmpty else { throw HistoryError.invalidOperation }
+            try finish(input, cipher: cipher, count: 0)
+            return manifest.settings
+        }
+    }
+    #endif
 }

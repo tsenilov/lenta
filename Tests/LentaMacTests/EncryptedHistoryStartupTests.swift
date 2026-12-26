@@ -216,3 +216,143 @@ final class EncryptedHistoryStartupTests: XCTestCase {
         print("LENTA_ENCRYPTED_HISTORY_STARTUP cards=\(cardCount) first_open_ms=\(first.openMS) first_snapshot_ms=\(first.snapshotMS) repeat_open_ms=\(repeated.openMS) repeat_snapshot_ms=\(repeated.snapshotMS)")
     }
 }
+
+extension EncryptedHistoryStartupTests {
+    @MainActor func testHistoryKeyCreationIsOneAtomicRecordAndCanResumeBeforeFirstJournal() throws {
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let store = try LocalSecretStore(directory: local)
+        // Simulate interruption after staging but before publishing a secret.
+        let staged = local.appendingPathComponent(".write-" + UUID().uuidString)
+        try Data([0]).write(to: staged)
+        let first = try store.historyKeys()
+        XCTAssertNotEqual(first.journalKey, first.cloudSeed)
+        let saved = try Data(contentsOf: local.appendingPathComponent("vault-key.secret"))
+        // Simulate interruption after publication but before Journal exists.
+        let resumed = try LocalSecretStore(directory: local).historyKeys()
+        XCTAssertEqual(first.journalKey, resumed.journalKey)
+        XCTAssertEqual(first.cloudSeed, resumed.cloudSeed)
+        XCTAssertEqual(try Data(contentsOf: local.appendingPathComponent("vault-key.secret")), saved)
+    }
+
+    @MainActor func testMissingOrInvalidHistoryKeysNeverReplaceAnOccupiedProfile() throws {
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let store = try LocalSecretStore(directory: local)
+        let original = try store.historyKeys()
+        let record = try XCTUnwrap(store.get("vault-key"))
+        try FileManager.default.createDirectory(at: local.appendingPathComponent("Journal"), withIntermediateDirectories: false)
+        try store.remove("vault-key")
+        XCTAssertThrowsError(try store.historyKeys())
+        XCTAssertNil(try store.get("vault-key"))
+        for bad in [Data(record.dropLast()), Data([3]) + record.dropFirst(), Data([2]) + original.journalKey + original.journalKey] {
+            try store.set(bad, account: "vault-key")
+            XCTAssertThrowsError(try store.historyKeys())
+            XCTAssertEqual(try store.get("vault-key"), bad)
+        }
+        try store.set(record, account: "vault-key")
+        let recovered = try store.historyKeys()
+        XCTAssertEqual(recovered.journalKey, original.journalKey)
+        XCTAssertEqual(recovered.cloudSeed, original.cloudSeed)
+    }
+
+    @MainActor func testLegacyHistoryKeepsItsOriginalSharedKeyAndCiphertext() throws {
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: local) }
+        let store = try LocalSecretStore(directory: local)
+        let old = try Vault.randomKey()
+        try store.set(old, account: "vault-key")
+        let url = local.appendingPathComponent("vault-key.secret")
+        let saved = try Data(contentsOf: url)
+        let keys = try store.historyKeys()
+        XCTAssertEqual(keys.journalKey, old)
+        XCTAssertEqual(keys.cloudSeed, old)
+        XCTAssertEqual(try Data(contentsOf: url), saved)
+    }
+
+    @MainActor func testTwoNewProfilesExchangeOnlyCloudSeedsAndKeepSeparateJournals() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let cloud = AccountCloud()
+        let models = ["left", "right"].map { id in
+            AppModel(testDirectory: root.appendingPathComponent(id), pasteboard: board, deviceID: id)
+        }
+        for model in models {
+            model.provider = cloud
+            model.auth.connected = true
+        }
+        let id = UUID()
+        let content = ClipContent(kind: .text, text: "Synthetic", source: "Fixture", deviceName: "left", fingerprint: "fixture")
+        XCTAssertTrue(models[0].change(.insert(content), clip: id))
+        for _ in 0..<3 {
+            for model in models { await model.synchronize() }
+        }
+        XCTAssertEqual(models[1].replica.clips[id]?.content?.value.text, content.text)
+        var seeds = Set<String>()
+        for model in models {
+            XCTAssertFalse(model.syncFailed)
+            let local = root.appendingPathComponent(model.deviceID).appendingPathComponent("Local")
+            let keys = try LocalSecretStore(directory: local).historyKeys()
+            seeds.insert(CloudVault.identity(keys.cloudSeed))
+            let directory = local.appendingPathComponent("Journal")
+            let journal = try EncryptedFileJournal(directory: directory, cipher: Vault(rawKey: keys.journalKey))
+            XCTAssertFalse(try journal.load().isEmpty)
+            let wrong = try EncryptedFileJournal(directory: directory, cipher: Vault(rawKey: keys.cloudSeed))
+            XCTAssertThrowsError(try wrong.load())
+            model.auth.connected = false
+            await model.prepareForTermination()
+        }
+        XCTAssertEqual(seeds.count, 2)
+        XCTAssertEqual(cloud.keys.count, 2)
+        for bytes in cloud.keys.values {
+            let record = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertEqual(Set(try XCTUnwrap(record["keyIDs"] as? [String])), seeds)
+        }
+    }
+}
+
+@MainActor private final class HistoryBackupCloud: AutomaticSyncProvider, SettingsBackupTransport {
+    let displayName = "History backup fixture"
+    let cloud = AccountCloud()
+    var bytes = Data()
+    func listKeys() async throws -> [RemoteObject] { try await cloud.listKeys() }
+    func downloadKey(_ object: RemoteObject) async throws -> Data { try await cloud.downloadKey(object) }
+    func uploadKey(name: String, bytes: Data) async throws { try await cloud.uploadKey(name: name, bytes: bytes) }
+    func downloadSettingsBackup(_ record: SettingsBackupRecord) async throws -> Data { bytes }
+    func settingsBackups() async throws -> [SettingsBackupRecord] { throw HistoryError.invalidOperation }
+    func saveSettingsBackup(name: String, bytes: Data, devicePrefix: String, deviceName: String) async throws -> SettingsBackupOutcome {
+        throw HistoryError.invalidOperation
+    }
+    func synchronizeCollections(_ local: CollectionCatalog, device: String, cipher: any EnvelopeCipher) async throws -> CollectionCatalog {
+        throw HistoryError.invalidOperation
+    }
+    func synchronizeDevices(_ current: SyncDevice) async throws -> [SyncDevice] { throw HistoryError.invalidOperation }
+    func list() async throws -> [RemoteObject] { throw HistoryError.invalidOperation }
+    func download(_ object: RemoteObject) async throws -> Data { throw HistoryError.invalidOperation }
+    func upload(name: String, ciphertext: Data) async throws { throw HistoryError.invalidOperation }
+}
+
+extension EncryptedHistoryStartupTests {
+    @MainActor func testBackupReadBeforeFirstSyncUsesOnlyCloudSeed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "settings")
+        let keys = try LocalSecretStore(directory: root.appendingPathComponent("Local")).historyKeys()
+        let seedID = CloudVault.identity(keys.cloudSeed)
+        let provider = HistoryBackupCloud()
+        let record = SettingsBackupRecord(id: "fixture", name: "lenta-settings-v2-fixture.json", date: Date(), device: "settings")
+        let snapshot = SettingsSnapshot(model: model)
+        provider.bytes = try CloudSettingsBackup.seal(snapshot, name: record.name, cipher: CloudVault(raw: [seedID: keys.cloudSeed]))
+        model.provider = provider
+        model.auth.connected = true
+        let restored = try await model.downloadCloudSettingsBackup(record)
+        XCTAssertEqual(try SettingsSnapshot.decode(restored).deviceName, snapshot.deviceName)
+        let bytes = try XCTUnwrap(provider.cloud.keys.values.first)
+        let posted = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(posted["keyIDs"] as? [String], [seedID])
+        model.auth.connected = false
+        await model.prepareForTermination()
+    }
+}

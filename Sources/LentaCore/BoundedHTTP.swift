@@ -17,6 +17,7 @@ public final class BoundedHTTP: @unchecked Sendable {
     }
     deinit { session.invalidateAndCancel() }
     public func data(for request: URLRequest, maximumBytes: Int, sameOriginOnly: Bool = false, allowRedirects: Bool = true,
+                     redirectHosts: Set<String>? = nil,
                      oversizedSuccessError: Error = HistoryError.oversizedRecord) async throws -> (Data,URLResponse) {
         guard maximumBytes >= 0 else { throw HistoryError.oversizedRecord }
         // This transport can carry OAuth forms and bearer credentials. Enforce
@@ -30,7 +31,7 @@ public final class BoundedHTTP: @unchecked Sendable {
             try Task.checkCancellation()
             let result: (Data, URLResponse) = try await withCheckedThrowingContinuation { continuation in
                 let task = session.dataTask(with:request)
-                receiver.install(task: task, maximum: maximumBytes, sameOriginOnly: sameOriginOnly, allowRedirects: allowRedirects,
+                receiver.install(task: task, maximum: maximumBytes, sameOriginOnly: sameOriginOnly, allowRedirects: allowRedirects, redirectHosts: redirectHosts,
                                  oversizedSuccessError: oversizedSuccessError, continuation: continuation)
                 cancellation.install(task); task.resume()
             }
@@ -40,7 +41,13 @@ public final class BoundedHTTP: @unchecked Sendable {
             return result
         },onCancel:{ cancellation.cancel() })
     }
-    public static func redirected(_ request: URLRequest, from origin: URL?, sameOriginOnly: Bool = false) throws -> URLRequest {
+    public static func redirected(_ request: URLRequest, from origin: URL?, sameOriginOnly: Bool = false,
+                                  redirectHosts: Set<String>? = nil) throws -> URLRequest {
+        if let redirectHosts {
+            guard let url = request.url, let host = url.host?.lowercased(), redirectHosts.contains(host),
+                  url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+                  url.fragment == nil else { throw URLError(.redirectToNonExistentLocation) }
+        }
         guard request.url?.scheme?.lowercased() == "https" else { throw URLError(.appTransportSecurityRequiresSecureConnection) }
         var request = request
         if request.url?.host?.lowercased() != origin?.host?.lowercased() || (request.url?.port ?? 443) != (origin?.port ?? 443) {
@@ -65,6 +72,7 @@ public final class BoundedHTTP: @unchecked Sendable {
             let maximum: Int
             let sameOriginOnly: Bool
             let allowRedirects: Bool
+            let redirectHosts: Set<String>?
             let oversizedSuccessError: Error
             var sizeError: Error {
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -77,22 +85,23 @@ public final class BoundedHTTP: @unchecked Sendable {
             var response: URLResponse?
             var failure: Error?
             var redirects = 0
-            init(maximum: Int, sameOriginOnly: Bool, allowRedirects: Bool, oversizedSuccessError: Error,
+            init(maximum: Int, sameOriginOnly: Bool, allowRedirects: Bool, redirectHosts: Set<String>?, oversizedSuccessError: Error,
                  continuation: CheckedContinuation<(Data,URLResponse),Error>) {
                 self.maximum = maximum
                 self.sameOriginOnly = sameOriginOnly
                 self.allowRedirects = allowRedirects
+                self.redirectHosts = redirectHosts
                 self.oversizedSuccessError = oversizedSuccessError
                 self.continuation = continuation
             }
         }
         private let lock = NSLock()
         private var states: [Int:State] = [:]
-        func install(task: URLSessionTask, maximum: Int, sameOriginOnly: Bool, allowRedirects: Bool, oversizedSuccessError: Error,
+        func install(task: URLSessionTask, maximum: Int, sameOriginOnly: Bool, allowRedirects: Bool, redirectHosts: Set<String>?, oversizedSuccessError: Error,
                      continuation: CheckedContinuation<(Data,URLResponse),Error>) {
             lock.lock()
             defer { lock.unlock() }
-            states[task.taskIdentifier] = State(maximum: maximum, sameOriginOnly: sameOriginOnly, allowRedirects: allowRedirects,
+            states[task.taskIdentifier] = State(maximum: maximum, sameOriginOnly: sameOriginOnly, allowRedirects: allowRedirects, redirectHosts: redirectHosts,
                                                 oversizedSuccessError: oversizedSuccessError, continuation: continuation)
         }
         func urlSession(_ session:URLSession, dataTask:URLSessionDataTask, didReceive response:URLResponse, completionHandler:@escaping (URLSession.ResponseDisposition)->Void) {
@@ -118,7 +127,7 @@ public final class BoundedHTTP: @unchecked Sendable {
             guard state.allowRedirects else { lock.unlock(); completionHandler(nil); return }
             state.redirects += 1
             let next: URLRequest?
-            do { guard state.redirects <= 8 else { throw URLError(.httpTooManyRedirects) }; next = try BoundedHTTP.redirected(request,from:response.url,sameOriginOnly:state.sameOriginOnly) }
+            do { guard state.redirects <= 8 else { throw URLError(.httpTooManyRedirects) }; next = try BoundedHTTP.redirected(request,from:response.url,sameOriginOnly:state.sameOriginOnly,redirectHosts:state.redirectHosts) }
             catch { state.failure = error; next = nil }
             states[task.taskIdentifier] = state; lock.unlock(); completionHandler(next)
         }

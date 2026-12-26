@@ -18,6 +18,9 @@ if not (info["CFBundleIdentifier"] == "org.lenta.clipboard"
         and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release["version"])
         and info["SUPublicEDKey"] == Path("Config/update-public-key.txt").read_text().strip()
         and info.get("SUVerifyUpdateBeforeExtraction") is True
+        and info.get("SURequireSignedFeed") is True
+        and info.get("SURequireFeedBundleIdentifier") is True
+        and info.get("SUSignedFeedFailureExpirationInterval") == 0
         and "LentaPasteProbeEnabled" not in info
         and not (p / "Resources/GitHubUpdates.json").exists()):
     raise SystemExit("Unexpected release bundle or update configuration.")

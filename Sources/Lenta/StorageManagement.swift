@@ -147,7 +147,7 @@ actor LocalTrash {
     func load(_ item: TrashItem, cipher: Vault, now: Date = Date()) throws -> Record {
         try prepare()
         guard now < item.expires else { try remove(item); throw HistoryError.invalidOperation }
-        let data = try BoundedFile.read(url(item), maximumBytes: OperationCodec.maximumBytes)
+        let data = try BoundedFile.read(url(item), maximumBytes: OperationCodec.maximumBytes, requireSingleLink: true)
         guard data.count > 2 else { throw HistoryError.corruptRecord }
         let start = 2 + Int(data[0]) * 256 + Int(data[1])
         guard start < data.count else { throw HistoryError.corruptRecord }
@@ -215,7 +215,7 @@ actor LocalTrash {
     }
 
     private func readHeader(_ path: URL, cipher: Vault) throws -> TrashItem {
-        try BoundedFile.withRegularFile(path) { handle, size in
+        try BoundedFile.withRegularFile(path, requireSingleLink: true) { handle, size in
             guard let prefix = try handle.read(upToCount: 2), prefix.count == 2 else { throw HistoryError.corruptRecord }
             let length = Int(prefix[0]) * 256 + Int(prefix[1])
             guard length > 0, Int64(length + 2) <= size,

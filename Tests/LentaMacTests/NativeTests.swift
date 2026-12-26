@@ -187,16 +187,38 @@ final class NativeTests: XCTestCase {
         XCTAssertTrue(UpdateHTTPStub.requests().isEmpty)
     }
 
+    private func signedFeed(_ content: String, key: Curve25519.Signing.PrivateKey) throws -> String {
+        let bytes = Data(content.utf8)
+        let signature = try key.signature(for: bytes).base64EncodedString()
+        return content + "<!-- sparkle-signatures:\nedSignature: \(signature)\nlength: \(bytes.count)\n-->\n"
+    }
+
+    @MainActor func testSparkleFeedRequiresAuthenticBytesBeforeParsingOrDisplayingNotes() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let content = "<rss><channel><item><description>Новая версия</description></item></channel></rss>"
+        let signed = try signedFeed(content, key: key)
+        let publicKey = key.publicKey.rawRepresentation
+        XCTAssertEqual(try AppUpdateService.authenticatedFeed(Data(signed.utf8), publicKey: publicKey), Data(content.utf8))
+        for bad in [content, signed.replacingOccurrences(of: "Новая", with: "Чужая"),
+                    signed.replacingOccurrences(of: "length:", with: "length: 0"),
+                    signed + " ", String(signed.dropLast()), signed + signed] {
+            XCTAssertThrowsError(try AppUpdateService.authenticatedFeed(Data(bad.utf8), publicKey: publicKey))
+        }
+        let other = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        XCTAssertThrowsError(try AppUpdateService.authenticatedFeed(Data(signed.utf8), publicKey: other))
+    }
+
     @MainActor func testPublicUpdateAndProbeResolveOnlyAnonymousReleaseAssets() async throws {
         let archive = LentaUpdateChannel.assetURL(8)
         let signature = Data(repeating: 1, count: 64).base64EncodedString()
-        let feed = """
-        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+        let key = Curve25519.Signing.PrivateKey()
+        let feed = try signedFeed("""
+        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><sparkle:bundleIdentifier>org.lenta.clipboard</sparkle:bundleIdentifier><item>
         <sparkle:version>50</sparkle:version>
         <sparkle:shortVersionString>0.5.30</sparkle:shortVersionString>
         <enclosure url="\(archive)" length="1000" sparkle:edSignature="\(signature)"/>
         </item></channel></rss>
-        """
+        """, key: key)
         let metadata = """
         {"tag_name":"v0.5.30","draft":false,"prerelease":false,
          "assets":[{"id":7,"name":"appcast.xml","size":\(feed.utf8.count)},{"id":8,"name":"Lenta-0.5.30-macOS.zip","size":1000}]}
@@ -205,7 +227,8 @@ final class NativeTests: XCTestCase {
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [UpdateHTTPStub.self]
             config.httpAdditionalHeaders = ["Authorization": "synthetic", "Cookie": "synthetic"]
-            let service = AppUpdateService(session: URLSession(configuration: config), installedVersion: installed)
+            let service = AppUpdateService(session: URLSession(configuration: config), installedVersion: installed,
+                                           installedBuild: probe ? 50 : 49, feedPublicKey: key.publicKey.rawRepresentation)
             UpdateHTTPStub.configure(responses: [(200, [:], metadata), (200, [:], feed)])
             let release = try await service.resolveRelease(probe: probe)
             XCTAssertEqual(release?.archive, archive)
@@ -219,6 +242,18 @@ final class NativeTests: XCTestCase {
                 XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
                 XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
             }
+        }
+        for (installed, build, probe) in [("0.5.29", 50, false), ("0.5.29", 51, false),
+                                          ("0.5.30", 49, true), ("0.5.31", 49, true)] {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [UpdateHTTPStub.self]
+            let service = AppUpdateService(session: URLSession(configuration: config), installedVersion: installed,
+                                           installedBuild: build, feedPublicKey: key.publicKey.rawRepresentation)
+            UpdateHTTPStub.configure(responses: [(200, [:], metadata), (200, [:], feed)])
+            do {
+                _ = try await service.resolveRelease(probe: probe)
+                XCTFail("Accepted an inconsistent version/build pair")
+            } catch UpdateReleaseError.incomplete {}
         }
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import LentaCore
 
 struct SettingsSnapshot: Codable {
@@ -84,6 +85,28 @@ struct SettingsSnapshot: Codable {
         return bytes
     }
 }
+
+/// The local format accepts only a validated settings snapshot. Neither
+/// direction receives a journal, device key, account or cloud transport.
+enum LocalSettingsArchive {
+    static let fileExtension = "lentasettings"
+
+    static func export(_ snapshot: SettingsSnapshot, to url: URL, password: String) async throws {
+        let manifest = ArchiveManifest(operationCount: 0, catalog: Data(), settings: try snapshot.data(), devices: Data())
+        try await PortableBackupFile.export(to: url, password: password, manifest: manifest, operations: [])
+    }
+
+    static func open(_ url: URL, password: String) async throws -> SettingsSnapshot {
+        let work = Task.detached(priority: .utility) {
+            let bytes = try StreamingArchive.readSettings(from: url) { header in
+                try PortableBackupFile.key(password: password, header: header)
+            }
+            return try SettingsSnapshot.decode(bytes)
+        }
+        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+    }
+}
+
 /// Cloud copies are authenticated with the paired devices' vault. Older JSON
 /// remains importable, while the filename binding prevents swapping sealed copies.
 enum CloudSettingsBackup {
@@ -170,14 +193,25 @@ struct BackupPreferencesView: View {
     @State private var cloudCopies: [SettingsBackupRecord] = []
     @State private var loading = false
 
+    private enum LocalAction {
+        case create, open(URL)
+        var creating: Bool {
+            if case .create = self { return true }
+            return false
+        }
+    }
+    @State private var localAction: LocalAction?
+    @State private var password = ""
+    @State private var confirmation = ""
+
     private var driveReady: Bool {
-        model.canUseGoogleDrive && !loading && !model.syncing && !model.changingDriveLocation &&
+        model.canUseGoogleDrive && localAction == nil && !loading && !model.syncing && !model.changingDriveLocation &&
             !model.archiveBusy && !model.settingsCloudBusy
     }
 
     var body: some View {
         SettingsCard(L10n.tr("Только настройки"), icon: "externaldrive.badge.timemachine", help: [
-            L10n.tr("В Drive хранятся 7 зашифрованных копий. Локальный JSON содержит имя Mac, исключения, клавиши и порядок карточек."),
+            L10n.tr("Локальная копия настроек защищена отдельным паролем. Сохраните его отдельно. Старые файлы JSON открываются без пароля."),
             L10n.tr("Импортировать и экспортировать настройки можно без подключения к Google Drive.")
         ]) {
             SettingsSwitch(title: L10n.tr("Каждый день на Google Drive"), isOn: $model.automaticSettingsBackups, hint: L10n.tr("Ежедневная копия настроек на Google Drive"))
@@ -190,9 +224,15 @@ struct BackupPreferencesView: View {
                 Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }.settingsRow(L10n.tr("Копии на Google Drive…"))
             }.disabled(!driveReady)
             Divider()
-            PreferenceActions {
-                Button(L10n.tr("Выгрузить в файл…")) { export() }.settingsRow(L10n.tr("Выгрузить в файл…"))
-                Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }.settingsRow(L10n.tr("Восстановить из файла…"))
+            if let localAction {
+                passwordForm(localAction)
+            } else {
+                PreferenceActions {
+                    Button(L10n.tr("Выгрузить в файл…")) {
+                        beginLocal(.create)
+                    }.settingsRow(L10n.tr("Выгрузить в файл…"))
+                    Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }.settingsRow(L10n.tr("Восстановить из файла…"))
+                }.disabled(loading)
             }
             Text(L10n.tr("Не отправляйте файл настроек другим людям. Он содержит имя Mac и список исключений."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -211,6 +251,7 @@ struct BackupPreferencesView: View {
                 cloudList
             }
         }
+        .onDisappear { clearPasswordForm() }
     }
 
     @ViewBuilder private var restoreConfirmation: some View {
@@ -268,16 +309,92 @@ struct BackupPreferencesView: View {
             catch { status = error.localizedDescription }
         }
     }
-    private func export() {
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.nameFieldStringValue = "Lenta-settings.json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try SettingsSnapshot(model: model).data().write(to: url, options: .atomic); status = L10n.tr("Файл настроек сохранён.") }
-        catch { status = error.localizedDescription }
+    private var settingsType: UTType {
+        UTType(filenameExtension: LocalSettingsArchive.fileExtension, conformingTo: .data) ?? .data
     }
-    private func chooseRestore() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.allowsMultipleSelection = false
+
+    private func beginLocal(_ action: LocalAction) {
+        selection.select(nil)
+        cloudCopies.removeAll()
+        status = ""
+        localAction = action
+    }
+
+    private func clearPasswordForm() {
+        password = ""
+        confirmation = ""
+        localAction = nil
+    }
+
+    @ViewBuilder private func passwordForm(_ action: LocalAction) -> some View {
+        let confirmed = password.utf8.elementsEqual(confirmation.utf8)
+        let valid = password.utf8.count <= 1024 && password.count >= 12
+        if case .open(let url) = action {
+            Text(verbatim: url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+        }
+        SecureField(L10n.tr("Пароль копии (не менее 12 символов)"), text: $password)
+            .textFieldStyle(.roundedBorder)
+        if action.creating {
+            SecureField(L10n.tr("Повторите пароль для экспорта"), text: $confirmation)
+                .textFieldStyle(.roundedBorder)
+            if !confirmation.isEmpty && !confirmed {
+                Text(L10n.tr("Пароли не совпадают.")).font(.caption)
+            }
+        }
+        if password.utf8.count > 1024 {
+            Text(L10n.tr("Пароль резервной копии: не менее 12 символов, не более 1024 байт. Он потребуется для восстановления на другом Mac.")).font(.caption)
+        }
+        PreferenceActions {
+            Button(action.creating ? L10n.tr("Выгрузить в файл…") : L10n.tr("Проверить")) {
+                performLocal(action)
+            }.disabled(!valid || (action.creating && !confirmed))
+            Button(L10n.tr("Отмена")) { clearPasswordForm() }
+        }
+    }
+
+    private func performLocal(_ action: LocalAction) {
+        let value = password
+        clearPasswordForm()
+        if case .open(let url) = action {
+            loading = true
+            Task {
+                defer { loading = false }
+                do {
+                    let snapshot = try await LocalSettingsArchive.open(url, password: value)
+                    selection.select(snapshot)
+                    status = ""
+                } catch {
+                    status = L10n.tr("Проверьте пароль и выберите зашифрованную копию настроек.")
+                }
+            }
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [settingsType]
+        panel.nameFieldStringValue = "Lenta-settings." + LocalSettingsArchive.fileExtension
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try selection.selectFile(url); status = "" }
-        catch { status = error.localizedDescription }
+        let snapshot = SettingsSnapshot(model: model)
+        loading = true
+        Task {
+            defer { loading = false }
+            do {
+                try await LocalSettingsArchive.export(snapshot, to: url, password: value)
+                status = L10n.tr("Файл настроек сохранён.")
+            } catch { status = error.localizedDescription }
+        }
+    }
+
+    private func chooseRestore() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [settingsType, .json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        beginLocal(.open(url))
+        // Legacy JSON is an explicit choice, never a fallback after an
+        // authentication failure. Applying settings still needs confirmation.
+        guard url.pathExtension.lowercased() == "json" else { return }
+        clearPasswordForm()
+        do { try selection.selectFile(url) }
+        catch { status = L10n.tr("Файл настроек повреждён или имеет неподдерживаемую версию.") }
     }
 }
