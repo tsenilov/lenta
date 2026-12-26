@@ -10,6 +10,10 @@ import ServiceManagement
 
 @main @MainActor enum LentaApp {
     static func main() {
+        if CommandLine.arguments.contains("--smoke-test-output"), AppDelegate.smokeOutput == nil {
+            fputs("LENTA_SMOKE_REQUIRES_DISPOSABLE_PROFILE\n", stderr)
+            Darwin.exit(1)
+        }
         // AppKit owns every window. An empty SwiftUI Settings scene still creates
         // a second, blank system window and a competing Settings command.
         let application = NSApplication.shared
@@ -71,11 +75,10 @@ final class ClipboardPanel: NSPanel {
     private var updateExercise: UpdateExercise?
     private var waitedForPreviousInstance = false
 
-    private static var smokeOutput: URL? {
-        let args = CommandLine.arguments
-        guard let index = args.firstIndex(of: "--smoke-test-output"), args.indices.contains(index + 1) else { return nil }
-        return URL(fileURLWithPath: args[index + 1])
-    }
+    fileprivate static let smokeOutput: URL? = {
+        guard CommandLine.arguments.contains("--smoke-test-output") else { return nil }
+        return SmokeProfile.claim(arguments: CommandLine.arguments)
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !waitedForPreviousInstance,
@@ -410,7 +413,7 @@ final class ClipboardPanel: NSPanel {
                 guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
                     throw LaunchCheckFailure("The rendered panel is empty")
                 }
-                try png.write(to: output.deletingPathExtension().appendingPathExtension("png"))
+                try png.write(to: output.deletingPathExtension().appendingPathExtension("png"), options: .atomic)
                 try await verifySettingsLifecycle(output: output)
                 try await verifyEditingCommands()
                 toggle()
@@ -467,7 +470,7 @@ final class ClipboardPanel: NSPanel {
                 guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 2000 else {
                     throw LaunchCheckFailure("Settings rendered an empty window")
                 }
-                try png.write(to: output.deletingLastPathComponent().appendingPathComponent("settings-lifecycle.png"))
+                try png.write(to: output.deletingLastPathComponent().appendingPathComponent("settings-lifecycle.png"), options: .atomic)
             }
             window.performClose(nil)
             try await Task.sleep(nanoseconds: 100_000_000)

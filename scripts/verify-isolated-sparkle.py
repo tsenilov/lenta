@@ -168,6 +168,7 @@ for location in [FileManager.SearchPathDirectory.applicationSupportDirectory, .c
     seed = target / "seed-home"
     clip = str(uuid.UUID((seed / "fixture-id").read_text()))
     shutil.copytree(seed / "Library/Application Support/Lenta", case / "smoke-storage")
+    (case / "smoke-storage").chmod(0o700)
     return env, clip
 
 

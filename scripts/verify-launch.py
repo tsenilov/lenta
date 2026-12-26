@@ -19,7 +19,7 @@ qa.mkdir(parents=True, exist_ok=True)
 
 def verify_launch():
     with tempfile.TemporaryDirectory(prefix="Lenta café launch test ") as temporary:
-        folder = pathlib.Path(temporary)
+        folder = pathlib.Path(temporary).resolve()
         subprocess.run(["ditto", "-x", "-k", str(archive), str(folder)], check=True)
         app = folder / "Lenta.app"
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
@@ -60,14 +60,19 @@ def verify_launch():
         assert isinstance(permission["accessibility"], bool) and isinstance(permission["eventPosting"], bool)
         (qa / "permission-probe.json").write_text(json.dumps(permission, indent=2))
         print("LENTA_PERMISSION_PROBE_OK: fresh process returned both OS permission signals")
-        output = qa / "normal-launch.json"
-        output.unlink(missing_ok=True)
-        # Argument-domain defaults isolate clipboard recording, mouse permissions and
-        # automatic network checks. No persistent defaults or user data are changed.
-        open_app = ["open", "-n", "-W"]
-        if qa_home := os.environ.get("LENTA_QA_HOME"):
-            open_app += ["--env", f"CFFIXED_USER_HOME={qa_home}"]
-        open_app += [str(app), "--args"]
+
+        def launch(name):
+            home = pathlib.Path(tempfile.mkdtemp(prefix="home-", dir=folder))
+            return (["open", "-n", "-W", "--env", f"CFFIXED_USER_HOME={home}",
+                     "--env", f"HOME={home}", str(app), "--args"], home / name)
+
+        def export(output):
+            for artifact in (output, output.with_suffix(".png"), output.parent / "settings-lifecycle.png"):
+                with tempfile.NamedTemporaryFile(dir=qa, delete=False) as staged:
+                    staged.write(artifact.read_bytes())
+                os.replace(staged.name, qa / artifact.name)
+
+        open_app, output = launch("normal-launch.json")
         result = subprocess.run([*open_app,
                                  "-recordingEnabled", "NO", "-mouse.enabled", "NO", "-updates.automatic", "NO",
                                  "--smoke-test-output", str(output)],
@@ -81,6 +86,7 @@ def verify_launch():
             raise SystemExit("Settings lifecycle or panel restoration failed: " + json.dumps(report))
         if report.get("editingCommandsVerified") is not True:
             raise SystemExit("The packaged editing commands were not verified")
+        export(output)
         print("LENTA_EDITING_COMMANDS_OK: Command-A, Command-Z and Command-W dispatched in the real application")
         print("LENTA_SETTINGS_LIFECYCLE_OK: nine open/close cycles, direct/menu/Command-comma, one reused window, no orphans")
         print("LENTA_NORMAL_LAUNCH_OK: extracted ZIP, Launch Services, visible panel, status menu and responsive event loop")
@@ -88,11 +94,10 @@ def verify_launch():
         if os.environ.get("CI") == "true":
             # An old instance owns the Carbon hotkey until it has fully exited.
             # Verify that permission-recovery restart waits before registering it.
-            held = qa / "restart-before.json"
-            restarted = qa / "restart-after.json"
-            held.unlink(missing_ok=True); restarted.unlink(missing_ok=True)
+            hold_app, held = launch("restart-before.json")
+            restart_app, restarted = launch("restart-after.json")
             flags = ["-recordingEnabled", "NO", "-mouse.enabled", "NO", "-updates.automatic", "NO"]
-            holder = subprocess.Popen([*open_app, *flags, "--smoke-test-output", str(held), "--smoke-hold"])
+            holder = subprocess.Popen([*hold_app, *flags, "--smoke-test-output", str(held), "--smoke-hold"])
             old_pid = None
             try:
                 for _ in range(100):
@@ -103,7 +108,7 @@ def verify_launch():
                     time.sleep(0.1)
                 if old_pid is None or old.get("hotKeyRegistered") is not True:
                     raise SystemExit("Restart fixture did not register the global hotkey")
-                following = subprocess.Popen([*open_app, *flags,
+                following = subprocess.Popen([*restart_app, *flags,
                                               "--wait-for-process", str(old_pid), "--smoke-test-output", str(restarted)])
                 time.sleep(0.5)
                 assert not restarted.exists(), "Replacement started before old instance terminated"
@@ -112,6 +117,8 @@ def verify_launch():
                 report = launch_report(restarted, "replacement")
                 if report["pid"] == old["pid"] or report.get("hotKeyRegistered") is not True:
                     raise SystemExit("Replacement did not acquire the global hotkey in a new process")
+                export(held)
+                export(restarted)
                 print("LENTA_RECOVERY_RESTART_OK: new process waited and registered the global hotkey")
             finally:
                 if old_pid:
