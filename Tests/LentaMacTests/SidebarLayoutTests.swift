@@ -5,6 +5,10 @@ import LentaCore
 @testable import Lenta
 
 final class SidebarLayoutTests: XCTestCase {
+    private var expectedScrollerStyle: NSScroller.Style {
+        UserDefaults.standard.string(forKey: "AppleShowScrollBars") == "Always" ? .legacy : .overlay
+    }
+
     func testReduceMotionDisablesSelectionReorderingAndSidebarAnimations() {
         for action in ShelfMotion.allCases {
             XCTAssertNil(action.animation(reduceMotion: true), "\(action)")
@@ -47,7 +51,7 @@ final class SidebarLayoutTests: XCTestCase {
                 let destinations = descendants(host).compactMap { $0 as? ClipDropView }
                 XCTAssertEqual(destinations.count, 20, "History, favorites and all collections must stay in the same document")
                 XCTAssertTrue(destinations.allSatisfy { $0.enclosingScrollView === scroll }, "History/favorites must scroll together with the other destinations")
-                XCTAssertEqual(scroll.scrollerStyle, .overlay)
+                XCTAssertEqual(scroll.scrollerStyle, expectedScrollerStyle)
                 XCTAssertFalse(scroll.drawsBackground)
                 XCTAssertFalse(scroll.contentView.drawsBackground)
                 XCTAssertGreaterThan(scroll.documentView?.bounds.height ?? 0, scroll.contentView.bounds.height)
@@ -93,7 +97,7 @@ final class SidebarLayoutTests: XCTestCase {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             try await Task.sleep(nanoseconds: 300_000_000); host.layoutSubtreeIfNeeded()
             let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first { $0.hasHorizontalScroller })
-            XCTAssertEqual(scroll.scrollerStyle, .overlay)
+            XCTAssertEqual(scroll.scrollerStyle, expectedScrollerStyle)
             XCTAssertFalse(scroll.drawsBackground); XCTAssertFalse(scroll.contentView.drawsBackground)
             let scroller = try XCTUnwrap(scroll.horizontalScroller)
             XCTAssertTrue(type(of: scroller) == NSScroller.self, "Use AppKit's own overlay rendering and hit testing")
@@ -206,7 +210,7 @@ final class SidebarLayoutTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 250_000_000); host.layoutSubtreeIfNeeded()
                 XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1, "Localized settings must stay inside the requested window width")
                 let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first { $0.identifier?.rawValue == "lenta.settings.content" })
-                XCTAssertEqual(scroll.scrollerStyle, .overlay)
+                XCTAssertEqual(scroll.scrollerStyle, expectedScrollerStyle)
                 XCTAssertFalse(scroll.drawsBackground)
                 XCTAssertFalse(scroll.contentView.drawsBackground)
                 try captureSettingsPreview(host, name: "settings-" + String(PreferencesView.Page.allCases.firstIndex(of: page)!) + "-" + String(width))

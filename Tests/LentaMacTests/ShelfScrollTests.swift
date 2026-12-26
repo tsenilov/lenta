@@ -15,6 +15,27 @@ private final class CountingScrollView: NSScrollView {
 }
 
 final class ShelfScrollTests: XCTestCase {
+    @MainActor func testAlwaysVisibleScrollbarsStaySmallAndTransparent() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 300, height: 120)
+        let scroll = NSScrollView(frame: frame)
+        scroll.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 240))
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+
+        ScrollbarStyleAnchor.applyStyle(to: scroll, alwaysVisible: true)
+        XCTAssertEqual(scroll.scrollerStyle, .legacy)
+        XCTAssertFalse(scroll.autohidesScrollers)
+        XCTAssertFalse(scroll.drawsBackground)
+        XCTAssertFalse(scroll.contentView.drawsBackground)
+        XCTAssertEqual(try XCTUnwrap(scroll.verticalScroller).controlSize, .small)
+        XCTAssertEqual(try XCTUnwrap(scroll.horizontalScroller).controlSize, .small)
+
+        ScrollbarStyleAnchor.applyStyle(to: scroll, alwaysVisible: false)
+        XCTAssertEqual(scroll.scrollerStyle, .overlay)
+        XCTAssertTrue(scroll.autohidesScrollers)
+    }
+
     @MainActor func testDeferredStyleUpdatesUseTheLatestIdentifierOnce() async throws {
         _ = NSApplication.shared
         let scroll = CountingScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))

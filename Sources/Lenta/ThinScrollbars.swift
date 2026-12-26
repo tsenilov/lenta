@@ -108,16 +108,20 @@ final class ScrollbarStyleAnchor: NSView {
             guard let scroll = self.enclosingScrollView else { return }
             // AppKit reapplies its preferred style when a pointing device or
             // appearance changes. This pass runs after that synchronous update.
-            scroll.drawsBackground = false
-            scroll.contentView.drawsBackground = false
             let alwaysVisible = UserDefaults.standard.string(forKey: "AppleShowScrollBars") == "Always"
-            scroll.scrollerStyle = alwaysVisible ? .legacy : .overlay
-            scroll.verticalScroller?.controlSize = .small
-            scroll.horizontalScroller?.controlSize = .small
+            Self.applyStyle(to: scroll, alwaysVisible: alwaysVisible)
             if let identifier = self.scrollIdentifier {
                 scroll.identifier = NSUserInterfaceItemIdentifier(identifier)
             }
-            scroll.autohidesScrollers = !alwaysVisible
         }
+    }
+
+    static func applyStyle(to scroll: NSScrollView, alwaysVisible: Bool) {
+        scroll.drawsBackground = false
+        scroll.contentView.drawsBackground = false
+        scroll.scrollerStyle = alwaysVisible ? .legacy : .overlay
+        scroll.verticalScroller?.controlSize = .small
+        scroll.horizontalScroller?.controlSize = .small
+        scroll.autohidesScrollers = !alwaysVisible
     }
 }
