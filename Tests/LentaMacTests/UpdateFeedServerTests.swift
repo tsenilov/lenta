@@ -4,6 +4,30 @@ import XCTest
 @testable import Lenta
 
 final class UpdateFeedServerTests: XCTestCase {
+    @MainActor func testClosingAFeedRequestFreesItsConnectionSlot() async throws {
+        let fixture = FeedStartupFixture(), server = fixture.server()
+        defer { server.stop() }
+        let attempt = FeedStartAttempt(server)
+        await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+        try XCTUnwrap(fixture.listener.stateUpdateHandler)(.ready)
+        await fulfillment(of: [attempt.completed], timeout: 2)
+        let url = try XCTUnwrap(attempt.result).get()
+
+        let active = (0..<UpdateFeedServer.maximumConnections).map { _ in ManualFeedConnection() }
+        for connection in active { server.accept(connection) }
+        let overflow = ManualFeedConnection()
+        server.accept(overflow)
+        XCTAssertNil(overflow.chunk)
+        XCTAssertEqual(overflow.cancelCalls, 1)
+
+        active[0].chunk?(Data("GET \(url.path) HTTP/1.1\r\n\r\n".utf8), false)
+        active[0].sent?()
+        let waiting = ManualFeedConnection()
+        server.accept(waiting)
+        XCTAssertNotNil(waiting.chunk)
+        XCTAssertEqual(waiting.cancelCalls, 0)
+    }
+
     @MainActor func testStopAndFailureCloseActiveConnectionsAndIgnoreLateCallbacks() async throws {
         for failure in [false, true] {
             let fixture = FeedStartupFixture()

@@ -15,6 +15,32 @@ private final class OAuthTestHTTP: URLProtocol {
     override func stopLoading() {}
 }
 final class OAuthSecurityTests: XCTestCase {
+    @MainActor func testSuccessfulCallbackRepliesAndClosesTheListener() async throws {
+        let receiver = LoopbackReceiver(expectedState: "qa-state")
+        defer { receiver.cancel() }
+        let redirect = try await receiver.start()
+        var target = try XCTUnwrap(URLComponents(string: redirect))
+        target.queryItems = [URLQueryItem(name: "state", value: "qa-state"),
+                             URLQueryItem(name: "code", value: "qa-code"),
+                             URLQueryItem(name: "picked_file_ids", value: "qa-folder")]
+        let url = try XCTUnwrap(target.url)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 2
+        config.timeoutIntervalForResource = 3
+        let browser = URLSession(configuration: config)
+        defer { browser.invalidateAndCancel() }
+        let (_, reply) = try await browser.data(from: url)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 200)
+        let code = try await receiver.code()
+        XCTAssertEqual(code, "qa-code")
+        XCTAssertEqual(receiver.pickedIDs, ["qa-folder"])
+
+        do {
+            _ = try await browser.data(from: url)
+            XCTFail("The completed OAuth listener still accepted a connection")
+        } catch is URLError {}
+    }
+
     @MainActor func testLegacyAccountAndFolderRefreshWithTheirOriginalClient() async throws {
         for hasPersonalClient in [false, true] {
             let store = MemorySecretStore()

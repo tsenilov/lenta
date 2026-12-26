@@ -182,6 +182,7 @@ struct GoogleTokens: Codable {
         let receiver = LoopbackReceiver(expectedState: state)
         self.receiver = receiver
         let redirect = try await receiver.start()
+        try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = ["client_id": client.client_id, "redirect_uri": redirect,
             "response_type": "code", "scope": folder ? "https://www.googleapis.com/auth/drive.file" : Self.scope, "state": state,
@@ -478,10 +479,16 @@ struct GoogleTokens: Codable {
     }
 }
 
-@MainActor private final class LoopbackReceiver {
+@MainActor final class LoopbackReceiver {
+    private struct Request {
+        let connection: NWConnection
+        let timeout: Task<Void, Never>
+    }
+
     private let expectedState: String
     private(set) var pickedIDs: [String] = []
     private var listener: NWListener?
+    private var requests: [UUID: Request] = [:]
     private var ready: CheckedContinuation<String, Error>?
     private var waiting: CheckedContinuation<String, Error>?
     private var result: Result<String, Error>?
@@ -490,19 +497,20 @@ struct GoogleTokens: Codable {
     init(expectedState: String) { self.expectedState = expectedState }
 
     func start() async throws -> String {
+        try Task.checkCancellation()
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
         self.listener = listener
-        listener.stateUpdateHandler = { [weak self] state in
+        listener.stateUpdateHandler = { [weak self, weak listener] state in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let listener, self.listener === listener else { return }
                 switch state {
                 case .ready:
                     guard let port = listener.port?.rawValue else { return }
                     self.port = port
                     self.ready?.resume(returning: "http://127.0.0.1:\(port)/callback"); self.ready = nil
-                case .failed:
+                case .failed, .cancelled:
                     self.ready?.resume(throwing: LentaError.message(L10n.tr("Не удалось открыть локальный вход Google."))); self.ready = nil
                     self.finish(.failure(LentaError.message(L10n.tr("Локальный вход Google прерван."))))
                 default: break
@@ -510,63 +518,103 @@ struct GoogleTokens: Codable {
             }
         }
         listener.newConnectionHandler = { [weak self] connection in
-            Task { @MainActor in self?.read(connection, buffer: Data()) }
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            ready = continuation
-            listener.start(queue: .main)
-            timeout = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 180_000_000_000)
-                guard !Task.isCancelled else { return }
-                self?.cancel()
+            Task { @MainActor in
+                guard let self else { connection.cancel(); return }
+                self.accept(connection)
             }
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                ready = continuation
+                listener.start(queue: .main)
+                timeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(180)) } catch { return }
+                    self?.cancel()
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.cancel() }
         }
     }
 
     func code() async throws -> String {
-        if let result { return try result.get() }
-        return try await withCheckedThrowingContinuation { waiting = $0 }
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            if let result { return try result.get() }
+            return try await withCheckedThrowingContinuation { waiting = $0 }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.cancel() }
+        }
     }
     func cancel() {
-        ready?.resume(throwing: LentaError.message(L10n.tr("Вход отменён или истекло время ожидания."))); ready = nil
-        finish(.failure(LentaError.message(L10n.tr("Вход отменён или истекло время ожидания."))))
-        timeout?.cancel(); listener?.cancel(); listener = nil
+        let error = LentaError.message(L10n.tr("Вход отменён или истекло время ожидания."))
+        ready?.resume(throwing: error); ready = nil
+        finish(.failure(error))
     }
-    private func finish(_ result: Result<String, Error>) {
+    private func finish(_ result: Result<String, Error>, respondingTo id: UUID? = nil) {
         guard self.result == nil else { return }
         self.result = result
+        timeout?.cancel(); timeout = nil
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel(); listener = nil
+        for request in Array(requests.keys) where request != id { close(request) }
         waiting?.resume(with: result); waiting = nil
-        timeout?.cancel()
     }
-    private func read(_ connection: NWConnection, buffer: Data) {
-        if buffer.isEmpty { connection.start(queue: .main) }
+
+    private func accept(_ connection: NWConnection) {
+        guard listener != nil, result == nil, requests.count < 8 else { connection.cancel(); return }
+        let id = UUID()
+        let deadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.close(id)
+        }
+        requests[id] = Request(connection: connection, timeout: deadline)
+        connection.start(queue: .main)
+        read(id, buffer: Data())
+    }
+
+    private func close(_ id: UUID) {
+        guard let request = requests.removeValue(forKey: id) else { return }
+        request.timeout.cancel()
+        request.connection.cancel()
+    }
+
+    private func read(_ id: UUID, buffer: Data) {
+        guard let connection = requests[id]?.connection else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
             Task { @MainActor in
                 guard let self else { connection.cancel(); return }
+                guard self.requests[id] != nil, self.result == nil else { return }
                 let bytes = buffer + (data ?? Data())
-                guard bytes.count <= 16384 else { connection.cancel(); return }
+                guard bytes.count <= 16384 else { self.close(id); return }
                 let text = String(decoding: bytes, as: UTF8.self)
                 guard text.contains("\r\n\r\n") else {
-                    if !done && error == nil { self.read(connection, buffer: bytes) } else { connection.cancel() }
+                    if !done && error == nil { self.read(id, buffer: bytes) } else { self.close(id) }
                     return
                 }
                 do {
                     switch try OAuthCallback.parse(text, port: self.port, expectedState: self.expectedState) {
                     case .code(let code):
                         if let ids = try? OAuthCallback.pickedFileIDs(text, port: self.port, expectedState: self.expectedState) { self.pickedIDs = ids }
-                        self.finish(.success(code)); self.reply(connection, ok: true)
+                        self.finish(.success(code), respondingTo: id); self.reply(id, ok: true)
                     case .denied:
-                        self.finish(.failure(LentaError.message(L10n.tr("Google-вход отменён."))))
-                        self.reply(connection, ok: false)
+                        self.finish(.failure(LentaError.message(L10n.tr("Google-вход отменён."))), respondingTo: id)
+                        self.reply(id, ok: false)
                     }
-                } catch { self.reply(connection, ok: false) }
-
+                } catch { self.reply(id, ok: false) }
             }
         }
     }
-    private func reply(_ connection: NWConnection, ok: Bool) {
+    private func reply(_ id: UUID, ok: Bool) {
+        guard let connection = requests[id]?.connection else { return }
         let body = ok ? L10n.tr("Lenta: вход завершён. Можно закрыть эту вкладку.") : L10n.tr("Lenta: вход отменён или запрос недействителен.")
         let response = "HTTP/1.1 \(ok ? "200 OK" : "400 Bad Request")\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
-        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { connection.cancel(); return }
+                self.close(id)
+            }
+        })
     }
 }

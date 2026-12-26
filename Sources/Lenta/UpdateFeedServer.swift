@@ -62,6 +62,7 @@ extension NWConnection: UpdateFeedConnection {
 
     private let xml: Data
     private let path = "/" + UUID().uuidString + "/appcast.xml"
+    static let maximumConnections = 8
     private let makeListener: (NWParameters) throws -> any UpdateFeedListener
     private let waitForTimeout: () async throws -> Void
     private var listener: (any UpdateFeedListener)?
@@ -166,7 +167,7 @@ extension NWConnection: UpdateFeedConnection {
     }
 
     func accept(_ connection: any UpdateFeedConnection) {
-        guard startup != nil else { connection.cancel(); return }
+        guard startup != nil, connections.count < Self.maximumConnections else { connection.cancel(); return }
         let id = UUID()
         connections[id] = connection
         connection.start(queue: .main)
