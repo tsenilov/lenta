@@ -31,6 +31,10 @@ import LentaCore
     /// A text destination normally reads only the first pasteboard item. Several
     /// selected text cards therefore need one joined representation, not N strings.
     static func pasteboardItems(_ clips: [Clip], plain: Bool = false, separator: String = "\n\n") throws -> [NSPasteboardItem] {
+        try transferItems(clips, plain: plain, separator: separator, dragging: false)
+    }
+
+    private static func transferItems(_ clips: [Clip], plain: Bool, separator: String, dragging: Bool) throws -> [NSPasteboardItem] {
         let contents = try validatedContents(clips,plain:plain)
         if plain {
             let text = contents.map(\.plainText).joined(separator: separator)
@@ -65,7 +69,12 @@ import LentaCore
             if let type = binaryType(source), let bytes = source.representations[type] {
                 if ClipContent.imageTypes.contains(type), type != "public.png", type != "public.tiff",
                    let bitmap = NSBitmapImageRep(data:bytes), let png = bitmap.representation(using:.png,properties:[:]) { item.setData(png,forType:.png) }
-                item.setDataProvider(DragFileDataProvider(file:DragExportFile(data:bytes,type:type,name:source.fileName)),forTypes:[.fileURL])
+                // RichClipboard sets fileName when importing a file. Preserve
+                // those Finder copies without offering a file for raw bytes.
+                if dragging || source.fileName?.isEmpty == false {
+                    let file = DragExportFile(data: bytes, type: type, name: source.fileName)
+                    item.setDataProvider(DragFileDataProvider(file: file), forTypes: [.fileURL])
+                }
             }
             return item
         }
@@ -75,7 +84,7 @@ import LentaCore
             _ = try validatedContents(clips,plain:false)
             return [dragItem(ClipReference(id:clip.id),content:content)]
         }
-        let items = try pasteboardItems(clips)
+        let items = try transferItems(clips, plain: false, separator: "\n\n", dragging: true)
         let references = clips.map { ClipReference(id:$0.id) }
         items.first?.setData(try JSONEncoder().encode(references),forType:NSPasteboard.PasteboardType(UTType.lentaClipReference.identifier))
         ClipReference.localDragIDs = references.map(\.id)
@@ -124,7 +133,7 @@ import LentaCore
     }
 }
 
-/// Plaintext is materialized only for an explicit drag, on destination demand.
+/// Plaintext is materialized on demand for a drag or a copy of an imported file.
 /// The receiving application may read asynchronously after the drop completes.
 final class DragExportFile: @unchecked Sendable {
     private static let directoryPrefix = "LentaDrag-"

@@ -18,8 +18,9 @@ Spotlight search is optional and disabled by default on each Mac. Choose the sco
 the selected scope to a protected Core Spotlight index on this Mac. Apple
 manages that system index. The index does not sync through Lenta or iCloud.
 macOS can show matches and use indexed content for system search experiences.
-Lenta removes user info from recognized link URLs, but other saved text can
-contain sensitive information.
+For a recognized HTTP or HTTPS URL that fills a field, Lenta omits the username,
+password, query and fragment from Spotlight. The saved card retains the full URL.
+Links embedded in prose or OCR passages may still contain sensitive information.
 Your macOS search settings govern online suggestions and search requests.
 Removing a card, changing scope or turning off the integration queues
 the corresponding index cleanup. Settings and backups do not transfer the
@@ -122,10 +123,11 @@ cards and retain deletion markers. Old archives are unchanged.
 
 ## Previews and file transfers
 
-External image links inside HTML are not downloaded automatically. An explicit
-image/file drag can create a plaintext temporary file with 0600 permissions in a
-0700 directory. Cleanup is scheduled after about ten minutes; the receiving app
-may preserve a separate copy.
+External image links inside HTML are not downloaded automatically. Lenta copies
+image and PDF data directly. When you drag an image or PDF or copy a card
+captured as a file, the receiving app can request a file URL. Lenta then creates
+a plaintext temporary file with 0600 permissions in a 0700 directory. Cleanup
+is scheduled after about ten minutes. The receiving app may keep a separate copy.
 
 ## Text recognition and shared materials
 

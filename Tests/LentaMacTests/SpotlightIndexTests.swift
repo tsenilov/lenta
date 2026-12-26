@@ -170,7 +170,34 @@ final class SpotlightIndexTests: XCTestCase {
         replica.make(.title(title), clipID: id)
         let plain = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
         XCTAssertEqual(plain.text, content.text)
-        XCTAssertEqual(plain.title, title)
+        XCTAssertEqual(plain.title, "https://example.org/title")
+    }
+
+    func testWholeURLFieldsHideParametersAndFragmentsOnlyInSystemSearch() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        let body = " https://a:b@example.org:8443/path%3Fpart?body=1#section "
+        let name = "http://example.org/title?name=2"
+        let extra = "https://example.org/extra#fragment"
+        let ocr = LocalTextIndex.Entry(fingerprint: "fp", text: "https://example.org/ocr?key=3#part", formatVersion: 2)
+        let content = ClipContent(kind: .link, text: body, source: "fixture", deviceName: "local",
+                                  fingerprint: "fp", representations: ["public.url": Data(extra.utf8)])
+        replica.make(.insert(content), clipID: id)
+        replica.make(.title(name), clipID: id)
+        let clip = try XCTUnwrap(replica.clips[id])
+        let record = try XCTUnwrap(SpotlightRecord(clip, recognized: ocr))
+        let attributes = record.attributes
+        let expected = "https://example.org:8443/path%3Fpart\nhttps://example.org/extra\nhttps://example.org/ocr"
+        XCTAssertEqual(attributes.title, "http://example.org/title")
+        XCTAssertEqual(attributes.displayName, attributes.title)
+        XCTAssertEqual(attributes.textContent, expected)
+        XCTAssertEqual(attributes.contentDescription, expected)
+        XCTAssertNil(attributes.contentURL)
+        XCTAssertEqual(clip.content?.value.text, body)
+        XCTAssertEqual(clip.content?.value.representations["public.url"], Data(extra.utf8))
+        XCTAssertEqual(clip.title?.value, name)
+        let notes = LocalTextIndex.Entry(fingerprint: "fp", text: "See " + extra, formatVersion: 2)
+        XCTAssertTrue(try XCTUnwrap(SpotlightRecord(clip, recognized: notes)).text.hasSuffix(notes.text))
     }
 
     @MainActor func testSelectScopeBeforeFirstEnableAndBeforeReenable() async {
@@ -598,6 +625,32 @@ final class SpotlightIndexTests: XCTestCase {
         log = await f.backend.log
         XCTAssertTrue(log.cards.isEmpty)
         XCTAssertNil(try f.store?.get("spotlight-checkpoint"))
+    }
+
+    @MainActor func testUnversionedCheckpointClearsDomainOnceBeforeReusingNewProjection() async throws {
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        let id = f.add("HTTPS://example.org/path?query#fragment")
+        let index = f.makeIndex()
+        index.start()
+        index.setEnabled(true)
+        await index.finish()
+        let store = try XCTUnwrap(f.store)
+        let data = try XCTUnwrap(store.get("spotlight-checkpoint"))
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertNotNil(legacy.removeValue(forKey: "projectionVersion"))
+        try store.set(JSONSerialization.data(withJSONObject: legacy), account: "spotlight-checkpoint")
+        for _ in 0..<2 {
+            let restarted = f.makeIndex()
+            restarted.start()
+            await restarted.finish()
+            let log = await f.backend.log
+            XCTAssertEqual(log.clears, 2)
+            XCTAssertEqual(log.writes, [[id], [id]])
+            XCTAssertEqual(log.cards[id]?.text.lowercased(), "https://example.org/path")
+            XCTAssertEqual(log.cards[id]?.title, log.cards[id]?.text)
+            XCTAssertNil(restarted.status)
+        }
     }
 
     @MainActor func testCorruptCheckpointFallsBackToFullRebuild() async throws {

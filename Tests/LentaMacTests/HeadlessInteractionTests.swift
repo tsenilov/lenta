@@ -154,6 +154,34 @@ final class HeadlessInteractionTests: XCTestCase {
         return data
     }
 
+    func testRawPNGAndPDFCopyOfferBytesAndOnlyDragPromisesFiles() throws {
+        let image = try png(width: 2, height: 1)
+        let pdf = Data("%PDF-1.4\n%%EOF".utf8)
+        let a = try clip(.image, text: "", representations: ["public.png": image])
+        let b = try clip(.files, text: "", representations: ["com.adobe.pdf": pdf])
+        defer { ClipReference.localDragIDs = [] }
+        for selection in [[a], [b], [a, b]] {
+            let copies = try ClipboardTransfer.pasteboardItems(selection)
+            let drags = try ClipboardTransfer.dragItems(selection)
+            XCTAssertEqual(copies.count, selection.count)
+            XCTAssertEqual(drags.count, selection.count)
+            for (card, (copy, drag)) in zip(selection, zip(copies, drags)) {
+                let type: NSPasteboard.PasteboardType = card.id == a.id ? .png : .pdf
+                let bytes = card.id == a.id ? image : pdf
+                XCTAssertEqual(copy.data(forType: type), bytes)
+                XCTAssertFalse(copy.types.contains(.fileURL))
+                XCTAssertNil(copy.data(forType: .fileURL))
+                XCTAssertEqual(drag.data(forType: type), bytes)
+                XCTAssertEqual(try readPromisedFile(drag, expectedBytes: bytes.count), bytes)
+            }
+        }
+        let file = try clip(.files, text: "", representations: ["com.adobe.pdf": pdf], name: "fixture.pdf")
+        let mixed = try ClipboardTransfer.pasteboardItems([a, file])
+        XCTAssertEqual(mixed.count, 2)
+        XCTAssertFalse(try XCTUnwrap(mixed.first).types.contains(.fileURL))
+        XCTAssertEqual(try readPromisedFile(XCTUnwrap(mixed.last), expectedBytes: pdf.count), pdf)
+    }
+
     func testExternalDragPublishesPromisedFilesInSelectionOrder() throws {
         let wide = try png(width: 2, height: 1), tall = try png(width: 1, height: 2)
         let first = try clip(.image, text: "Wide", representations: ["public.png": wide], name: "wide.png")

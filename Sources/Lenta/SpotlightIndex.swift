@@ -29,7 +29,7 @@ struct SpotlightRecord: Equatable, Sendable {
         guard !clip.deleted, let content = clip.content?.value else { return nil }
         id = clip.id
         func field(_ value: String, bytes: Int) -> String {
-            let link = content.kind == .link ? Self.webLink(value) : nil
+            let link = Self.webLink(value)
             return Self.prefix(link ?? value, bytes: bytes)
         }
         let body = field(content.text, bytes: 8192)
@@ -41,7 +41,7 @@ struct SpotlightRecord: Equatable, Sendable {
             parts.append(link)
         }
         if let recognized, recognized.fingerprint == content.fingerprint {
-            parts.append(Self.prefix(recognized.text, bytes: 4096))
+            parts.append(field(recognized.text, bytes: 4096))
         }
         text = parts.filter { !$0.isEmpty }.joined(separator: "\n")
         let first = Self.prefix(name.isEmpty ? text : name, bytes: 256).prefix { !$0.isNewline }
@@ -62,25 +62,26 @@ struct SpotlightRecord: Equatable, Sendable {
         Data(SHA256.hash(data: Data((title + "\0" + text).utf8)))
     }
 
-    // The URL may also be the entire plain text or title. Strip user info
-    // before truncating, even when the @ delimiter is beyond the byte limit.
+    // Only recognize whole fields. A prose or OCR passage can contain arbitrary
+    // punctuation. Never truncate a URL before checking its full authority.
     private static func webLink(_ value: String) -> String? {
+        guard let first = value.unicodeScalars.first,
+              first == "h" || first == "H" || CharacterSet.whitespacesAndNewlines.contains(first) else { return nil }
         let limit = 16 * 1024
-        if value.utf8.count > limit {
-            // A longer URL may have credentials that end outside the inspected
-            // prefix. Omit the field instead of indexing an unverified fragment.
-            let sample = prefix(value, bytes: limit)
-            let start = String(decoding: sample.utf8.prefix(8), as: UTF8.self).lowercased()
-            guard start.hasPrefix("https://") || start.hasPrefix("http://"),
-                  sample.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-            return ""
-        }
-        let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              var url = URLComponents(string: address),
+        let oversized = value.utf8.count > limit
+        let address = oversized ? prefix(value, bytes: limit) : value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = String(decoding: address.utf8.prefix(8), as: UTF8.self).lowercased()
+        guard start.hasPrefix("https://") || start.hasPrefix("http://"),
+              address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
+        // Credentials may extend beyond the inspected prefix.
+        guard !oversized else { return "" }
+        guard var url = URLComponents(string: address),
               let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
               url.host?.isEmpty == false else { return nil }
-        guard url.percentEncodedUser != nil || url.percentEncodedPassword != nil else { return address }
+        guard url.percentEncodedUser != nil || url.percentEncodedPassword != nil ||
+              url.percentEncodedQuery != nil || url.percentEncodedFragment != nil else { return address }
+        url.query = nil
+        url.fragment = nil
         url.password = nil
         url.user = nil
         return url.string ?? ""
@@ -479,6 +480,10 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     // every launch. Consume it before the first write. A crash, failed read,
     // interrupted shutdown or missing store forces a fresh domain deletion.
     private struct Checkpoint: Codable, Sendable {
+        // Older projections may have published URL parameters. Missing or
+        // different versions require clearing the domain before any new writes.
+        static let currentVersion = 2
+        let projectionVersion: Int
         let token: String
         let scope: SpotlightScope
         let digests: [UUID: Data]
@@ -500,13 +505,15 @@ private actor SystemSpotlightBackend: SpotlightBackend {
             return try? JSONDecoder().decode(Checkpoint.self, from: data)
         }.value
         do { try store.remove(Key.checkpoint) } catch { return nil }
-        guard let saved, saved.token == token, saved.scope == scope else { return nil }
+        guard let saved, saved.projectionVersion == Checkpoint.currentVersion,
+              saved.token == token, saved.scope == scope else { return nil }
         return saved.digests
     }
 
     private func saveCheckpoint() async {
         guard worker == nil, let store = pendingCheckpointStore else { return }
-        let state = Checkpoint(token: UUID().uuidString, scope: scope, digests: indexed)
+        let state = Checkpoint(projectionVersion: Checkpoint.currentVersion, token: UUID().uuidString,
+                               scope: scope, digests: indexed)
         let current = revision
         guard let data = await Task.detached(priority: .utility, operation: {
             try? JSONEncoder().encode(state)
