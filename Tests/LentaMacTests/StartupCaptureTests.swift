@@ -1,9 +1,10 @@
 import AppKit
 import XCTest
+import LentaCore
 @testable import Lenta
 
 @MainActor final class StartupCaptureTests: XCTestCase {
-    private func fixture(enabled: Bool = true, until: Date? = nil,
+    private func fixture(enabled: Bool = true, until: Date? = nil, access: (() -> Bool)? = nil,
                          _ body: (AppModel, NSPasteboard) async -> Void) async throws {
         let suite = "org.lenta.startup." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -21,7 +22,8 @@ import XCTest
         defaults.set(true, forKey: "history.keepDuplicates")
         write("old", to: board)
         let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "fixture",
-                             deferHistory: true, settingsDefaults: defaults, updateChannelEnabled: false)
+                             deferHistory: true, settingsDefaults: defaults, updateChannelEnabled: false,
+                             testClipboardAccess: access)
         model.beginStartupObservation()
         await body(model, board)
         await model.prepareForTermination()
@@ -37,6 +39,53 @@ import XCTest
 
     private func texts(_ model: AppModel) -> [String] {
         model.library.visible.compactMap { $0.content?.value.text }
+    }
+
+    func testPausedObserverSleepsUntilDeadlineAndIgnoresCopiesFromThePause() async throws {
+        var permissionChecks = 0
+        try await fixture(enabled: false, access: {
+            permissionChecks += 1
+            return true
+        }) { model, board in
+            await model.openInitialHistory()
+            model.start()
+            defer { model.mouse.stopForTermination() }
+            model.pauseRecording(until: Date().addingTimeInterval(1.7))
+            write("private during pause", to: board)
+            try? await Task.sleep(for: .milliseconds(650))
+            XCTAssertTrue(model.paused)
+            XCTAssertEqual(permissionChecks, 0)
+            for _ in 0..<90 where model.paused { try? await Task.sleep(for: .milliseconds(40)) }
+            XCTAssertFalse(model.paused)
+            XCTAssertTrue(texts(model).isEmpty)
+            write("public after pause", to: board)
+            for _ in 0..<75 where model.library.visible.isEmpty { try? await Task.sleep(for: .milliseconds(40)) }
+            XCTAssertEqual(texts(model), ["public after pause"])
+        }
+    }
+
+    func testManualPasteQueueStillNoticesClipboardReplacementWhilePaused() async throws {
+        try await fixture(enabled: false) { model, board in
+            await model.openInitialHistory()
+            model.start()
+            defer { model.mouse.stopForTermination() }
+            let ids = (1...2).map { number in
+                let id = UUID()
+                let text = "Stored card \(number)"
+                let value = ClipContent(kind: .text, text: text, source: "Fixture", deviceName: "Test",
+                                        fingerprint: text)
+                XCTAssertTrue(model.change(.insert(value), clip: id))
+                return id
+            }
+            model.marked = Set(ids)
+            model.startMarkedSequence()
+            XCTAssertNotNil(model.sequenceSelectionID)
+            XCTAssertTrue(model.paused)
+            write("replacement during pause", to: board)
+            for _ in 0..<75 where model.sequenceSelectionID != nil { try? await Task.sleep(for: .milliseconds(40)) }
+            XCTAssertNil(model.sequenceSelectionID)
+            XCTAssertEqual(Set(texts(model)), ["Stored card 1", "Stored card 2"])
+        }
     }
 
     func testOpeningPreservesReadCopiesAndUnpolledLastChangeOnlyOnce() async throws {

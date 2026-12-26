@@ -410,9 +410,15 @@ import UniformTypeIdentifiers
         }
     }
     private let recordingDefaults: UserDefaults
-    @Published var pauseUntil: Date?
+    @Published var pauseUntil: Date? {
+        didSet { if pauseUntil != oldValue { updateCaptureTimer() } }
+    }
     @Published var paused = true {
-        didSet { if paused && !oldValue { invalidateCaptures() } }
+        didSet {
+            guard paused != oldValue else { return }
+            if paused { invalidateCaptures() }
+            updateCaptureTimer()
+        }
     }
     @Published private(set) var clipboardAccessDenied = false
     @Published var status = L10n.tr("Локально · синхронизация отключена")
@@ -424,7 +430,10 @@ import UniformTypeIdentifiers
     @Published var error: String? { didSet { showingSyncError = false } }
     @Published var fatalError: String? {
         didSet {
-            if fatalError != oldValue { spotlightIndex.reconcile() }
+            if fatalError != oldValue {
+                spotlightIndex.reconcile()
+                updateCaptureTimer()
+            }
         }
     }
     @Published var syncing = false
@@ -791,7 +800,13 @@ import UniformTypeIdentifiers
         return true
     }
     @Published var marked: Set<UUID> = []
-    @Published private var pasteSequence = HistoryPasteSequence()
+    @Published private var pasteSequence = HistoryPasteSequence() {
+        didSet {
+            if paused && (pasteSequence.selectionID == nil) != (oldValue.selectionID == nil) {
+                updateCaptureTimer()
+            }
+        }
+    }
     private var selectionPasteboardVersion = 0
     var sequenceStarted: Bool { pasteSequence.started }
     var sequenceRemaining: Int { pasteSequence.remaining }
@@ -906,7 +921,7 @@ import UniformTypeIdentifiers
     @Published private(set) var deviceTrustNotice: String?
     @Published private(set) var journalWarning: String?
     private var syncDelay: TimeInterval = 20
-    private var wakeObservation: AnyCancellable?
+    private var wakeAndClockObservation: AnyCancellable?
     @Published var pendingDriveLocation: DriveLocation?
     @Published private(set) var changingDriveLocation = false
     var onboardingDriveFolder = false
@@ -988,7 +1003,6 @@ import UniformTypeIdentifiers
     private var lastChange: Int
     private var captureSource = ClipboardSourceGate()
     private var activationObservation: AnyCancellable?
-    private var monitor: Timer?
     private var syncTimer: Timer?
     var hasScheduledSync: Bool { syncTimer?.isValid == true }
     private var maintenanceTimer: Timer?
@@ -1161,13 +1175,13 @@ import UniformTypeIdentifiers
     var hasPendingWrites: Bool { pendingEdit != nil || captureInProgress || !startupCopies.isEmpty || startupWriter != nil || session?.hasPendingWrites == true }
     func beginTermination() {
         acceptingEdits = false
-        startupMonitor?.invalidate(); startupMonitor = nil
-        monitor?.invalidate(); monitor = nil
+        capturePhase = .stopped
+        updateCaptureTimer()
         activationObservation = nil
         settingsObservation = nil
         settingsGeneration = UUID()
         captureSource.applicationActivated()
-        wakeObservation = nil
+        wakeAndClockObservation = nil
         syncTimer?.invalidate(); syncTimer = nil
         maintenanceTimer?.invalidate(); maintenanceTimer = nil
     }
@@ -1349,7 +1363,11 @@ import UniformTypeIdentifiers
         return (store, journalDirectory, key, try Vault(rawKey: key))
     }
 
-    private var startupMonitor: Timer?
+    private enum CapturePhase { case stopped, startup, running }
+    private enum CaptureWakeup: Equatable { case poll, resume(Date) }
+    private var capturePhase = CapturePhase.stopped
+    private var captureWakeup: CaptureWakeup?
+    private var captureTimer: Timer?
     private weak var initialSession: HistorySession?
     private var startupWriter: Task<Void, Never>?
     private var captureGeneration = UUID()
@@ -1377,16 +1395,45 @@ import UniformTypeIdentifiers
             .sink { [weak self] _ in self?.captureSource.applicationActivated() }
     }
 
-    private func makeCaptureTimer() -> Timer {
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.captureAsync() }
+    private func updateCaptureTimer() {
+        // A paused clipboard only needs polling while a manual paste queue
+        // must notice replacement copies. A timed pause has its own deadline.
+        let next: CaptureWakeup?
+        if capturePhase == .stopped { next = nil }
+        else if !paused || sequenceSelectionID != nil { next = .poll }
+        else { next = fatalError == nil ? pauseUntil.map(CaptureWakeup.resume) : nil }
+        guard next != captureWakeup else { return }
+        captureTimer?.invalidate()
+        captureTimer = nil
+        captureWakeup = next
+        switch next {
+        case .poll:
+            captureTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.captureWakeup == .poll else { return }
+                    await self.captureAsync(polling: true)
+                }
+            }
+            captureTimer?.tolerance = 0.05
+        case .resume(let deadline):
+            let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.captureWakeup == .resume(deadline) else { return }
+                    self.captureTimer = nil
+                    self.captureWakeup = nil
+                    _ = self.resumeIfNeeded()
+                    if Date() < deadline { self.updateCaptureTimer() }
+                }
+            }
+            captureTimer = timer
+            RunLoop.main.add(timer, forMode: .default)
+        case nil:
+            break
         }
-        timer.tolerance = 0.05
-        return timer
     }
 
     func beginStartupObservation() {
-        guard session == nil, startupMonitor == nil, acceptingEdits else { return }
+        guard session == nil, capturePhase == .stopped, acceptingEdits else { return }
         observeActivations()
         paused = shouldStartPaused
         _ = resumeIfNeeded()
@@ -1396,7 +1443,8 @@ import UniformTypeIdentifiers
             _ = captureSource.shouldCapture(changeCount: lastChange, lastChange: &lastChange,
                                             foreground: foreground, excludedApps: excludedApps)
         }
-        startupMonitor = makeCaptureTimer()
+        capturePhase = .startup
+        updateCaptureTimer()
     }
 
     private func bufferCopy(_ copy: PendingCopy) {
@@ -1416,7 +1464,8 @@ import UniformTypeIdentifiers
     }
 
     private func finishStartupObservation() {
-        startupMonitor?.invalidate(); startupMonitor = nil
+        capturePhase = .stopped
+        updateCaptureTimer()
         initialSession = session
         guard let session, !paused, fatalError == nil else { invalidateCaptures(); return }
         if startupSkipped > 0 {
@@ -1880,7 +1929,7 @@ import UniformTypeIdentifiers
     }
 
     func start() {
-        guard monitor == nil else { return }
+        guard capturePhase != .running, acceptingEdits else { return }
         observeActivations()
         _ = resumeIfNeeded()
         spotlightIndex.start()
@@ -1896,12 +1945,16 @@ import UniformTypeIdentifiers
         maintenanceTimer?.tolerance = 10
         mouse.start()
         updates.start()
-        monitor = makeCaptureTimer()
-        wakeObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .sink { [weak self] _ in
+        capturePhase = .running
+        updateCaptureTimer()
+        wakeAndClockObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: .NSSystemClockDidChange))
+            .sink { [weak self] notice in
+                let woke = notice.name == NSWorkspace.didWakeNotification
                 Task { @MainActor in
-                    guard let self, self.canUseGoogleDrive else { return }
-                    await self.synchronize()
+                    guard let self else { return }
+                    _ = self.resumeIfNeeded()
+                    if woke && self.canUseGoogleDrive { await self.synchronize() }
                 }
             }
         watchPreferences()
@@ -1930,7 +1983,7 @@ import UniformTypeIdentifiers
     }
 
     private func updateSyncTimer() {
-        guard monitor != nil else { return }
+        guard capturePhase == .running else { return }
         if !canUseGoogleDrive || temporaryStorage {
             syncTimer?.invalidate(); syncTimer = nil
         } else if !hasScheduledSync {
@@ -1940,11 +1993,11 @@ import UniformTypeIdentifiers
 
     private func scheduleSync(after delay: TimeInterval) {
         syncTimer?.invalidate(); syncTimer = nil
-        guard monitor != nil, canUseGoogleDrive, !temporaryStorage else { return }
+        guard capturePhase == .running, canUseGoogleDrive, !temporaryStorage else { return }
         syncDelay = delay
         syncTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.monitor != nil else { return }
+                guard let self, self.capturePhase == .running else { return }
                 self.scheduleSync(after: 20)
                 if self.canUseGoogleDrive { await self.synchronize(automaticPoll: true, previousDelay: delay) }
             }
@@ -2029,10 +2082,12 @@ import UniformTypeIdentifiers
         return !denied
     }
 
-    private func readCapture(sourceApplication: NSRunningApplication?) -> (() -> Bool)? {
+    private func readCapture(sourceApplication: NSRunningApplication?, polling: Bool = false) -> (() -> Bool)? {
         let pb = pasteboard
         let count = pb.changeCount
-        let canRead = refreshClipboardAccess()
+        // Idle ticks still sample foreground identity and the version. Read
+        // the live permission before any changed clipboard may be inspected.
+        let canRead = (!polling || count != lastChange) && refreshClipboardAccess()
         // Cancel a manual queue even when recording is paused or the new copy is private.
         // Observe only the version here, before any access to clipboard types or data.
         if sequenceSelectionID != nil, count != selectionPasteboardVersion { restartPasteSequence() }
@@ -2042,7 +2097,7 @@ import UniformTypeIdentifiers
                                           foreground: sourceID, excludedApps: excludedApps),
               canRead, !paused, fatalError == nil, sourceID != Bundle.main.bundleIdentifier else { return nil }
         let generation = captureGeneration
-        let readingDuringStartup = session == nil && startupMonitor != nil
+        let readingDuringStartup = session == nil && capturePhase == .startup
         guard isRecordablePasteboard() else { return nil }
         let exclusions = excludedApps
         let checkSource = !exclusions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2124,19 +2179,20 @@ import UniformTypeIdentifiers
         if change(.insert(clip), clip: id) { observedExternalCopy(id) }
     }
 
-    func captureAsync(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) async {
-        guard acceptingEdits, !captureInProgress, !archiveBusy, session != nil || startupMonitor != nil else { return }
+    func captureAsync(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication,
+                      polling: Bool = false) async {
+        guard acceptingEdits, !captureInProgress, !archiveBusy, session != nil || capturePhase == .startup else { return }
         captureInProgress = true; defer { captureInProgress = false }
         let sourceApp = sourceApplication
         var notices: [String] = []
         let copiedAt = Date()
-        guard let valid = readCapture(sourceApplication: sourceApp),
+        guard let valid = readCapture(sourceApplication: sourceApp, polling: polling),
               let capture = await RichClipboard.readAsync(pasteboard, isCurrent: valid, skipped: { notices.append($0) }),
               canFinishCapture(valid) else { return }
         let cost = capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
         let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt, cost: cost)
         guard let session else {
-            if startupMonitor != nil { bufferCopy(copy) }
+            if capturePhase == .startup { bufferCopy(copy) }
             return
         }
         let generation = captureGeneration

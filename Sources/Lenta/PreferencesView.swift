@@ -98,6 +98,10 @@ struct PreferencesView: View {
             .onPreferenceChange(SettingsRowsKey.self) { availableRows = $0 }
             .environment(\.settingsHighlight, destination)
             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
+            .onAppear { if page == .general { model.refreshClipboardAccess() } }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if page == .general { model.refreshClipboardAccess() }
+            }
             .task(id: jump) {
                 guard let ticket = jump, ticket.target.page == page else { return }
                 await Task.yield()
