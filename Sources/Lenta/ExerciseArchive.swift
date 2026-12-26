@@ -1,7 +1,7 @@
 import Foundation
 import Sparkle
 
-/// For the disposable signed fixture only. Sparkle 2.10.1 moves the archive
+/// For the disposable signed fixture only. Sparkle moves the archive
 /// here before didDownloadUpdate and starts extraction as that callback returns.
 /// URLSession can finish a transfer without a progress notification.
 struct ExerciseArchive {

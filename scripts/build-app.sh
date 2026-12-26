@@ -159,6 +159,7 @@ cat > "$app_dir/Contents/Info.plist" <<PLIST
 <key>UTTypeConformsTo</key><array><string>public.data</string></array>
 </dict></array>
 <key>SUPublicEDKey</key><string>${update_public_key}</string>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
 <key>LentaUpdatesEnabled</key><true/>
 <key>SUEnableAutomaticChecks</key><false/>
 <key>SUAutomaticallyUpdate</key><false/>
@@ -175,7 +176,8 @@ app = Path(sys.argv[1])
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 if info.get("LentaUpdatesEnabled") is not True or info.get("SUEnableAutomaticChecks") is not False:
     raise SystemExit("Unexpected update configuration in public build.")
-if info.get("SUPublicEDKey") != Path("Config/update-public-key.txt").read_text().strip():
+if (info.get("SUPublicEDKey") != Path("Config/update-public-key.txt").read_text().strip()
+        or info.get("SUVerifyUpdateBeforeExtraction") is not True):
     raise SystemExit("Unexpected update verification key.")
 if "LentaPasteProbeEnabled" in info:
     raise SystemExit("A disposable paste probe cannot be distributed.")

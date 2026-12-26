@@ -8,7 +8,7 @@ var targets: [Target] = [
     .testTarget(name: "LentaCoreTests", dependencies: ["LentaCore"])
 ]
 #if os(macOS)
-dependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"))
+dependencies.append(.package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"))
 products.append(.executable(name: "Lenta", targets: ["Lenta"]))
 targets.append(.executableTarget(name: "Lenta", dependencies: ["LentaCore", .product(name: "Sparkle", package: "Sparkle")], resources: [.process("Resources")],
     linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]))

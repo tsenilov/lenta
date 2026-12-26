@@ -17,6 +17,7 @@ if not (info["CFBundleIdentifier"] == "org.lenta.clipboard"
         and info["CFBundleVersion"] == str(release["build"])
         and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release["version"])
         and info["SUPublicEDKey"] == Path("Config/update-public-key.txt").read_text().strip()
+        and info.get("SUVerifyUpdateBeforeExtraction") is True
         and not (p / "Resources/GitHubUpdates.json").exists()):
     raise SystemExit("Unexpected release bundle or update configuration.")
 print(release["version"])

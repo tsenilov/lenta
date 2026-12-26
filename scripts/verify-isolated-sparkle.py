@@ -69,6 +69,7 @@ def bundle(path, products, binary, identifier, pubkey, version, build, *, separa
     info = dict(CFBundleExecutable=name, CFBundleName=name, CFBundleIdentifier=identifier,
                 CFBundlePackageType="APPL", CFBundleShortVersionString=version, CFBundleVersion=str(build),
                 LSMinimumSystemVersion="14.0", LSUIElement=True, SUPublicEDKey=pubkey,
+                SUVerifyUpdateBeforeExtraction=True,
                 SUEnableAutomaticChecks=False, SUAutomaticallyUpdate=False, SUSendProfileInfo=False,
                 SUEnableInstallerLauncherService=False, NSAppTransportSecurity=dict(NSAllowsLocalNetworking=True),
                 FixtureVersion=CONFIG["version"])

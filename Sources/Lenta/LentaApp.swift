@@ -158,6 +158,7 @@ final class ClipboardPanel: NSPanel {
                 guard updateChannelEnabled,
                       let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
                       Data(base64Encoded: publicKey)?.count == 32,
+                      Bundle.main.object(forInfoDictionaryKey: "SUVerifyUpdateBeforeExtraction") as? Bool == true,
                       Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == false,
                       Bundle.main.object(forInfoDictionaryKey: PasteProbe.bundleFlag) == nil,
                       Bundle.main.url(forResource: "GitHubUpdates", withExtension: "json") == nil,
