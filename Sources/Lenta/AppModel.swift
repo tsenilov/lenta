@@ -2479,41 +2479,51 @@ import UniformTypeIdentifiers
             pairing = P256.KeyAgreement.PrivateKey()
             try secrets.set(pairing.rawRepresentation, account: "device-pairing-key")
         }
-        if let drive = automatic as? GoogleDriveProvider, let folder = drive.location.folderID {
-            guard let account = auth.revisionScope else { throw HistoryError.invalidOperation }
-            var review = PairingReview(account: account, folder: folder,
-                                       ownID: CloudVault.identity(pairing.publicKey.rawRepresentation))
-            let approved = try review.approvals(in: secrets)
-            let vault = try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing, provider: automatic, approvedPeers: approved)
-            review.pending = vault.pendingPeers.sorted()
+        if let drive = automatic as? GoogleDriveProvider {
+            guard let account = auth.revisionScope, drive.location.folderID == driveLocation.folderID else {
+                throw HistoryError.invalidOperation
+            }
+            let (review, vault) = try await PairingReview.prepare(account: account, folder: drive.location.folderID,
+                pairing: pairing, cloudSeed: cloudSeed, store: secrets, provider: drive)
+            guard auth.revisionScope == review.account, driveLocation.folderID == review.folder,
+                  canUseGoogleDrive else { throw CancellationError() }
             pairingReview = review
-            deviceTrustNotice = nil
+            deviceTrustNotice = review.pending.isEmpty ? nil : L10n.tr("Подтвердите обмен ключами на обоих Mac.")
             return vault
         }
         pairingReview = nil
-        let vault = try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing, provider: automatic)
-        if let drive = automatic as? GoogleDriveProvider {
-            let peers = drive.pairedDeviceIDs
-            let previous = try secrets.get("known-pairings").map { try JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
-            if previous != peers {
-                try secrets.set(JSONEncoder().encode(peers), account: "known-pairings")
-                let added = peers.subtracting(previous)
-                if !added.isEmpty {
-                    deviceTrustNotice = L10n.tr("Новые устройства с доступом к истории: {0}", arguments: [String(added.count)])
-                }
-            }
-        }
-        return vault
+        return try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing, provider: automatic)
     }
 
     struct PairingReview: Equatable {
         let account: String
-        let folder: String
+        let folder: String?
         let ownID: String
         var pending: [String] = []
 
         private var storageName: String {
-            "approved-peers-" + CloudVault.identity(Data("\(account)/\(folder)/\(ownID)".utf8))
+            if let folder {
+                // Preserve approvals already granted in user-selected folders.
+                return "approved-peers-" + CloudVault.identity(Data("\(account)/\(folder)/\(ownID)".utf8))
+            }
+            // Separate namespace even if a real folder ID happens to be "appData".
+            // The old known-pairings list was a notification cache, never consent.
+            return "approved-appdata-peers-" + CloudVault.identity(Data("\(account)/appData/\(ownID)".utf8))
+        }
+
+        @MainActor static func prepare(account: String, folder: String?, pairing: P256.KeyAgreement.PrivateKey,
+                                       cloudSeed: Data, store: any SecretStore, provider: any AutomaticSyncProvider)
+            async throws -> (PairingReview, CloudVault) {
+            if let drive = provider as? GoogleDriveProvider, drive.location.folderID != folder {
+                throw HistoryError.invalidOperation
+            }
+            var review = PairingReview(account: account, folder: folder,
+                                       ownID: CloudVault.identity(pairing.publicKey.rawRepresentation))
+            let approved = try review.approvals(in: store)
+            let vault = try await CloudVault.prepare(localKey: cloudSeed, pairingKey: pairing,
+                                                     provider: provider, approvedPeers: approved)
+            review.pending = vault.pendingPeers.sorted()
+            return (review, vault)
         }
 
         @MainActor func approvals(in store: any SecretStore) throws -> Set<String> {

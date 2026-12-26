@@ -424,7 +424,7 @@ struct PreferencesView: View {
     }
 
     private var trustWarning: some View {
-        caption(L10n.tr("В выбранной папке сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически."))
+        caption(L10n.tr("Сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически."))
     }
 
     private func pairingControls(_ review: AppModel.PairingReview) -> some View {
@@ -432,7 +432,6 @@ struct PreferencesView: View {
             Text(L10n.tr("Код этого Mac")).font(.caption).foregroundStyle(.secondary)
             Text(AppModel.PairingReview.code(review.ownID)).font(.body.monospaced()).textSelection(.enabled)
             if !review.pending.isEmpty {
-                caption(L10n.tr("Подтвердите обмен ключами на обоих Mac."))
                 ForEach(review.pending, id: \.self) { peer in
                     VStack(alignment: .leading, spacing: 4) {
                         Divider()
@@ -441,7 +440,7 @@ struct PreferencesView: View {
                             let alert = NSAlert()
                             alert.messageText = L10n.tr("Разрешить доступ к истории")
                             alert.informativeText = AppModel.PairingReview.code(peer) + "\n\n" +
-                                L10n.tr("В выбранной папке сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически.")
+                                L10n.tr("Сверяйте коды на обоих Mac. Старые версии могут выдавать ключи автоматически.")
                             alert.addButton(withTitle: L10n.tr("Отмена"))
                             alert.addButton(withTitle: L10n.tr("Разрешить доступ к истории"))
                             if alert.runModal() == .alertSecondButtonReturn {
@@ -530,9 +529,7 @@ struct PreferencesView: View {
     private var drivePreferences: some View {
         SettingsCard("Google Drive", icon: "arrow.triangle.2.circlepath", help: [
             L10n.tr("В ленте: «История» — текущий Mac, «Избранное» — общее, ниже — остальные Mac с их историей. Обмен каждые 20–300 секунд, пока Lenta работает. Без интернета записи сохраняются локально и передаются после подключения."),
-            model.driveLocation.folderID != nil
-                ? L10n.tr("Подтвердите обмен ключами на обоих Mac.")
-                : L10n.tr("Для первого знакомства устройств запустите Lenta с интернетом на обоих Mac. Они автоматически обменяются зашифрованными ключами через Google Drive. Приватные ключи остаются на устройствах; передавать их вручную не нужно.")
+            L10n.tr("Подтвердите обмен ключами на обоих Mac.")
         ]) {
             googleConnectionStatus
             if auth.connected {

@@ -58,10 +58,11 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
 - Newly initialized profiles generate an independent journal key and cloud seed.
   Existing profiles using the shared key format keep their original keys for
   compatibility until the encrypted journal and cloud history can be migrated.
-- Google Drive receives encrypted clipboard payloads. Automatic device enrollment
-  in the default hidden folder trusts the account's roster. A malicious roster
-  service could undermine enrollment. For a manually selected folder, approve
-  only matching device codes on both Macs. Upgrade all clients before sharing.
+- Google Drive receives encrypted clipboard payloads. In both hidden and selected
+  folders, approve only matching device codes on both Macs. Approvals are local
+  to the account, storage location and this Mac’s pairing key. Previously observed
+  devices are not automatically approved. Upgrade all clients before sharing.
+  The current protocol still lacks a signed roster and rollback protection.
   An older client can still enroll peers automatically. Previously distributed
   keys cannot be withdrawn by changing a permission.
 - Hiding a Mac in the sidebar does not revoke the keys or data it already has.

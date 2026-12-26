@@ -50,20 +50,83 @@ final class SharedPairingTests: XCTestCase {
         XCTAssertEqual(cloud.keys, before)
     }
 
-    @MainActor func testSelectedFolderNeverFallsBackToAutomaticEnrollmentOrImportsKeysIntoAppData() async throws {
+    @MainActor func testNeitherDriveLocationFallsBackToAutomaticEnrollmentOrImportsKeysIntoAppData() async throws {
         let auth = GoogleOAuth(loadSavedCredentials: false)
         let selected = GoogleDriveProvider(auth: auth, location: DriveLocation(folderID: "folder", name: "Personal"))
         XCTAssertFalse(selected.sharedFolder)
         let device = P256.KeyAgreement.PrivateKey()
-        do {
-            _ = try await CloudVault.prepare(localKey: Vault.randomKey(), pairingKey: device, provider: selected)
-            XCTFail("Automatic enrollment must be limited to appData")
-        } catch HistoryError.invalidOperation {}
         let hidden = GoogleDriveProvider(auth: auth)
+        for provider in [selected, hidden] {
+            do {
+                _ = try await CloudVault.prepare(localKey: Vault.randomKey(), pairingKey: device, provider: provider)
+                XCTFail("Drive requires an explicit approval set")
+            } catch HistoryError.invalidOperation {}
+        }
         do {
             try await hidden.migrationWrite(name: CloudVault.name(device.publicKey.rawRepresentation), bytes: Data())
-            XCTFail("Migration must not populate the automatic roster")
+            XCTFail("Migration must not populate the hidden roster")
         } catch HistoryError.invalidOperation {}
+    }
+
+    @MainActor func testHiddenStorageRequiresLocalApprovalBeforeSendingAndReceiving() async throws {
+        let cloud = AccountCloud(), left = MemorySecretStore(), right = MemorySecretStore()
+        let a = P256.KeyAgreement.PrivateKey(), b = P256.KeyAgreement.PrivateKey()
+        let idA = CloudVault.identity(a.publicKey.rawRepresentation), idB = CloudVault.identity(b.publicKey.rawRepresentation)
+        let seedA = try Vault.randomKey(), seedB = try Vault.randomKey()
+        try left.set(JSONEncoder().encode([idB]), account: "known-pairings")
+        try right.set(JSONEncoder().encode([idA]), account: "known-pairings")
+        @MainActor func prepare(_ key: P256.KeyAgreement.PrivateKey, _ seed: Data, _ store: MemorySecretStore)
+            async throws -> (AppModel.PairingReview, CloudVault) {
+            try await AppModel.PairingReview.prepare(account: "account", folder: nil, pairing: key,
+                cloudSeed: seed, store: store, provider: cloud)
+        }
+        let (_, initial) = try await prepare(a, seedA, left)
+        let sealed = try initial.seal(Data([42]))
+        for _ in 0..<2 {
+            let (onB, joining) = try await prepare(b, seedB, right)
+            let (onA, existing) = try await prepare(a, seedA, left)
+            XCTAssertNil(onA.folder)
+            XCTAssertEqual(onA.pending, [idB])
+            XCTAssertEqual(onB.pending, [idA])
+            XCTAssertTrue(joining.awaitingApproval)
+            XCTAssertFalse(existing.awaitingApproval)
+            XCTAssertNil(try envelopes(cloud, a)[idB])
+            XCTAssertNil(try envelopes(cloud, b)[idA])
+            XCTAssertThrowsError(try joining.open(sealed))
+        }
+        let (onA, _) = try await prepare(a, seedA, left)
+        try onA.approve(idB, in: left)
+        _ = try await prepare(a, seedA, left)
+        let (onB, waiting) = try await prepare(b, seedB, right)
+        XCTAssertNotNil(try envelopes(cloud, a)[idB])
+        XCTAssertNil(try envelopes(cloud, b)[idA])
+        XCTAssertTrue(waiting.awaitingApproval)
+        XCTAssertThrowsError(try waiting.open(sealed))
+        try onB.approve(idA, in: right)
+        let (_, joined) = try await prepare(b, seedB, right)
+        XCTAssertFalse(joined.awaitingApproval)
+        XCTAssertEqual(try joined.open(sealed), Data([42]))
+        XCTAssertNotNil(try envelopes(cloud, b)[idA])
+    }
+
+    @MainActor func testHiddenApprovalsPersistSeparatelyFromExistingSelectedFolderApprovals() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try LocalSecretStore(directory: root)
+        let previousName = "approved-peers-" + CloudVault.identity(Data("a/appData/mac".utf8))
+        try store.set(JSONEncoder().encode(["previous"]), account: previousName)
+        let selected = AppModel.PairingReview(account: "a", folder: "appData", ownID: "mac")
+        let hidden = AppModel.PairingReview(account: "a", folder: nil, ownID: "mac", pending: ["peer"])
+        XCTAssertEqual(try selected.approvals(in: store), ["previous"])
+        XCTAssertTrue(try hidden.approvals(in: store).isEmpty)
+        try hidden.approve("peer", in: store)
+        let reopened = try LocalSecretStore(directory: root)
+        XCTAssertEqual(try hidden.approvals(in: reopened), ["peer"])
+        XCTAssertEqual(try selected.approvals(in: reopened), ["previous"])
+        for other in [AppModel.PairingReview(account: "b", folder: nil, ownID: "mac"),
+                      .init(account: "a", folder: nil, ownID: "new")] {
+            XCTAssertTrue(try other.approvals(in: reopened).isEmpty)
+        }
     }
 
     @MainActor func testMovedSoloMacKeepsSyncingWithoutAcceptingUnknownDevices() async throws {

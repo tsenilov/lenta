@@ -11,8 +11,8 @@ import LentaCore
 }
 
 /// Device private keys stay local. Google transports public keys and wrapped clipboard keys.
-/// Only appData trusts the signed-in account. Selected folders use local approvals
-/// in both directions. Neither the roster nor legacy envelopes constitute approval.
+/// All Google Drive locations use local approvals in both directions.
+/// Neither the roster nor legacy envelopes constitute approval.
 struct CloudVault: RevisionScopedCipher {
     var revisionKeyScope: String {
         Self.identity(Data(keys.keys.sorted().joined(separator: ":").utf8))
@@ -43,8 +43,8 @@ struct CloudVault: RevisionScopedCipher {
     @MainActor static func prepare(localKey: Data, pairingKey: P256.KeyAgreement.PrivateKey,
                                    provider: any AutomaticSyncProvider, approvedPeers: Set<String>? = nil) async throws -> CloudVault {
         let drive = provider as? GoogleDriveProvider
-        // Never fall back to automatic enrolment in any user-selected folder.
-        if drive?.location.folderID != nil && approvedPeers == nil { throw HistoryError.invalidOperation }
+        // A missing approval decision must never enable automatic Google Drive enrollment.
+        if drive != nil && approvedPeers == nil { throw HistoryError.invalidOperation }
         let publicKey = pairingKey.publicKey.rawRepresentation, ownID = identity(publicKey)
         var records: [String: DeviceKey] = [:]
         for object in try await provider.listKeys() {
@@ -123,8 +123,7 @@ struct CloudVault: RevisionScopedCipher {
     func open(_ data: Data) throws -> Data {
         if data.first == 2 {
             guard data.count > 65, let id = String(data: data[1..<65], encoding: .utf8), let key = keys[id] else {
-                if !pendingPeers.isEmpty { throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac.")) }
-                throw LentaError.message(L10n.tr("Ожидаем первое подключение другого Mac. Запустите на нём Lenta с интернетом; обмен ключами произойдёт автоматически."))
+                throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac."))
             }
             return try key.open(Data(data.dropFirst(65)))
         }

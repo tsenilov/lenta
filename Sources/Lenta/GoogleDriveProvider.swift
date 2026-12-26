@@ -748,7 +748,7 @@ struct SettingsSyncKey: Comparable {
         return try await request(path: "files/\(object.id)", query: ["alt": "media"])
     }
     func migrationWrite(name: String, bytes: Data) async throws {
-        // Never import a user-controlled roster into automatically paired appData.
+        // Older clients can still auto-enroll from appData. Never import a roster here.
         guard location.folderID != nil || !CloudVault.validName(name) else { throw HistoryError.invalidOperation }
         guard Self.migrationName(name) else { throw HistoryError.invalidOperation }
         if SettingsSyncKey(name: name) != nil {

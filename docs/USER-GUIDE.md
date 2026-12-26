@@ -338,7 +338,7 @@ Choose **Send to Mac** on a card, then select a connected device. The recipient 
 
 Local features work without Google. To sync, name the Mac and connect the same
 Google account on each device. On first enrollment, keep the new Mac and at least
-one already connected Mac online together. Key exchange is automatic in the default hidden Drive storage. For any manually selected folder, compare and approve pairing codes on both Macs as described below.
+one already connected Mac online together. Compare and approve pairing codes on both Macs for both hidden storage and manually selected folders.
 **History** is this Mac's history; favorites are shared; other Macs appear as
 separate histories.
 
@@ -367,7 +367,7 @@ and access to the same chosen folder; use the offered join-folder button.
 
 The archive is bound to its Google account. Switching to another
 account is blocked; isolated work/personal profiles are not implemented.
-Automatic enrollment in the default hidden Drive storage trusts the account roster. See the [security model](../SECURITY.md).
+After an update, previously connected Macs may need approval in hidden storage. Changing folders requires separate approval. See the [security model](../SECURITY.md).
 
 If authorization expires, Lenta tries refreshing access automatically. When sign-in
 is required, use the recovery button in Settings or open Google Drive settings from
@@ -378,7 +378,7 @@ Payload volume is not exact
 disk usage; last-seen is not an online-status guarantee. Hiding a Mac does **not**
 revoke its keys or erase its data.
 
-Confirm that you trust a shared folder before pairing. For any manually selected folder, including a private one, open **Settings → Sync** and compare each Mac’s displayed code with the corresponding pending code on the other Mac. Choose **Allow access to history** for the matching device on both Macs. Older Lenta versions can issue keys automatically. A folder that has become private may still contain previous device records.
+Upgrade all Macs before pairing. Older Lenta versions can issue keys automatically. If you use a shared folder, confirm that you trust its members first. Open **Settings → Sync** and compare each Mac’s displayed code with the corresponding pending code on the other Mac. Choose **Allow access to history** for the matching device on both Macs. Leave unfamiliar codes pending. Previously issued keys remain valid.
 The polling interval grows from 20 seconds to five minutes while idle.
 Waking the Mac or requesting sync triggers an immediate check.
 
