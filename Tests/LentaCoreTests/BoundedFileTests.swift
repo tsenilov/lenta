@@ -1,7 +1,35 @@
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#endif
 @testable import LentaCore
 
 final class BoundedFileTests: XCTestCase {
+    #if canImport(Darwin)
+    func testFramedReaderDoesNotOpenLinksOrPipes() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+        let regular = directory.appendingPathComponent("regular")
+        let link = directory.appendingPathComponent("link")
+        let pipe = directory.appendingPathComponent("pipe")
+        try Data([42, 43, 44]).write(to: regular)
+        try files.createSymbolicLink(at: link, withDestinationURL: regular)
+        XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
+        let bytes = try BoundedFile.withRegularFile(regular) { file, size in
+            XCTAssertEqual(size, 3)
+            return try file.read(upToCount: 1)
+        }
+        XCTAssertEqual(bytes, Data([42]))
+        for path in [link, pipe] {
+            XCTAssertThrowsError(try BoundedFile.withRegularFile(path) { _, _ in
+                XCTFail("Expected rejection before reading")
+            }) { XCTAssertEqual($0 as? HistoryError, .corruptRecord) }
+        }
+    }
+    #endif
+
     func testJournalRecordReaderPreservesFileAndSizeChecks() throws {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)

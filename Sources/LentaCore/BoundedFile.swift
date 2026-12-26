@@ -38,6 +38,15 @@ public enum BoundedFile {
 
     #if canImport(Darwin)
     private static func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        try withRegularFile(url) { file, size in
+            guard size <= Int64(maximumBytes) else { throw HistoryError.oversizedRecord }
+            return try read(file, maximumBytes: maximumBytes)
+        }
+    }
+
+    /// For framed records whose headers can be read independently of the payload.
+    package static func withRegularFile<Result>(_ url: URL, _ body: (FileHandle, Int64) throws -> Result) throws -> Result {
+        guard url.isFileURL else { throw HistoryError.invalidOperation }
         let descriptor = try url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { throw HistoryError.invalidOperation }
             var initial = stat()
@@ -56,8 +65,7 @@ public enum BoundedFile {
         var metadata = stat()
         guard fstat(descriptor, &metadata) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         guard (metadata.st_mode & S_IFMT) == S_IFREG else { throw HistoryError.corruptRecord }
-        guard metadata.st_size <= Int64(maximumBytes) else { throw HistoryError.oversizedRecord }
-        return try read(file, maximumBytes: maximumBytes)
+        return try body(file, metadata.st_size)
     }
     #endif
 

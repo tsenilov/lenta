@@ -58,11 +58,42 @@ final class StorageManagementTests: XCTestCase {
         replica.make(.insert(content("Trash")), clipID: UUID())
         let clip = try XCTUnwrap(replica.visible.first)
         let item = try await trash.save(clip, pinned: false, cipher: cipher, now: Date(timeIntervalSince1970: 1_700_000_000.75))
+        let automatic = try await trash.scan(now: item.expires.addingTimeInterval(-0.25))
+        XCTAssertFalse(automatic.expired)
         let before = try await trash.scan(now: item.expires.addingTimeInterval(-0.25), cipher: cipher)
         XCTAssertEqual(before.items.map(\.id), [item.id])
         let after = try await trash.scan(now: item.expires, cipher: cipher)
         XCTAssertTrue(after.expired)
         XCTAssertTrue(after.items.isEmpty)
+    }
+
+    func testAutomaticTrashScanExpiresAtDeadlineAndNoticesNewFiles() async throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let trash = LocalTrash(directory: folder)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let week: TimeInterval = 7 * 86400
+        func addRecord(deletedAt: Date) throws -> URL {
+            let file = folder.appendingPathComponent("\(Int(deletedAt.timeIntervalSince1970))-\(UUID().uuidString).trash")
+            try Data().write(to: file)
+            return file
+        }
+        let current = try addRecord(deletedAt: now)
+        let first = try await trash.scan(now: now)
+        let repeated = try await trash.scan(now: now.addingTimeInterval(week))
+        XCTAssertFalse(first.expired)
+        XCTAssertFalse(repeated.expired)
+        let added = try addRecord(deletedAt: now.addingTimeInterval(-week - 1))
+        let afterAddition = try await trash.scan(now: now)
+        XCTAssertTrue(afterAddition.expired)
+        XCTAssertFalse(files.fileExists(atPath: added.path))
+        let warmedAgain = try await trash.scan(now: now)
+        XCTAssertFalse(warmedAgain.expired)
+        let afterDeadline = try await trash.scan(now: now.addingTimeInterval(week + 1))
+        XCTAssertTrue(afterDeadline.expired)
+        XCTAssertFalse(files.fileExists(atPath: current.path))
     }
 
     @MainActor func testEncryptedTrashSurvivesRestartAndRestoresNewIdentity() async throws {

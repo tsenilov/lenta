@@ -75,8 +75,29 @@ actor LocalTrash {
         let pinned: Bool
         let clip: Clip
     }
+    private struct DirectoryVersion: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+
+        init?(_ directory: URL) {
+            var attributes = stat()
+            guard Darwin.lstat(directory.path, &attributes) == 0,
+                  (attributes.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            device = attributes.st_dev
+            inode = attributes.st_ino
+            modifiedSeconds = attributes.st_mtimespec.tv_sec
+            modifiedNanoseconds = attributes.st_mtimespec.tv_nsec
+            changedSeconds = attributes.st_ctimespec.tv_sec
+            changedNanoseconds = attributes.st_ctimespec.tv_nsec
+        }
+    }
     let directory: URL
     private let files = FileManager.default
+    private var automaticExpiry: (version: DirectoryVersion, next: Date?)?
     init(directory: URL) { self.directory = directory }
 
     private func prepare() throws {
@@ -137,9 +158,16 @@ actor LocalTrash {
     }
 
     func scan(now: Date, cipher: Vault? = nil) throws -> (items: [TrashItem], expired: Bool) {
-        guard files.fileExists(atPath: directory.path) else { return ([], false) }
+        if cipher == nil, let automaticExpiry, DirectoryVersion(directory) == automaticExpiry.version,
+           automaticExpiry.next.map({ now < $0 }) ?? true { return ([], false) }
+        guard files.fileExists(atPath: directory.path) else {
+            automaticExpiry = nil
+            return ([], false)
+        }
         var expired = false
+        var nextExpiry: Date?
         try prepare()
+        let version = cipher == nil ? DirectoryVersion(directory) : nil
         var items = [TrashItem]()
         for path in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where path.pathExtension == "trash" {
             let name = path.deletingPathExtension().lastPathComponent.split(separator: "-", maxSplits: 1)
@@ -149,9 +177,13 @@ actor LocalTrash {
             let date = Date(timeIntervalSince1970: Double(time))
             // Filenames have only whole seconds. Allow the last fractional
             // second unless we can read the exact deletion time below.
-            let pastDeadline = now.timeIntervalSince(date) >= 7 * 86400 + 1
-            guard pastDeadline || cipher != nil,
-                  try files.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeRegular else { continue }
+            let deadline = date.addingTimeInterval(7 * 86400 + 1)
+            let pastDeadline = now >= deadline
+            if !pastDeadline && cipher == nil {
+                nextExpiry = min(nextExpiry ?? deadline, deadline)
+                continue
+            }
+            guard try files.attributesOfItem(atPath: path.path)[.type] as? FileAttributeType == .typeRegular else { continue }
             if pastDeadline {
                 try unlinkRecord(path)
                 expired = true
@@ -170,15 +202,26 @@ actor LocalTrash {
                 items.append(TrashItem(id: id, originalID: nil, deletedAt: date, title: L10n.tr("Запись повреждена или ключ шифрования не подходит."), bytes: 0))
             }
         }
+        // A listing always reloads sealed headers. Reuse an automatic scan
+        // only if the directory stayed unchanged, including any deletions.
+        if cipher == nil {
+            if let version, version == DirectoryVersion(directory) {
+                automaticExpiry = (version, nextExpiry)
+            } else {
+                automaticExpiry = nil
+            }
+        }
         return (items.sorted { $0.deletedAt > $1.deletedAt }, expired)
     }
 
     private func readHeader(_ path: URL, cipher: Vault) throws -> TrashItem {
-        let handle = try FileHandle(forReadingFrom: path)
-        defer { try? handle.close() }
-        guard let prefix = try handle.read(upToCount: 2), prefix.count == 2,
-              let header = try handle.read(upToCount: Int(prefix[0]) * 256 + Int(prefix[1])) else { throw HistoryError.corruptRecord }
-        return try PropertyListDecoder().decode(TrashItem.self, from: cipher.open(header))
+        try BoundedFile.withRegularFile(path) { handle, size in
+            guard let prefix = try handle.read(upToCount: 2), prefix.count == 2 else { throw HistoryError.corruptRecord }
+            let length = Int(prefix[0]) * 256 + Int(prefix[1])
+            guard length > 0, Int64(length + 2) <= size,
+                  let header = try handle.read(upToCount: length), header.count == length else { throw HistoryError.corruptRecord }
+            return try PropertyListDecoder().decode(TrashItem.self, from: cipher.open(header))
+        }
     }
 }
 
