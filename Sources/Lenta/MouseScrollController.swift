@@ -10,7 +10,6 @@ import LentaCore
         didSet {
             save()
             update()
-            reconcileHealthTimer()
         }
     }
     @Published var reverse = true { didSet { save(); resetMotion(); update() } }
@@ -126,8 +125,13 @@ import LentaCore
         }
     }
 
+    var hasWheelEffect: Bool {
+        reverse || smooth || applicationProfiles.values.contains { $0 == .reverseOnly || $0.preset?.tuning.smooth == true }
+    }
+    var healthTimerActive: Bool { healthTimer?.isValid == true }
+
     private func reconcileHealthTimer() {
-        guard started && enabled else {
+        guard started && enabled && hasWheelEffect else {
             healthTimer?.invalidate()
             healthTimer = nil
             return
@@ -135,7 +139,7 @@ import LentaCore
         guard healthTimer == nil else { return }
         healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.started, self.enabled else { return }
+                guard let self, self.healthTimerActive else { return }
                 self.update()
             }
         }
@@ -153,8 +157,9 @@ import LentaCore
         update()
     }
     func update() {
+        reconcileHealthTimer()
         guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Выключено")); return }
-        guard reverse || smooth || applicationProfiles.values.contains(where: { $0 == .reverseOnly || $0.preset?.tuning.smooth == true }) else {
+        guard hasWheelEffect else {
             sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Включите реверс или плавность")); return
         }
         let target: WheelInputTap.Target?

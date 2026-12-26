@@ -382,6 +382,97 @@ final class OCRLifecycleTests: XCTestCase {
         index.enabled = false; try index.clear()
     }
 
+    @MainActor func testFullEntryAndByteLimitsSuppressRetriesUntilRemoval() async throws {
+        let preference = "search.ocr.enabled"
+        let saved = UserDefaults.standard.object(forKey: preference)
+        defer { UserDefaults.standard.set(saved, forKey: preference) }
+        let first = imageClip(1), next = imageClip(2)
+        for (count, bytes, full) in [
+            (1, 10, L10n.tr("Индекс заполнен (20 000 карточек). Очистите его для перестроения.")),
+            (10, 1, L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска."))
+        ] {
+            let recognizer = PowerOCRFixture()
+            let index = LocalTextIndex(store: MemorySecretStore(), recognize: { await recognizer.recognize($0) },
+                                       isLowPower: { false }, maxEntries: count, maxTextBytes: bytes)
+            defer { index.enabled = false; try? index.clear() }
+            index.enabled = true
+            index.schedule([first, next])
+            try await waitForOCRSave("full index") { index.status == full }
+            XCTAssertFalse(index.needsRetry)
+            XCTAssertEqual(index.unindexedImageIDs, [next.id])
+            let calls = await recognizer.calls
+            XCTAssertEqual(calls, [1])
+
+            index.removeRecord(first.id)
+            XCTAssertTrue(index.needsRetry)
+            index.schedule([next])
+            try await waitForIndexDrain(index)
+            XCTAssertEqual(index.entries[next.id]?.text, "2")
+            XCTAssertTrue(index.unindexedImageIDs.isEmpty)
+        }
+    }
+
+    @MainActor func testOversizedResultWaitsForSpaceButAllowsNewImagesAfterLowPower() async throws {
+        let preference = "search.ocr.enabled"
+        let saved = UserDefaults.standard.object(forKey: preference)
+        let notifications = NotificationCenter()
+        var lowPower = false
+        let recognizer = PowerOCRFixture()
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { await recognizer.recognize($0) },
+                                   isLowPower: { lowPower }, powerNotifications: notifications, maxTextBytes: 3)
+        defer {
+            index.enabled = false
+            try? index.clear()
+            UserDefaults.standard.set(saved, forKey: preference)
+        }
+        let first = imageClip(11), oversized = imageClip(22), small = imageClip(3)
+        index.enabled = true
+        index.schedule([first, oversized])
+        let full = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска.")
+        try await waitForOCRSave("result exceeds remaining space") { index.status == full }
+        XCTAssertFalse(index.needsRetry)
+        XCTAssertEqual(index.unindexedImageIDs, [oversized.id])
+        index.schedule([first, oversized])
+        lowPower = true
+        index.schedule([first, oversized, small])
+        try await waitForOCRSave("low power pause") { index.status == L10n.tr("Пауза: режим энергосбережения") }
+        lowPower = false
+        notifications.post(name: .NSProcessInfoPowerStateDidChange, object: ProcessInfo.processInfo)
+        try await waitForOCRSave("smaller result fits") { index.entries[small.id] != nil && index.status == full }
+        let calls = await recognizer.calls
+        XCTAssertEqual(calls, [11, 22, 3])
+        XCTAssertFalse(index.needsRetry)
+
+        index.removeRecord(first.id)
+        XCTAssertTrue(index.needsRetry)
+        index.schedule([oversized, small])
+        try await waitForIndexDrain(index)
+        XCTAssertEqual(index.entries[oversized.id]?.text, "22")
+        XCTAssertTrue(index.unindexedImageIDs.isEmpty)
+    }
+
+    @MainActor func testOversizedResultDoesNotStopSmallerPendingImages() async throws {
+        let preference = "search.ocr.enabled"
+        let saved = UserDefaults.standard.object(forKey: preference)
+        let recognizer = PowerOCRFixture()
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { await recognizer.recognize($0) },
+                                   isLowPower: { false }, maxTextBytes: 3)
+        defer {
+            index.enabled = false
+            try? index.clear()
+            UserDefaults.standard.set(saved, forKey: preference)
+        }
+        let first = imageClip(11), oversized = imageClip(22), small = imageClip(3)
+        index.enabled = true
+        index.schedule([first, oversized, small])
+        let full = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска.")
+        try await waitForOCRSave("smaller pending result fits") { index.entries[small.id] != nil && index.status == full }
+        XCTAssertEqual(index.unindexedImageIDs, [oversized.id])
+        XCTAssertFalse(index.needsRetry)
+        let calls = await recognizer.calls
+        XCTAssertEqual(calls, [11, 22, 3])
+    }
+
     @MainActor func testOCRResumesOnPowerChangeWithoutAnotherSchedule() async throws {
         let preference = "search.ocr.enabled"
         let saved = UserDefaults.standard.object(forKey: preference)

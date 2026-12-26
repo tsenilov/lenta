@@ -4,6 +4,31 @@ import LentaCore
 @testable import Lenta
 
 final class MouseSmoothEventTests: XCTestCase {
+    @MainActor func testHealthTimerStaysOffWithoutWheelEffects() throws {
+        let name = "Lenta.MouseTimer.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        mouse.reverse = false
+        mouse.smooth = false
+        mouse.applicationProfiles = ["example": .precise]
+        mouse.enabled = true
+        mouse.start()
+        defer { mouse.stopForTermination() }
+        XCTAssertFalse(mouse.healthTimerActive)
+        mouse.applicationProfiles = ["example": .system]
+        mouse.update()
+        XCTAssertFalse(mouse.healthTimerActive)
+
+        // Exercise the profile predicate without requesting any system tap.
+        mouse.enabled = false
+        mouse.applicationProfiles = ["example": .reverseOnly]
+        XCTAssertTrue(mouse.hasWheelEffect)
+        mouse.applicationProfiles = ["example": .balanced]
+        XCTAssertTrue(mouse.hasWheelEffect)
+        XCTAssertFalse(mouse.healthTimerActive)
+    }
+
     @MainActor func testNewDefaultsPreserveExistingTuples() throws {
         let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
@@ -14,6 +39,16 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertEqual(mouse?.speed, 1)
         XCTAssertEqual(mouse?.minimumStep, 24)
         XCTAssertFalse(mouse?.enabled ?? true)
+        mouse = nil
+        defaults.removePersistentDomain(forName: name)
+        let previousResponse = WheelTuning.response(forDuration: 4.35)
+        defaults.set(previousResponse, forKey: "mouse.response")
+        defaults.set(2.70, forKey: "mouse.speed")
+        defaults.set(33.6, forKey: "mouse.minimumStep")
+        mouse = MouseScrollController(defaults: defaults)
+        XCTAssertEqual(mouse?.response, previousResponse)
+        XCTAssertEqual(mouse?.speed, 2.70)
+        XCTAssertEqual(mouse?.minimumStep, 33.6)
         mouse = nil
         defaults.removePersistentDomain(forName: name)
         defaults.set(0.08, forKey: "mouse.response")

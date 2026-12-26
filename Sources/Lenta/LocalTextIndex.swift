@@ -47,7 +47,15 @@ import LentaCore
     private(set) var entries: [UUID: Entry] = [:]
     // A failed request leaves its image unsearchable until a later retry succeeds.
     private(set) var unindexedImageIDs: Set<UUID> = []
-    var needsRetry: Bool { enabled && task == nil && !unindexedImageIDs.isEmpty && !isLowPower() }
+    private let maxEntries: Int
+    private let maxTextBytes: Int
+    // A result may exceed the remaining space even below the byte ceiling.
+    // Keep only its identity until space is freed or the image changes.
+    private var oversized = Set<UUID>()
+    private var atCapacity: Bool { entries.count >= maxEntries || textBytes >= maxTextBytes }
+    var needsRetry: Bool {
+        enabled && task == nil && !atCapacity && unindexedImageIDs.count > oversized.count && !isLowPower()
+    }
     private var store: any SecretStore
     private var task: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -59,7 +67,9 @@ import LentaCore
     private var pending: [Clip] = []
     private var pendingCursor = 0
     private var liveFingerprints: [UUID: String] = [:]
-    private(set) var generation = UUID()
+    private(set) var generation = UUID() {
+        didSet { oversized.removeAll() }
+    }
     private var textBytes = 0
     private let recognizeImages: @Sendable ([Data]) async throws -> String
     private let isLowPower: () -> Bool
@@ -71,11 +81,14 @@ import LentaCore
     init(store: any SecretStore, recognize: @escaping @Sendable ([Data]) async throws -> String = { try await LocalOCR.recognize($0) },
          isLowPower: @escaping () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
          powerNotifications: NotificationCenter = .default,
+         maxEntries: Int = 20_000, maxTextBytes: Int = 32_000_000,
          saveNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now },
          sleepUntilSave: @escaping (ContinuousClock.Instant) async throws -> Void = { try await ContinuousClock().sleep(until: $0) },
          encodeSnapshot: @escaping ([UUID: Entry]) async throws -> Data = { snapshot in
              try await Task.detached(priority: .utility) { try JSONEncoder().encode(snapshot) }.value
          }) {
+        self.maxEntries = maxEntries
+        self.maxTextBytes = maxTextBytes
         self.recognizeImages = recognize
         self.isLowPower = isLowPower
         self.saveNow = saveNow
@@ -172,6 +185,7 @@ import LentaCore
     func removeRecord(_ id: UUID) {
         liveFingerprints.removeValue(forKey: id)
         unindexedImageIDs.remove(id)
+        oversized.remove(id)
         guard let removed = entries.removeValue(forKey: id) else { return }
         textBytes -= removed.text.utf8.count
         invalidateSavedSnapshot()
@@ -188,6 +202,7 @@ import LentaCore
     private func invalidateSavedSnapshot() {
         // Drop the stale cache before returning, even when OCR is disabled.
         // Coalesce writes of the surviving entries during bulk deletion.
+        oversized.removeAll()
         removalRevision += 1
         if hasSavedSnapshot {
             do {
@@ -204,6 +219,10 @@ import LentaCore
         let live = Dictionary(images.lazy.map { ($0.id, $0.content?.value.fingerprint ?? "") }, uniquingKeysWith: { _, last in last })
         let removedEntries = prune { live[$0] }
         guard enabled else { return }
+        if atCapacity && live == liveFingerprints && !unindexedImageIDs.isEmpty { return }
+        if !oversized.isEmpty {
+            oversized = oversized.filter { live[$0] != nil && live[$0] == liveFingerprints[$0] }
+        }
         liveFingerprints = live
         pending = images.filter { entries[$0.id] == nil }; pendingCursor = 0
         let unindexed = Set(pending.map(\.id))
@@ -223,9 +242,14 @@ import LentaCore
             while !Task.isCancelled && self.enabled && self.generation == token {
                 if self.isLowPower() { self.status = L10n.tr("Пауза: режим энергосбережения"); return }
                 guard let clip = self.nextPending(), let content = clip.content?.value else {
+                    if !self.oversized.isEmpty { self.pauseForTextLimit(); return }
                     self.status = L10n.tr("В индексе: {0} изображений", arguments: [String(describing: self.entries.count)]); return
                 }
-                guard self.entries.count < 20000 else { self.status = L10n.tr("Индекс заполнен (20 000 карточек). Очистите его для перестроения."); return }
+                guard self.entries.count < self.maxEntries else {
+                    self.pending = []; self.pendingCursor = 0
+                    self.status = L10n.tr("Индекс заполнен (20 000 карточек). Очистите его для перестроения."); return
+                }
+                guard self.textBytes < self.maxTextBytes else { self.pauseForTextLimit(); return }
                 self.status = L10n.tr("Распознаём изображения… {0}", arguments: [String(describing: self.entries.count)])
                 let bytes = RichClipboard.imageBytes(content)
                 do {
@@ -233,13 +257,16 @@ import LentaCore
                     guard !Task.isCancelled, self.enabled, self.generation == token,
                           self.liveFingerprints[clip.id] == content.fingerprint else { continue }
                     let value = String(text.prefix(8192))
-                    guard self.textBytes + value.utf8.count <= 32_000_000 else { self.status = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска."); return }
-                    self.entries[clip.id] = Entry(fingerprint: content.fingerprint, text: value,
-                                                  formatVersion: Self.confirmedEntryVersion)
-                    self.unindexedImageIDs.remove(clip.id)
-                    self.textBytes += value.utf8.count
-                    self.saveSoon(); self.changed?(.indexed(clip.id))
-                    self.indexed.send(clip.id)
+                    if self.textBytes + value.utf8.count > self.maxTextBytes {
+                        self.oversized.insert(clip.id)
+                    } else {
+                        self.entries[clip.id] = Entry(fingerprint: content.fingerprint, text: value,
+                                                      formatVersion: Self.confirmedEntryVersion)
+                        self.unindexedImageIDs.remove(clip.id)
+                        self.textBytes += value.utf8.count
+                        self.saveSoon(); self.changed?(.indexed(clip.id))
+                        self.indexed.send(clip.id)
+                    }
                 } catch is CancellationError { return }
                 catch {
                     guard !Task.isCancelled, self.enabled, self.generation == token,
@@ -250,10 +277,15 @@ import LentaCore
             }
         }
     }
+    private func pauseForTextLimit() {
+        pending = []; pendingCursor = 0
+        status = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска.")
+    }
+
     private func nextPending() -> Clip? {
         while pendingCursor < pending.count {
             let clip = pending[pendingCursor]; pendingCursor += 1
-            if entries[clip.id] == nil, liveFingerprints[clip.id] == clip.content?.value.fingerprint { return clip }
+            if entries[clip.id] == nil, !oversized.contains(clip.id), liveFingerprints[clip.id] == clip.content?.value.fingerprint { return clip }
         }
         pending = []; pendingCursor = 0
         return nil
