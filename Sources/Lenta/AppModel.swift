@@ -2517,6 +2517,29 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func clearRemovedCollectionAssignments(in session: HistorySession) async throws {
+        let removed = collectionCatalog.removed.compactMap { id, register in register.value && !id.isEmpty ? id : nil }
+        guard !removed.isEmpty else { return }
+        let candidates: [(id: UUID, collection: String)]
+        if let library = cachedLibrary {
+            candidates = removed.flatMap { collection in
+                (library.collections[collection] ?? []).map { ($0.id, collection) }
+            }
+        } else {
+            candidates = session.replica.clips.values.compactMap { clip in
+                guard !clip.deleted, clip.content != nil, let collection = clip.collection?.value, !collection.isEmpty,
+                      collectionCatalog.isRemoved(collection) else { return nil }
+                return (clip.id, collection)
+            }
+        }
+        for candidate in candidates {
+            try Task.checkCancellation()
+            try await session.clearCollectionAsync(candidate.collection, clipID: candidate.id) {
+                !Task.isCancelled && self.session === session && self.collectionCatalog.isRemoved(candidate.collection)
+            }
+        }
+    }
+
     func synchronize(forceBackup: Bool = false, automaticPoll: Bool = false, previousDelay: TimeInterval = 20) async {
         guard auth.connected else { error = L10n.tr("Подключите Google Drive в настройках → Синхронизация."); return }
         guard canUseGoogleDrive else { recordGoogleRecoveryState(); return }
@@ -2573,9 +2596,7 @@ import UniformTypeIdentifiers
                     if !merged.isRemoved(id) { section = collectionName(id) }
                     else if section != "История" { leaveMissingSection() }
                 }
-                for clip in replica.clips.values where !clip.deleted && clip.content != nil && merged.isRemoved(clip.collection?.value ?? "") {
-                    try await session.changeAsync(.collection(""), clipID: clip.id)
-                }
+                try await clearRemovedCollectionAssignments(in: session)
             } else { transport = nil }
             let report = try await session.synchronize(with: provider, transportCipher: transport) {
                 guard self.session === session, self.canUseGoogleDrive else { throw CancellationError() }

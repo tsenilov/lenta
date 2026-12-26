@@ -106,6 +106,37 @@ final class HistoryRetentionSyncTests: XCTestCase {
         XCTAssertFalse(model.hasScheduledSync)
     }
 
+    func testRemoteCollectionRemovalClearsOnlyItsAssignmentsInAVisibleLibrary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "test-mac", updateChannelEnabled: false)
+        let cloud = AccountCloud()
+        model.provider = cloud
+        model.auth.connected = true
+        try model.createCollection("Remove on peer", select: false)
+        try model.createCollection("Keep on peer", select: false)
+        let removed = try XCTUnwrap(model.collectionIdentity("Remove on peer"))
+        let kept = try XCTUnwrap(model.collectionIdentity("Keep on peer"))
+        let first = UUID(), second = UUID()
+        for (id, collection) in [(first, removed), (second, kept)] {
+            let text = id.uuidString
+            let content = ClipContent(kind: .text, text: text, source: "Fixture", deviceName: "Test",
+                                      fingerprint: text)
+            XCTAssertTrue(model.change(.insert(content), clip: id))
+            XCTAssertTrue(model.change(.collection(collection), clip: id))
+        }
+        for _ in 0..<3 { await model.synchronize() }
+        XCTAssertFalse(model.syncFailed)
+        XCTAssertEqual(model.library.collections[removed]?.map(\.id), [first])
+        try cloud.catalog.remove(removed, device: "test-peer")
+        await model.synchronize()
+        XCTAssertFalse(model.syncFailed)
+        XCTAssertEqual(model.replica.clips[first]?.collection?.value, "")
+        XCTAssertEqual(model.replica.clips[second]?.collection?.value, kept)
+        XCTAssertEqual(Set(model.library.visible.map(\.id)), [first, second])
+    }
+
     func testAutomaticRetentionWaitsForRemoteFavoriteAndPropagatesPurge() async {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
