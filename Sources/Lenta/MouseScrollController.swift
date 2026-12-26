@@ -26,7 +26,13 @@ import LentaCore
             resetMotion(); update()
         }
     }
-    @Published var excludedApps = "" { didSet { save(); resetMotion(); update() } }
+    @Published var excludedApps = "" {
+        didSet {
+            excludedBundleIDs = ClipboardSourceGate.exclusions(excludedApps)
+            save(); resetMotion(); update()
+        }
+    }
+    private var excludedBundleIDs = Set<String>()
     private let defaults: UserDefaults
     var duration: Double {
         get { WheelTuning.duration(forResponse: response) }
@@ -41,7 +47,9 @@ import LentaCore
         let savedResponse = defaults.object(forKey: "mouse.response") as? Double
         let savedSpeed = defaults.object(forKey: "mouse.speed") as? Double
         let savedStep = defaults.object(forKey: "mouse.minimumStep") as? Double
-        excludedApps = defaults.string(forKey: "mouse.excluded") ?? ""
+        let savedExclusions = defaults.string(forKey: "mouse.excluded") ?? ""
+        excludedApps = savedExclusions
+        excludedBundleIDs = ClipboardSourceGate.exclusions(savedExclusions)
         acceleratesSeries = defaults.bool(forKey: "mouse.acceleratesSeries")
         applicationProfiles = (defaults.dictionary(forKey: "mouse.applicationProfiles") ?? [:]).compactMapValues {
             ($0 as? String).flatMap(ApplicationWheelProfile.init(rawValue:))
@@ -65,7 +73,7 @@ import LentaCore
     private var declinedTap: WheelInputTap.Target?
     private var sessionDeclined = false
     var handlesLocalWheel: Bool {
-        enabled && (smooth || reverse) && !(Bundle.main.bundleIdentifier.map(excludedBundleIDs.contains) ?? false)
+        enabled && (smooth || reverse) && !excludesWheel(for: Bundle.main.bundleIdentifier)
     }
     private var framePump: WheelFramePump?
     private func prepareFrames(for target: WheelInputTap.Target?, session: WheelInputTap.Session?) -> WheelFramePump {
@@ -164,7 +172,7 @@ import LentaCore
                 if declinedTap == nil { setStatus(L10n.tr("Прокрутка в разрешённых приложениях")) }
                 return
             }
-            guard !excludedBundleIDs.contains(destination.bundleID),
+            guard !excludesWheel(for: destination.bundleID),
                   PastePermission.isAuthorized(for: destination.bundleID) else {
                 stop()
                 declinedTap = nil
@@ -214,24 +222,23 @@ import LentaCore
         declinedTap = target
         setStatus(L10n.tr("macOS не разрешила обработку колеса. Работает системная прокрутка."))
     }
-    private var excludedBundleIDs: Set<String> {
-        Set(excludedApps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    func excludesWheel(for bundleID: String?) -> Bool {
+        bundleID.map { excludedBundleIDs.contains($0.lowercased()) } ?? false
     }
     private func inputOptions(target: WheelInputTap.Target?) -> WheelInputTap.Options {
         if let target {
             return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
                 frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, running: [target.pid],
-                excluded: excludedBundleIDs.contains(target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [],
+                excluded: excludesWheel(for: target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [],
                 profiles: [target.pid: effectiveWheelProfile(for: target.bundleID)])
         }
-        let ids = excludedBundleIDs
         let apps = NSWorkspace.shared.runningApplications.filter {
             !$0.isTerminated && $0.processIdentifier > 0 && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
         }
         let applications = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { _, latest in latest })
         return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
             frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { ids.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)),
+            running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { excludesWheel(for: $0.bundleIdentifier) }.map(\.processIdentifier)),
             displays: displays, applications: applications,
             profiles: applications.mapValues { effectiveWheelProfile(for: $0.bundleIdentifier) })
     }

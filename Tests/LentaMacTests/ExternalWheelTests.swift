@@ -52,6 +52,26 @@ final class ExternalWheelTests: XCTestCase {
         XCTAssertFalse(session.canPost(to: pid))
     }
 
+    func testNativeWheelProfileSkipsPermissionCheckAndPassesThroughTheEvent() throws {
+        let pid = ProcessInfo.processInfo.processIdentifier + 1
+        var permissionChecks = 0
+        let session = WheelInputTap.Session(granted: { permissionChecks += 1; return false })
+        var settings = WheelInputTap.Options(reverse: false, smooth: false, response: 0.1, speed: 1,
+            minimumStep: 0, frontPID: pid, running: [pid], excluded: [])
+        let tap = WheelInputTap(options: settings, frames: nil, session: session, screenChanged: { _ in XCTFail() })
+        defer { tap.shutdown() }
+        let event = try wheel(pid: pid)
+        XCTAssertTrue(tap.handle(type: .scrollWheel, event: event)?.takeUnretainedValue() === event)
+        XCTAssertEqual(permissionChecks, 0)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 2)
+
+        settings.reverse = true
+        tap.update(settings)
+        XCTAssertTrue(tap.handle(type: .scrollWheel, event: event)?.takeUnretainedValue() === event)
+        XCTAssertEqual(permissionChecks, 1)
+        XCTAssertEqual(event.getIntegerValueField(.scrollWheelEventDeltaAxis1), 2)
+    }
+
     func testCancellationMaskIncludesClicksAndFlags() {
         for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .flagsChanged] {
             XCTAssertNotEqual(WheelInputTap.eventMask & (CGEventMask(1) << type.rawValue), 0)

@@ -250,6 +250,12 @@ final class WheelInputTap: @unchecked Sendable {
             resetBurst()
             return Unmanaged.passUnretained(event)
         }
+        let profile = options.profile(for: pid)
+        // An unchanged event does not need another permission/identity lookup.
+        guard profile.reverse || profile.smooth else {
+            resetBurst()
+            return Unmanaged.passUnretained(event)
+        }
         if let target, !authorized(target) {
             resetBurst()
             return Unmanaged.passUnretained(event)
@@ -258,7 +264,6 @@ final class WheelInputTap: @unchecked Sendable {
             resetBurst()
             return Unmanaged.passUnretained(event)
         }
-        let profile = options.profile(for: pid)
         if profile.reverse { MouseScrollController.reverseEvent(event) }
         guard profile.smooth else { resetBurst(); return Unmanaged.passUnretained(event) }
         func points(_ pixel: CGEventField, _ fixed: CGEventField, _ line: CGEventField) -> Double {

@@ -45,13 +45,14 @@ final class MouseSmoothEventTests: XCTestCase {
         defaults.set(35, forKey: "mouse.minimumStep")
         defaults.set(false, forKey: "mouse.reverse")
         defaults.set(false, forKey: "mouse.smooth")
-        defaults.set("com.example.editor", forKey: "mouse.excluded")
+        defaults.set("Com.Example.Editor", forKey: "mouse.excluded")
         let mouse = MouseScrollController(defaults: defaults)
         XCTAssertEqual(mouse.response, previousResponse)
         XCTAssertEqual(mouse.speed, 3)
         XCTAssertEqual(mouse.minimumStep, 35)
         XCTAssertFalse(mouse.reverse)
         XCTAssertFalse(mouse.smooth)
+        XCTAssertTrue(mouse.excludesWheel(for: "com.example.editor"))
 
         mouse.response = previousResponse
         mouse.speed = 3
@@ -68,8 +69,12 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertTrue(customized.reverse)
         XCTAssertTrue(customized.smooth)
         XCTAssertFalse(customized.enabled)
-        XCTAssertEqual(customized.excludedApps, "com.example.editor")
+        XCTAssertEqual(customized.excludedApps, "Com.Example.Editor")
+        XCTAssertTrue(customized.excludesWheel(for: "com.example.editor"))
         XCTAssertEqual(customized.selectedPreset, .balanced)
+        customized.excludedApps = " com.example.Reader \n"
+        XCTAssertFalse(customized.excludesWheel(for: "com.example.editor"))
+        XCTAssertTrue(customized.excludesWheel(for: "COM.EXAMPLE.READER"))
     }
 
     @MainActor func testPreciseAndApplicationProfilesRespectExistingSettings() throws {
