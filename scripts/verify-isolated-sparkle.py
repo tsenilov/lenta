@@ -17,6 +17,8 @@ import time
 import uuid
 from xml.etree import ElementTree as ET
 
+from launch_report import launch_report, verify_when_idle
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / "Config/Version.json").read_bytes())
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
@@ -445,7 +447,7 @@ def exercise_one(case, identifier, key, data, hits, feed, reject, *, previous=No
         completion = case / "handoff.json" if native_digest else relaunch
         while not completion.exists() and time.monotonic() < end:
             time.sleep(0.1)
-        resumed = receipt(relaunch)
+        resumed = launch_report(relaunch, "replacement") if previous else receipt(relaunch)
         if previous:
             print("LENTA_REOPEN_UI", json.dumps(resumed), flush=True)
             check_reopened(case, resumed, process.pid)
@@ -498,7 +500,13 @@ def main():
             build_hosts(hosts)
         products = args.products.resolve(strict=True)
         binary = compile_probe(products, work, hosts[1] if hosts else ROOT)
-        exercise(products, work, binary, hosts, native_entry=args.native_entry)
+        def verify():
+            exercise(products, work, binary, hosts, native_entry=args.native_entry)
+
+        if hosts:
+            verify_when_idle(verify)
+        else:
+            verify()
 
 
 if __name__ == "__main__":
