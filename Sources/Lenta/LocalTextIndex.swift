@@ -169,7 +169,7 @@ import LentaCore
         }
     }
 
-    func removeDeleted(_ id: UUID) {
+    func removeRecord(_ id: UUID) {
         liveFingerprints.removeValue(forKey: id)
         unindexedImageIDs.remove(id)
         guard let removed = entries.removeValue(forKey: id) else { return }
@@ -200,11 +200,12 @@ import LentaCore
 
     func schedule(_ clips: [Clip]) {
         guard enabled || !entries.isEmpty else { return }
-        let live = Dictionary(clips.lazy.filter { !$0.deleted }.map { ($0.id, $0.content?.value.fingerprint ?? "") }, uniquingKeysWith: { _, last in last })
+        let images = clips.filter { !$0.deleted && $0.content?.value.hasImages == true }
+        let live = Dictionary(images.lazy.map { ($0.id, $0.content?.value.fingerprint ?? "") }, uniquingKeysWith: { _, last in last })
         let removedEntries = prune { live[$0] }
         guard enabled else { return }
         liveFingerprints = live
-        pending = clips.filter { !$0.deleted && $0.content?.value.hasImages == true && entries[$0.id] == nil }; pendingCursor = 0
+        pending = images.filter { entries[$0.id] == nil }; pendingCursor = 0
         let unindexed = Set(pending.map(\.id))
         let coverageChanged = unindexed != unindexedImageIDs
         unindexedImageIDs = unindexed

@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import XCTest
 import LentaCore
@@ -246,6 +247,44 @@ final class OCRLifecycleTests: XCTestCase {
         XCTAssertEqual(index.entries[empty.id]?.text, "")
         XCTAssertTrue(index.unindexedImageIDs.isEmpty)
         XCTAssertFalse(index.needsRetry)
+    }
+
+    @MainActor func testPlainTextEditsDoNotRescheduleImageRecognition() async throws {
+        let preference = "search.ocr.enabled"
+        let saved = UserDefaults.standard.object(forKey: preference)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let clipboard = NSPasteboard.withUniqueName()
+        let recognizer = RetryingOCRFixture()
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { try await recognizer.recognize($0) },
+                                   isLowPower: { false })
+        defer {
+            index.enabled = false
+            try? index.clear()
+            clipboard.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.set(saved, forKey: preference)
+        }
+        index.enabled = true
+        let model = AppModel(testDirectory: root, pasteboard: clipboard, deviceID: "ocr-fixture", testTextIndex: index)
+        let first = imageClip(1)
+        XCTAssertTrue(model.change(.insert(try XCTUnwrap(first.content?.value)), clip: first.id))
+        try await waitForIndexDrain(index)
+        XCTAssertTrue(index.needsRetry)
+
+        let plain = UUID()
+        XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: "Text", source: "Fixture",
+                                                       deviceName: "Mac", fingerprint: "text")), clip: plain))
+        XCTAssertTrue(model.change(.title("Renamed"), clip: plain))
+        try await Task.sleep(for: .milliseconds(300))
+        let callsAfterText = await recognizer.calls
+        XCTAssertEqual(callsAfterText, [1])
+
+        let second = imageClip(2)
+        XCTAssertTrue(model.change(.insert(try XCTUnwrap(second.content?.value)), clip: second.id))
+        try await waitForRetry(recognizer, index: index)
+        XCTAssertEqual(index.entries[first.id]?.text, "recognized")
+        XCTAssertEqual(index.entries[second.id]?.text, "")
+        await model.prepareForTermination()
     }
 
     @MainActor func testLegacyBlankIsRetriedAndConfirmedBlankSurvivesReopen() async throws {

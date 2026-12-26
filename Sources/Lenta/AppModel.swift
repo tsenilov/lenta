@@ -445,7 +445,6 @@ import UniformTypeIdentifiers
             }
             historySearchIndex = HistorySearchIndex()
             cachedSearch = nil
-            scheduleOCRUpdate()
             if hasTextSearch || selectedRule?.smartFilter.usesDomains == true { refreshTextSearch(historyChanged: true) }
         }
     }
@@ -1141,6 +1140,7 @@ import UniformTypeIdentifiers
         cachedLibrary = nil
         domainMatches.removeAll()
         textIndex.reconcile(with: session.replica)
+        scheduleOCRUpdate()
         session.committed = { [weak self] previous, current in
             guard let self else { return }
             // Touching or moving a card does not change searchable fields.
@@ -1149,9 +1149,20 @@ import UniformTypeIdentifiers
                 previous?.isFavorite != current.isFavorite || previous?.deleted != current.deleted {
                 self.spotlightIndex.reconcile(id: current.id)
             }
-            guard current.deleted else { return }
+            if !current.deleted {
+                let wasImage = previous?.deleted == false && previous?.content?.value.hasImages == true
+                let isImage = current.content?.value.hasImages == true
+                if wasImage != isImage || (isImage && previous?.content?.value.fingerprint != current.content?.value.fingerprint) {
+                    // Reject a recognition already in flight before queueing the new image.
+                    self.textIndex.removeRecord(current.id)
+                    self.scheduleOCRUpdate()
+                } else if isImage, self.textIndex.unindexedImageIDs.contains(current.id), previous?.lastUsed != current.lastUsed {
+                    self.scheduleOCRUpdate()
+                }
+                return
+            }
             self.domainMatches.removeValue(forKey: current.id)
-            self.textIndex.removeDeleted(current.id)
+            self.textIndex.removeRecord(current.id)
             if self.isPinned(current.id) && !self.temporaryStorage {
                 do { try self.updateOrganization(.pin(current.id, false)) }
                 catch { self.error = L10n.tr("Очистка не завершена: {0}", arguments: [error.localizedDescription]) }
