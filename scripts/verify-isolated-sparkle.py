@@ -48,7 +48,7 @@ def run(*cmd):
 
 def compile_probe(products, work, source_root=ROOT):
     sources = ["Diagnostic", "AppUpdateService", "InlineUpdateDriver", "UpdateExercise", "ExerciseArchive",
-               "LocalSecretStore", "UpdateFeedServer", "Vault"]
+               "LocalSecretStore", "ArchiveRestoreTransaction", "JournalMigration", "UpdateFeedServer", "Vault"]
     binary = work / "Probe"
     objects = [products / "LentaCore.o"] if (products / "LentaCore.o").is_file() else sorted(
         (products / "LentaCore.build").glob("*.swift.o"))
