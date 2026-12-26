@@ -4,17 +4,34 @@ import LentaCore
 /// Classifies the text extracted by RichClipboard. Never retain the match,
 /// inspect files or images, or send content to a validation service.
 enum ClipboardSecretFilter {
-    // Match recognizable credential formats using bounded token lengths.
-    // Generic API keys require an explicit credential field and a longer value.
-    private static let pattern = try! NSRegularExpression(pattern: [
-        #"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----[ \t]*[\r\n]+(?:Proc-Type:[^\r\n]*[\r\n]+DEK-Info:[^\r\n]*[\r\n]+)?[A-Za-z0-9+/]{24}"#,
-        #"(?i:\bBearer[ \t]+[A-Za-z0-9._~+/-]{24})"#,
-        #"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"#,
-        #"\bgithub_pat_[A-Za-z0-9_]{40,255}\b"#,
-        #"\bya29\.[A-Za-z0-9_-]{24,2048}\b"#,
-        #"\beyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{16,2048}\b"#,
-        #"(?i:\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token)[\"']?[ \t]{0,16}[:=][ \t]{0,16}[\"']?[A-Za-z0-9._~+/-]{24})"#
-    ].joined(separator: "|"))
+    private struct Rule {
+        let pattern: NSRegularExpression
+        let prefixes: [Data]
+        let ignoresCase: Bool
+
+        init(_ pattern: String, prefixes: [String], ignoresCase: Bool = false) {
+            self.pattern = try! NSRegularExpression(pattern: pattern)
+            self.prefixes = prefixes.map { Data($0.utf8) }
+            self.ignoresCase = ignoresCase
+        }
+    }
+
+    // The byte prefixes can rule out a format. Regex still verifies every match.
+    // Keep each prefix mandatory for its corresponding branch of the expression.
+    private static let rules = [
+        Rule(#"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----[ \t]*[\r\n]+(?:Proc-Type:[^\r\n]*[\r\n]+DEK-Info:[^\r\n]*[\r\n]+)?[A-Za-z0-9+/]{24}"#,
+             prefixes: ["-----BEGIN "]),
+        Rule(#"(?i:\bBearer[ \t]+[A-Za-z0-9._~+/-]{24})"#, prefixes: ["bearer"], ignoresCase: true),
+        Rule(#"\bgh[pousr]_[A-Za-z0-9]{36,255}\b"#, prefixes: ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]),
+        Rule(#"\bgithub_pat_[A-Za-z0-9_]{40,255}\b"#, prefixes: ["github_pat_"]),
+        Rule(#"\bya29\.[A-Za-z0-9_-]{24,2048}\b"#, prefixes: ["ya29."]),
+        Rule(#"\beyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{16,2048}\b"#, prefixes: ["eyJ"]),
+        Rule(#"(?i:\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token)[\"']?[ \t]{0,16}[:=][ \t]{0,16}[\"']?[A-Za-z0-9._~+/-]{24})"#,
+             prefixes: ["api", "access", "refresh"], ignoresCase: true),
+    ]
+    private static let combinedPattern = try! NSRegularExpression(
+        pattern: rules.map(\.pattern.pattern).joined(separator: "|")
+    )
 
     static func shouldSkip(_ items: [ClipItem]) -> Bool {
         items.contains { item in
@@ -30,8 +47,26 @@ enum ClipboardSecretFilter {
     }
 
     private static func matches(_ text: String) -> Bool {
-        guard text.utf8.count >= 31 else { return false }
+        let count = text.utf8.count
+        // The shortest recognized form is an OAuth prefix plus 24 characters.
+        guard count >= 29 else { return false }
         let range = NSRange(location: 0, length: text.utf16.count)
-        return pattern.firstMatch(in: text, range: range) != nil
+        // Keep the single ICU scan for small inputs and Unicode case folding.
+        // The large-ASCII fast path applies only a conservative byte filter.
+        guard count >= 4096, text.utf8.allSatisfy({ $0 < 128 }) else {
+            return combinedPattern.firstMatch(in: text, range: range) != nil
+        }
+
+        let bytes = Data(text.utf8)
+        let lowercase = Data(text.lowercased().utf8)
+        return rules.contains { rule in
+            let haystack = rule.ignoresCase ? lowercase : bytes
+            guard let start = rule.prefixes.compactMap({ haystack.range(of: $0)?.lowerBound }).min()
+            else { return false }
+            // ASCII byte and UTF-16 offsets coincide. Keep the text before the
+            // first prefix visible to the regex's word-boundary assertions.
+            let suffix = NSRange(location: start, length: count - start)
+            return rule.pattern.firstMatch(in: text, options: .withTransparentBounds, range: suffix) != nil
+        }
     }
 }

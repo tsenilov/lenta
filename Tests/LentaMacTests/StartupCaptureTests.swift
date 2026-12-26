@@ -64,6 +64,32 @@ import LentaCore
         XCTAssertTrue(ClipboardSecretFilter.shouldSkip([alternate]))
     }
 
+    func testSecretFilterLargeTextPreservesFormatAndUnicodeMatching() {
+        let payload = String(repeating: "X", count: 32)
+        func skip(_ text: String) -> Bool {
+            ClipboardSecretFilter.shouldSkip([ClipItem(representations: [:], text: text)])
+        }
+        let ordinary = String(repeating: "The public key guide uses example tokens.\n", count: 150)
+        let examples = [
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n" + payload,
+            "bEaReR\t" + payload,
+            "ghp_" + String(repeating: "X", count: 36),
+            "github_" + "pat_" + String(repeating: "X", count: 40),
+            "ya" + "29." + String(payload.prefix(24)),
+            "eyJ" + String(repeating: "X", count: 12) + "." + payload + "." + payload,
+            "AcCeSs_Token=" + payload,
+        ]
+        for example in examples {
+            XCTAssertTrue(skip(ordinary + example))
+        }
+        XCTAssertTrue(skip(examples[4]))
+        XCTAssertFalse(skip(ordinary))
+        XCTAssertFalse(skip(ordinary + "cupbearer " + payload))
+        XCTAssertTrue(skip(ordinary + "Пример. API_Key=" + payload))
+        XCTAssertTrue(skip(ordinary + "Пример. acceſs_token=" + payload))
+        XCTAssertFalse(skip(ordinary + "Пример. public_key=" + payload))
+    }
+
     func testSecretFilterSkipsStartupAndLiveBatchesWithoutChangingClipboard() async throws {
         try await fixture(access: { true }) { model, board in
             let sample = "Bearer " + String(repeating: "X", count: 32)
