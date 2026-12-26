@@ -1,6 +1,13 @@
 // CI-only receiver. It creates a new disposable document, never opens user files.
 import AppKit
 
+private final class FixtureEditor: NSTextView {
+    override func paste(_ sender: Any?) {}
+    override func pasteAsPlainText(_ sender: Any?) {}
+    override func pasteAsRichText(_ sender: Any?) {}
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+}
+
 final class PasteReceiver: NSObject, NSApplicationDelegate {
     let directory: URL
     let clipboard: NSPasteboard
@@ -27,7 +34,7 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         edit.addItem(paste)
         item.submenu = edit; main.addItem(item); NSApp.mainMenu = main
         window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 480, height: 180), styleMask: [.titled], backing: .buffered, defer: false)
-        let text = NSTextView(frame: window.contentRect(forFrameRect: window.frame))
+        let text = FixtureEditor(frame: window.contentRect(forFrameRect: window.frame))
         editor = text
         paste.target = self
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
@@ -44,6 +51,7 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         }
         window.contentView = text; window.title = "Lenta isolated paste receiver"
         window.makeKeyAndOrderFront(nil); window.makeFirstResponder(text); NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(25)) { NSApp.terminate(nil) }
         // Activation is asynchronous. Do not tell the sender to paste until a
         // real key window and text responder are ready to receive its shortcut.
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self, weak text] timer in

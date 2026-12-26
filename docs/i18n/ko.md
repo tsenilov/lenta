@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">모든 언어</a></p>
-<p align="center"><strong>복사한 내용을 다시 꺼내 쓰는 클립보드</strong><br>macOS 14+ · 0.5.45 (65) · GPLv3</p>
+<p align="center"><strong>복사한 내용을 다시 꺼내 쓰는 클립보드</strong><br>macOS 14+ · 0.5.46 (66) · GPLv3</p>
 
 어제 복사한 링크, 인용할 문장, 다음 메시지에 넣을 사진을 다시 찾아보세요. Lenta는 복사한 텍스트, 링크, 이미지와 PDF를 화면 아래에 카드로 보여 줍니다.
 

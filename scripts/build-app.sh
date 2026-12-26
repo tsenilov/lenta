@@ -133,6 +133,16 @@ PYFRAMEWORK
 fi
 mkdir -p "$app_dir/Contents/Frameworks"
 ditto "$framework_dir" "$app_dir/Contents/Frameworks/Sparkle.framework"
+python3 - "$app_dir" <<'PYSPARKLE'
+import json, plistlib, sys
+from pathlib import Path
+
+lock = json.loads(Path("Package.resolved").read_bytes())
+expected, = (pin["state"]["version"] for pin in lock["pins"] if pin["identity"] == "sparkle")
+plist = Path(sys.argv[1]) / "Contents/Frameworks/Sparkle.framework/Resources/Info.plist"
+if plistlib.loads(plist.read_bytes()).get("CFBundleShortVersionString") != expected:
+    raise SystemExit("The packaged Sparkle version does not match Package.resolved.")
+PYSPARKLE
 update_public_key="$(tr -d '\r\n' < Config/update-public-key.txt)"
 swift scripts/make-icon.swift "$app_dir/Contents/Resources/AppIcon.icns" Sources/Lenta/Resources/LentaRibbon.png
 cat > "$app_dir/Contents/Info.plist" <<PLIST

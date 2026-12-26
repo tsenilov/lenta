@@ -1437,14 +1437,16 @@ import UniformTypeIdentifiers
             .sink { [weak self] _ in self?.captureSource.applicationActivated() }
     }
 
-    private func updateCaptureTimer() {
+    private func updateCaptureTimer(rescheduleTimedPause: Bool = false) {
         // A paused clipboard only needs polling while a manual paste queue
         // must notice replacement copies. A timed pause has its own deadline.
         let next: CaptureWakeup?
         if capturePhase == .stopped { next = nil }
         else if !paused || sequenceSelectionID != nil { next = .poll }
         else { next = fatalError == nil ? pauseUntil.map(CaptureWakeup.resume) : nil }
-        guard next != captureWakeup else { return }
+        if next == captureWakeup {
+            guard rescheduleTimedPause, case .resume? = next else { return }
+        }
         captureTimer?.invalidate()
         captureTimer = nil
         captureWakeup = next
@@ -2007,7 +2009,7 @@ import UniformTypeIdentifiers
                 let woke = notice.name == NSWorkspace.didWakeNotification
                 Task { @MainActor in
                     guard let self else { return }
-                    _ = self.resumeIfNeeded()
+                    if !self.resumeIfNeeded() { self.updateCaptureTimer(rescheduleTimedPause: true) }
                     if woke && self.canUseGoogleDrive { await self.synchronize() }
                 }
             }
