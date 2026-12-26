@@ -32,6 +32,11 @@ final class BoundedFileTests: XCTestCase {
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         defer { try? FileManager.default.removeItem(at:directory) }
         let file = directory.appendingPathComponent("document.json")
+        XCTAssertThrowsError(try BoundedFile.read(file,maximumBytes:0)) {
+            let error = $0 as NSError
+            XCTAssertEqual(error.domain, NSCocoaErrorDomain)
+            XCTAssertTrue([NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains(error.code))
+        }
         try Data().write(to:file)
         XCTAssertEqual(try BoundedFile.read(file,maximumBytes:0),Data())
         try Data(repeating:7,count:65537).write(to:file)
