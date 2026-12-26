@@ -5,6 +5,7 @@ import os
 import signal
 import time
 import pathlib
+import plistlib
 import re
 import subprocess
 import sys
@@ -63,8 +64,16 @@ def verify_launch():
 
         def launch(name):
             home = pathlib.Path(tempfile.mkdtemp(prefix="home-", dir=folder))
+            preferences = home / "Library/Preferences"
+            preferences.mkdir(parents=True)
+            bindings = {action: {"code": code, "key": key, "modifiers": 1966080}
+                        for action, code, key in [("open", 96, "F5"), ("favorites", 97, "F6"),
+                                                  ("pause", 98, "F7"), ("queueNext", 100, "F8"),
+                                                  ("quickSearch", 101, "F9")]}
+            with (preferences / "org.lenta.clipboard.plist").open("xb") as target:
+                plistlib.dump({"keyboard.shortcuts": json.dumps(bindings).encode()}, target)
             return (["open", "-n", "-W", "--env", f"CFFIXED_USER_HOME={home}",
-                     "--env", f"HOME={home}", str(app), "--args"], home / name)
+                     str(app), "--args"], home / name)
 
         def export(output):
             for artifact in (output, output.with_suffix(".png"), output.parent / "settings-lifecycle.png"):
