@@ -35,7 +35,7 @@ final class ClipboardPanel: NSPanel {
                             updateChannelEnabled: updateChannelEnabled)
         }
         let synchronousProbe = CommandLine.arguments.contains {
-            ["--verify-preserved-clip", "--exercise-update-to", "--verify-update-feed", "--verify-installation"].contains($0)
+            ["--verify-preserved-clip", "--exercise-update-to", "--verify-installation"].contains($0)
         }
         return AppModel(deferHistory: !synchronousProbe, updateChannelEnabled: updateChannelEnabled)
     }()
@@ -97,41 +97,22 @@ final class ClipboardPanel: NSPanel {
             if let bytes = try? JSONEncoder().encode(PastePermission.Snapshot.read()), let text = String(data: bytes, encoding: .utf8) { print(text); Darwin.exit(0) }
             Darwin.exit(1)
         }
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-paste-to"),
-           CommandLine.arguments.indices.contains(index + 1),
-           let pid = Int32(CommandLine.arguments[index + 1]),
-           let outIndex = CommandLine.arguments.firstIndex(of: "--verify-paste-output"),
-           CommandLine.arguments.indices.contains(outIndex + 1) {
-            let output = URL(fileURLWithPath: CommandLine.arguments[outIndex + 1])
+        if CommandLine.arguments.contains("--verify-paste-to") {
             Task { @MainActor in
-                let permission = PastePermission()
-                let target = NSRunningApplication(processIdentifier: pid)
-                permission.setTarget(target)
-                let result: PasteResult
-                if permission.allowed {
-                    let pb = NSPasteboard.general; pb.clearContents()
-                    pb.setString("Lenta external paste smoke", forType: .string)
-                    result = await PasteEventPoster.delivery(to: target, permission: permission,
-                                                           window: PasteWindow.focused(in: pid)).deliver(to: pid)
-                } else { result = .permissionRequired }
-                if result == .sent {
-                    // The normal app remains running while the target handles its menu event.
-                    let acknowledgement = output.deletingLastPathComponent().appendingPathComponent("receiver-ack")
-                    for _ in 0..<60 {
-                        if FileManager.default.fileExists(atPath: acknowledgement.path) { break }
-                        try? await Task.sleep(nanoseconds: 50_000_000)
-                    }
+                do {
+                    try await PasteProbe.run(arguments: CommandLine.arguments)
+                    Darwin.exit(0)
+                } catch {
+                    fputs("LENTA_PASTE_PROBE_FAILED: \(Diagnostic.errorCodes(error))\n", stderr)
+                    Darwin.exit(1)
                 }
-                let report: [String: Any] = ["result": String(describing: result),
-                    "accessibility": permission.snapshot.accessibility, "eventPosting": permission.snapshot.eventPosting]
-                do { try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic); Darwin.exit(0) }
-                catch { Darwin.exit(1) }
             }
             return
         }
-        if let index = CommandLine.arguments.firstIndex(of: "--verify-preserved-clip"),
-           CommandLine.arguments.indices.contains(index + 1), let id = UUID(uuidString: CommandLine.arguments[index + 1]) {
-            guard let clip = model.replica.clips[id], clip.isFavorite,
+        if let index = CommandLine.arguments.firstIndex(of: "--verify-preserved-clip") {
+            guard UpdateExercise.hasPrivateProfile(), CommandLine.arguments.indices.contains(index + 1),
+                  let id = UUID(uuidString: CommandLine.arguments[index + 1]),
+                  let clip = model.replica.clips[id], clip.isFavorite,
                   clip.content?.value.text == "Lenta update preservation smoke" else { Darwin.exit(1) }
             print("LENTA_UPDATE_HISTORY_PRESERVED"); Darwin.exit(0)
         }
@@ -140,27 +121,28 @@ final class ClipboardPanel: NSPanel {
             fputs("Lenta update checks are disabled in this build.\n", stderr)
             Darwin.exit(1)
         }
-        if let index = CommandLine.arguments.firstIndex(of: "--exercise-update-to"),
-           CommandLine.arguments.indices.contains(index + 2) {
+        if let index = CommandLine.arguments.firstIndex(of: "--exercise-update-to") {
+            guard CommandLine.arguments.indices.contains(index + 2),
+                  CommandLine.arguments.contains("--verify-download-only") else { Darwin.exit(1) }
             let expected = CommandLine.arguments[index + 1]
             let output = URL(fileURLWithPath: CommandLine.arguments[index + 2])
-            if model.updates.currentVersion != expected {
-                if let seed = CommandLine.arguments.firstIndex(of: "--exercise-update-seed"),
-                   CommandLine.arguments.indices.contains(seed + 1), let id = UUID(uuidString: CommandLine.arguments[seed + 1]) {
-                    model.change(.insert(ClipContent(kind: .text, text: "Lenta update preservation smoke", source: "CI", deviceName: "CI", fingerprint: id.uuidString)), clip: id)
-                    model.change(.favorite(true), clip: id)
-                }
-                updateExercise = UpdateExercise(service: model.updates, expected: expected, output: output,
-                                                    downloadOnly: CommandLine.arguments.contains("--verify-download-only"))
-                updateExercise?.start(); return
+            guard UpdateExercise.hasPrivateProfile(output: output), ReleaseVersion(expected) != nil,
+                  model.updates.currentVersion != expected else {
+                fputs("LENTA_UPDATE_PROBE_REQUIRES_DISPOSABLE_PROFILE\n", stderr)
+                Darwin.exit(1)
             }
-            // If Sparkle preserves the launch arguments, the updated app still
-            // follows normal startup so the external observer can see its UI.
+            if let seed = CommandLine.arguments.firstIndex(of: "--exercise-update-seed"),
+               CommandLine.arguments.indices.contains(seed + 1), let id = UUID(uuidString: CommandLine.arguments[seed + 1]) {
+                model.change(.insert(ClipContent(kind: .text, text: "Lenta update preservation smoke", source: "CI", deviceName: "CI", fingerprint: id.uuidString)), clip: id)
+                model.change(.favorite(true), clip: id)
+            }
+            updateExercise = UpdateExercise(service: model.updates, expected: expected, output: output)
+            updateExercise?.start(); return
         }
         if CommandLine.arguments.contains("--verify-update-feed") {
             Task { @MainActor in
                 do {
-                    try await model.updates.verifyLiveFeed()
+                    try await AppUpdateService(channelEnabled: updateChannelEnabled).verifyLiveFeed()
                     print("LENTA_UPDATE_FEED_OK: public GitHub appcast parsed by Sparkle")
                     Darwin.exit(0)
                 } catch {
@@ -177,6 +159,7 @@ final class ClipboardPanel: NSPanel {
                       let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
                       Data(base64Encoded: publicKey)?.count == 32,
                       Bundle.main.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool == false,
+                      Bundle.main.object(forInfoDictionaryKey: PasteProbe.bundleFlag) == nil,
                       Bundle.main.url(forResource: "GitHubUpdates", withExtension: "json") == nil,
                       let desktopClient = Bundle.main.url(forResource: "GoogleOAuth", withExtension: "json"),
                       GoogleOAuth(loadSavedCredentials: false, bundledClientURL: desktopClient).configured,

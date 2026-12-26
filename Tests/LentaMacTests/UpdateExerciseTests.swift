@@ -4,6 +4,28 @@ import LentaCore
 @testable import Lenta
 
 final class UpdateExerciseTests: XCTestCase {
+    @MainActor func testUpdateProbeRequiresADisposableBundleAndProfile() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let profile = root.appendingPathComponent("home"), app = root.appendingPathComponent("stage/Lenta.app")
+        let support = profile.appendingPathComponent("Library/Application Support")
+        try manager.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: profile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        XCTAssertTrue(UpdateExercise.hasPrivateProfile(bundle: app, output: root.appendingPathComponent("status.json"),
+                                                       profile: profile.path, support: support))
+        XCTAssertFalse(UpdateExercise.hasPrivateProfile(bundle: URL(fileURLWithPath: "/Applications/Lenta.app"),
+                                                        profile: profile.path, support: support))
+        let neighbor = root.appendingPathComponent("home-neighbor/Library/Application Support")
+        XCTAssertFalse(UpdateExercise.hasPrivateProfile(bundle: app, profile: profile.path, support: neighbor))
+        let outside = root.deletingLastPathComponent().appendingPathComponent("outside.json")
+        XCTAssertFalse(UpdateExercise.hasPrivateProfile(bundle: app, output: outside, profile: profile.path, support: support))
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: profile.path)
+        XCTAssertTrue(UpdateExercise.hasPrivateProfile(bundle: app, profile: profile.path, support: support))
+        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        XCTAssertFalse(UpdateExercise.hasPrivateProfile(bundle: app, profile: profile.path, support: support))
+    }
+
     @MainActor func testSingleConfirmationCoversOnlyTheDisplayedVersion() {
         let updater = AppUpdateService()
         updater.offeredVersion = "1.1.0"
@@ -289,7 +311,7 @@ final class UpdateExerciseTests: XCTestCase {
     }
 
     @MainActor private func probe(_ service: AppUpdateService, _ file: URL) -> UpdateExercise {
-        UpdateExercise(service: service, expected: "0.5.16", output: file, downloadOnly: true)
+        UpdateExercise(service: service, expected: "0.5.16", output: file)
     }
 
     @MainActor func testDownloadOnlyWritesSuccessAfterQueuedSkipAndKeepsReadyReceipt() async throws {
@@ -373,7 +395,7 @@ final class UpdateExerciseTests: XCTestCase {
         service.expectedBytes = 120
         var lines: [String] = []
         let exercise = UpdateExercise(service: service, expected: "private version", output: root,
-                                      downloadOnly: true, diagnostic: { lines.append($0) })
+                                      diagnostic: { lines.append($0) })
         let success = await exercise.finishDownloadOnly()
         XCTAssertFalse(success)
         XCTAssertEqual(lines, [

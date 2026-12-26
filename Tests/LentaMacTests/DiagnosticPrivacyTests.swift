@@ -30,7 +30,7 @@ final class DiagnosticPrivacyTests: XCTestCase {
 
         var lines: [String] = []
         let exercise = UpdateExercise(service: service, expected: payload, output: file,
-                                      downloadOnly: true, diagnostic: { lines.append($0) })
+                                      diagnostic: { lines.append($0) })
         service.setDriverStatus(payload)
         for stage in ["error", payload] {
             service.stage = stage

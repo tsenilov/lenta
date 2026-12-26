@@ -177,6 +177,8 @@ if info.get("LentaUpdatesEnabled") is not True or info.get("SUEnableAutomaticChe
     raise SystemExit("Unexpected update configuration in public build.")
 if info.get("SUPublicEDKey") != Path("Config/update-public-key.txt").read_text().strip():
     raise SystemExit("Unexpected update verification key.")
+if "LentaPasteProbeEnabled" in info:
+    raise SystemExit("A disposable paste probe cannot be distributed.")
 if any(p.name.lower() in {"googleoauth.json", "githubupdates.json"} for p in app.rglob("*")):
     raise SystemExit("Unexpected bundled credentials in local build.")
 PYLOCAL
@@ -187,8 +189,12 @@ unset desktop_client
 bash scripts/sign-app.sh "$app_dir"
 # Preserve executable modes and app metadata inside a distributable ZIP.
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$PWD/dist/Lenta-${version}-macOS.zip"
+paste_probe="$qa_home/Lenta-paste-probe.app"
+ditto "$app_dir" "$paste_probe"
+/usr/libexec/PlistBuddy -c 'Add :LentaPasteProbeEnabled bool true' "$paste_probe/Contents/Info.plist"
+LENTA_CREATE_UPDATE_FIXTURE=0 bash scripts/sign-app.sh "$paste_probe"
 for attempt in 1 2 3; do
-  python3 scripts/verify-paste.py "$app_dir/Contents/MacOS/Lenta" "$PWD/dist/qa"
+  python3 scripts/verify-paste.py "$paste_probe/Contents/MacOS/Lenta" "$PWD/dist/qa"
 done
 python3 scripts/verify-launch.py "$PWD/dist/Lenta-${version}-macOS.zip" "$PWD/dist/qa"
 echo "Built: $app_dir"

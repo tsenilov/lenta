@@ -1,20 +1,47 @@
 import AppKit
+import Darwin
 import Sparkle
 
-/// Explicit CI-only command-line exercise. Normal application launches never
-/// instantiate this controller and keep update installation user-confirmed.
+/// A disposable copy can verify a download. Installation remains a separate,
+/// user-confirmed action in the real application.
 @MainActor final class UpdateExercise {
     private let service: AppUpdateService
     private let expected: String
     private let output: URL
-    private let downloadOnly: Bool
     private var stages: [String] = []
     private let diagnostic: (String) -> Void
-    init(service: AppUpdateService, expected: String, output: URL, downloadOnly: Bool = false,
+    init(service: AppUpdateService, expected: String, output: URL,
          diagnostic: @escaping (String) -> Void = { fputs($0 + "\n", stderr) }) {
         self.diagnostic = diagnostic
-        self.service = service; self.expected = expected; self.output = output; self.downloadOnly = downloadOnly
+        self.service = service; self.expected = expected; self.output = output
     }
+
+    static func hasPrivateProfile(bundle: URL = Bundle.main.bundleURL, output: URL? = nil,
+                                  profile: String? = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
+                                  support: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) -> Bool {
+        guard let profile, profile.hasPrefix("/"), let support,
+              let account = getpwuid(geteuid()), let homePath = account.pointee.pw_dir else { return false }
+        func resolved(_ url: URL) -> URL { url.standardizedFileURL.resolvingSymlinksInPath() }
+        func inside(_ child: URL, _ parent: URL) -> Bool {
+            let path = child.pathComponents, prefix = parent.pathComponents
+            return path.count > prefix.count && path.starts(with: prefix)
+        }
+        func isOwnedDirectory(_ url: URL, forbiddenPermissions: mode_t) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) == 0 && info.st_uid == geteuid() &&
+                (info.st_mode & S_IFMT) == S_IFDIR && (info.st_mode & forbiddenPermissions) == 0
+        }
+        let accountHome = resolved(URL(fileURLWithPath: String(cString: homePath), isDirectory: true))
+        let home = resolved(URL(fileURLWithPath: profile, isDirectory: true))
+        let root = home.deletingLastPathComponent()
+        guard home.path != accountHome.path, root.path != accountHome.path,
+              isOwnedDirectory(root, forbiddenPermissions: 0o077), isOwnedDirectory(home, forbiddenPermissions: 0o022),
+              inside(resolved(support), home), inside(resolved(bundle), root) else { return false }
+        guard let output else { return true }
+        let destination = resolved(output.deletingLastPathComponent())
+        return isOwnedDirectory(destination, forbiddenPermissions: 0o022) && (destination.path == root.path || inside(destination, root))
+    }
+
     static func errorCodes(_ error: Error) -> String { Diagnostic.errorCodes(error) }
     private var archive: ExerciseArchive?
     private var resumed = false
@@ -44,7 +71,7 @@ import Sparkle
     }
 
     func start() {
-        if downloadOnly { service.downloadExercise = self }
+        service.downloadExercise = self
         service.exerciseFailure = { [weak self] error in
             self?.diagnostic("LENTA_UPDATE_PROBE errors=" + Self.errorCodes(error))
         }
@@ -66,15 +93,12 @@ import Sparkle
                         record(result: "wrong-version")
                         Darwin.exit(1)
                     }
-                    if downloadOnly {
-                        let verified = await finishDownloadOnly()
-                        if !verified, takeFreshCheck() {
-                            await service.check()
-                            continue
-                        }
-                        Darwin.exit(verified ? 0 : 1)
+                    let verified = await finishDownloadOnly()
+                    if !verified, takeFreshCheck() {
+                        await service.check()
+                        continue
                     }
-                    service.beginUpdate()
+                    Darwin.exit(verified ? 0 : 1)
                 }
                 if stage == "error" || stage == "current" { record(result: "failed"); Darwin.exit(1) }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -88,7 +112,7 @@ import Sparkle
     private var settledEmpty = false
 
     func takeFreshCheck() -> Bool {
-        guard downloadOnly, resumed, !retried, settledEmpty, !Task.isCancelled,
+        guard resumed, !retried, settledEmpty, !Task.isCancelled,
               service.stage == "idle", service.channelEnabled, !service.checking, !service.sessionInProgress else { return false }
         retried = true
         resumed = false
@@ -101,7 +125,7 @@ import Sparkle
 
     func finishDownloadOnly() async -> Bool {
         settledEmpty = false
-        guard downloadOnly, service.stage == "ready", service.cancelUpdate != nil else {
+        guard service.stage == "ready", service.cancelUpdate != nil else {
             record(result: "cancellation-unavailable")
             return false
         }
