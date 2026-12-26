@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import XCTest
@@ -167,6 +168,62 @@ final class SharedPairingTests: XCTestCase {
         XCTAssertNotEqual(try envelopes(cloud, a)[idB], old)
         let updated = try await CloudVault.prepare(localKey: keyB, pairingKey: b, provider: cloud, approvedPeers: [idA])
         XCTAssertEqual(updated.revisionKeyScope, recovered.revisionKeyScope)
+    }
+
+    @MainActor func testMigratingLocalJournalKeepsExistingHiddenFolderExchange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let local = root.appendingPathComponent("Local")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let store = try LocalSecretStore(directory: local)
+        let cloud = AccountCloud()
+        let a = P256.KeyAgreement.PrivateKey(), b = P256.KeyAgreement.PrivateKey()
+        let seedA = try Vault.randomKey(), seedB = try Vault.randomKey()
+        let cipherA = try Vault(rawKey: seedA), cipherB = try Vault(rawKey: seedB)
+        try store.set(seedA, account: "vault-key")
+        try store.set(a.rawRepresentation, account: "device-pairing-key")
+        let original = try HistorySession(device: "a", journal: EncryptedFileJournal(
+            directory: local.appendingPathComponent("Journal"), cipher: cipherA), cipher: cipherA)
+        let peer = try HistorySession(device: "b", journal: MemoryJournal(), cipher: cipherB)
+        func content(_ text: String) -> ClipContent {
+            ClipContent(kind: .text, text: text, source: "Fixture", deviceName: "Synthetic Mac", fingerprint: text)
+        }
+        let originalID = UUID(), incomingID = UUID(), outgoingID = UUID()
+        try original.change(.insert(content("Legacy favorite")), clipID: originalID)
+        try original.change(.favorite(true), clipID: originalID)
+        _ = try await CloudVault.prepare(localKey: seedA, pairingKey: a, provider: cloud)
+        _ = try await CloudVault.prepare(localKey: seedB, pairingKey: b, provider: cloud)
+        let before = try await CloudVault.prepare(localKey: seedA, pairingKey: a, provider: cloud)
+        _ = try await original.synchronize(with: cloud, transportCipher: before)
+        let peerVault = try await CloudVault.prepare(localKey: seedB, pairingKey: b, provider: cloud)
+        _ = try await peer.synchronize(with: cloud, transportCipher: peerVault)
+        XCTAssertEqual(peer.replica.clips[originalID]?.isFavorite, true)
+        let savedRoster = cloud.keys
+
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "a", deferHistory: true)
+        await model.openInitialHistory()
+        XCTAssertFalse(model.temporaryStorage)
+        XCTAssertEqual(model.replica.clips[originalID]?.isFavorite, true)
+        let keys = try store.historyKeys()
+        XCTAssertNotEqual(keys.journalKey, seedA)
+        XCTAssertEqual(keys.cloudSeed, seedA)
+        let upgraded = try await AppModel.PairingReview.prepare(account: "test-account", folder: nil,
+            pairing: a, cloudSeed: keys.cloudSeed, store: store, provider: cloud).1
+        XCTAssertFalse(upgraded.awaitingApproval)
+        XCTAssertEqual(upgraded.revisionKeyScope, peerVault.revisionKeyScope)
+        XCTAssertEqual(cloud.keys, savedRoster, "Migration must not publish the new local key")
+
+        let newCipher = try Vault(rawKey: keys.journalKey)
+        let migrated = try HistorySession(device: "a", journal: EncryptedFileJournal(
+            directory: local.appendingPathComponent("Journal-v3"), cipher: newCipher), cipher: newCipher)
+        try migrated.change(.insert(content("After local migration")), clipID: outgoingID)
+        try peer.change(.insert(content("From the existing peer")), clipID: incomingID)
+        _ = try await peer.synchronize(with: cloud, transportCipher: peerVault)
+        _ = try await migrated.synchronize(with: cloud, transportCipher: upgraded)
+        _ = try await peer.synchronize(with: cloud, transportCipher: peerVault)
+        XCTAssertEqual(migrated.replica.clips[incomingID]?.content?.value.text, "From the existing peer")
+        XCTAssertEqual(peer.replica.clips[outgoingID]?.content?.value.text, "After local migration")
+        XCTAssertEqual(migrated.replica.clips[originalID]?.isFavorite, true)
     }
 
     @MainActor func testApprovalsAreLocalAndScopedToAccountFolderAndPairingKey() throws {

@@ -178,7 +178,7 @@ for location in [FileManager.SearchPathDirectory.applicationSupportDirectory, .c
     return env, clip
 
 
-def check_history(case, environment, clip, expected):
+def check_history(case, environment, clip, expected, migrated_journal=None):
     binary = case / "Lenta.app/Contents/MacOS/Lenta"
     require(hashlib.sha256(binary.read_bytes()).digest() == expected, "wrong executable on disk")
     # Smoke UI startup defers history loading. Use the synchronous verification
@@ -188,7 +188,12 @@ def check_history(case, environment, clip, expected):
         source = case / "smoke-storage"
         storage = home / "Library/Application Support/Lenta"
         shutil.copytree(source, storage)
-        require(journal_files(storage / "Local") == journal_files(source / "Local"), "fixture copy mismatch")
+        local = storage / "Local"
+        baseline = journal_files(source / "Local")
+        require(journal_files(local) == baseline, "fixture copy mismatch")
+        if migrated_journal is not None:
+            require(journal_files(local, "Journal-v3") == migrated_journal, "migrated fixture copy mismatch")
+            migrated_key = history_key_digest(local)
         env = dict(environment, HOME=str(home), CFFIXED_USER_HOME=str(home))
         for seed, code in ((str(uuid.uuid4()), 1), (clip, 0)):
             result = subprocess.run([binary, "--verify-preserved-clip", seed, "-recordingEnabled", "NO",
@@ -197,7 +202,10 @@ def check_history(case, environment, clip, expected):
             require(result.returncode == code and
                     (b"LENTA_UPDATE_HISTORY_PRESERVED" in result.stdout) == (code == 0),
                     "unexpected favorite verification")
-        require(journal_files(storage / "Local") == journal_files(source / "Local"), "verification changed history")
+        require(journal_files(local) == baseline, "verification changed legacy history")
+        if migrated_journal is not None:
+            require(journal_files(local, "Journal-v3") == migrated_journal and history_key_digest(local) == migrated_key,
+                    "reopening the migrated history modified it")
     print("LENTA_HOST_HISTORY", json.dumps(dict(binary=expected.hex(), favorite=True,
                                                 wrong_uuid_rejected=True)), flush=True)
     require(not (case / "smoke.json").exists(), "unexpected normal startup")
@@ -250,12 +258,12 @@ def fixture_feed(case, identifier, endpoint, data, signature, signer):
     return content + f"<!-- sparkle-signatures:\nedSignature: {encoded}\nlength: {len(content)}\n-->\n".encode("ascii")
 
 
-def exercise(products, work, binary, hosts=None, *, native_entry=False):
+def exercise(products, work, binary, hosts=None, *, native_entry=False, expect_history_migration=False):
     with ExitStack() as stack:
-        exercise_with_server(products, work, binary, hosts, native_entry, stack)
+        exercise_with_server(products, work, binary, hosts, native_entry, stack, expect_history_migration)
 
 
-def exercise_with_server(products, work, binary, hosts, native_entry, stack):
+def exercise_with_server(products, work, binary, hosts, native_entry, stack, expect_history_migration):
     identifier = "org.lenta.qa.sparkle." + uuid.uuid4().hex
     case = work / identifier
     old, new = case / "Probe.app", case / "candidate/Probe.app"
@@ -310,13 +318,15 @@ def exercise_with_server(products, work, binary, hosts, native_entry, stack):
         local = case / "smoke-storage/Local"
         initial = journal_files(local)
         require(len(initial) == 2, "unexpected seeded journal")
+        initial_key = history_key_digest(local)
         check_history(case, env, clip, before)
     (case / "endpoint").write_text(endpoint)
     exercise_one(case, identifier, key, data, hits, invalid_zip_feed, reject=True, previous=previous,
                  native_digest=after if native_entry else None)
     if hosts:
         check_history(case, env, clip, before)
-        require(journal_files(local) == initial, "rejection changed history")
+        require(journal_files(local) == initial and history_key_digest(local) == initial_key,
+                "rejection changed history")
     original = journal_files(case)
     require(len(original) == 2, "expected one insertion and a favorite")
     with observe_panel(case, old, enabled=bool(hosts)) as observation:
@@ -325,17 +335,44 @@ def exercise_with_server(products, work, binary, hosts, native_entry, stack):
     require(journal_files(case) == original, "replacement changed the encrypted journal")
     print("LENTA_SPARKLE_JOURNAL_OK", len(original), flush=True)
     if hosts:
-        check_history(case, env, clip, after)
-        require(journal_files(local) == initial, "installed build changed history")
+        migrated_journal = None
+        if expect_history_migration:
+            migrated_journal = check_history_migration(local, initial, initial_key)
+            print("LENTA_SPARKLE_HISTORY_MIGRATION_OK", len(migrated_journal), flush=True)
+        else:
+            require(journal_files(local) == initial and history_key_digest(local) == initial_key,
+                    "installed build changed history without an expected migration")
+        check_history(case, env, clip, after, migrated_journal)
         print("LENTA_FULL_HOST_OK", json.dumps(dict(previous=previous, current=CONFIG,
               before=before.hex(), after=after.hex(), journal_files=len(initial),
+              history_migration=expect_history_migration,
               relaunched="Probe then Lenta" if native_entry else "Lenta via SmokeLauncher",
               verified_by="Lenta", distribution_signature=False)), flush=True)
 
 
-def journal_files(case):
+def journal_files(case, name="Journal"):
+    directory = case / name
+    require(directory.is_dir() and not directory.is_symlink(), "invalid fixture journal directory")
     return {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (case / "Journal").iterdir() if path.is_file() and not path.name.startswith(".")}
+            for path in directory.iterdir() if path.is_file() and not path.is_symlink() and not path.name.startswith(".")}
+
+
+def history_key_digest(local):
+    key = local / "vault-key.secret"
+    require(key.is_file() and not key.is_symlink(), "invalid fixture history key")
+    return hashlib.sha256(key.read_bytes()).digest()
+
+
+def check_history_migration(local, initial, initial_key):
+    require(journal_files(local) == initial, "migration modified the legacy journal")
+    require(history_key_digest(local) != initial_key, "migration did not commit a new key record")
+    require(not (local / "vault-key-migration.secret").exists(), "migration still has a pending key record")
+    require(not (local / "Journal-v3/.lenta-cloud-revisions-v1").exists(),
+            "migration kept obsolete revision cache")
+    active = journal_files(local, "Journal-v3")
+    require(active.keys() == initial.keys() and all(active[name] != initial[name] for name in initial),
+            "active records do not match a complete migration")
+    return active
 
 
 def check_reopened(case, resumed, previous_pid):
@@ -487,9 +524,13 @@ def main():
                         help="also install and run full, locally built Lenta executables in separate test bundles")
     parser.add_argument("--native-entry", action="store_true",
                         help="restart Probe via Sparkle and run installed Lenta directly with a private profile")
+    parser.add_argument("--expect-history-migration", action="store_true",
+                        help="require the installed binary to migrate the legacy fixture and preserve both journals")
     args = parser.parse_args()
     if args.native_entry and not args.host_checkouts:
         parser.error("--native-entry requires --host-checkouts")
+    if args.expect_history_migration and not args.host_checkouts:
+        parser.error("--expect-history-migration requires --host-checkouts")
     os.umask(0o077)
     # A disposable updater should never request access to the user's Documents.
     with tempfile.TemporaryDirectory(prefix="sparkle-probe-") as directory:
@@ -501,7 +542,8 @@ def main():
         products = args.products.resolve(strict=True)
         binary = compile_probe(products, work, hosts[1] if hosts else ROOT)
         def verify():
-            exercise(products, work, binary, hosts, native_entry=args.native_entry)
+            exercise(products, work, binary, hosts, native_entry=args.native_entry,
+                     expect_history_migration=args.expect_history_migration)
 
         if hosts:
             verify_when_idle(verify)

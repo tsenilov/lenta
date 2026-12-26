@@ -103,6 +103,42 @@ class ReopenTests(unittest.TestCase):
             path.write_bytes(original)
 
 
+class HistoryMigrationTests(unittest.TestCase):
+    def test_requires_an_intact_legacy_journal_and_complete_new_generation(self):
+        failures = ("legacy", "pending", "wrong key", "missing operation", "old ciphertext", "old cache")
+        for failure in (None, *failures):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                legacy, active = root / "Journal", root / "Journal-v3"
+                legacy.mkdir()
+                active.mkdir()
+                key = root / "vault-key.secret"
+                key.write_bytes(b"synthetic legacy key record")
+                for name in ("insert.bin", "favorite.bin"):
+                    (legacy / name).write_bytes(b"legacy " + name.encode())
+                    (active / name).write_bytes(b"migrated " + name.encode())
+                original = probe["journal_files"](root)
+                original_key = probe["history_key_digest"](root)
+                if failure != "wrong key":
+                    key.write_bytes(b"synthetic migrated key record")
+                if failure == "legacy":
+                    (legacy / "favorite.bin").write_bytes(b"changed")
+                elif failure == "pending":
+                    (root / "vault-key-migration.secret").touch()
+                elif failure == "missing operation":
+                    (active / "favorite.bin").unlink()
+                elif failure == "old ciphertext":
+                    (active / "favorite.bin").write_bytes((legacy / "favorite.bin").read_bytes())
+                elif failure == "old cache":
+                    (active / ".lenta-cloud-revisions-v1").touch()
+                if failure is None:
+                    check = probe["check_history_migration"](root, original, original_key)
+                    self.assertEqual(list(sorted(check)), ["favorite.bin", "insert.bin"])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        probe["check_history_migration"](root, original, original_key)
+
+
 class NativeEntryTests(unittest.TestCase):
     def setUp(self):
         self.digest = bytes(range(32))
