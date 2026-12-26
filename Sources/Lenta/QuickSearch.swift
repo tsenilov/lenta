@@ -68,9 +68,14 @@ enum QuickSearch {
                         scope: Scope = .all, filter: SmartFilter? = nil) async -> [Clip] {
         let now = Date()
         var result: [Clip] = []
+        // For word searches, only require a term the final predicate actually checks.
+        let candidate = HistorySearchIndex.CandidateFilter(query: search.words.first ?? search.query,
+                                                          rule: search.ruleQuery)
         for clip in records {
             if Task.isCancelled { return [] }
-            guard scope.contains(clip, filter: filter, now: now), search.matches(clip) else { continue }
+            guard scope.contains(clip, filter: filter, now: now),
+                  candidate?.permits(clip, recognized: search.recognizedText) != false,
+                  search.matches(clip) else { continue }
             result.append(clip)
             if result.count == limit { break }
         }

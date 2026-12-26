@@ -64,6 +64,21 @@ package struct HistorySearchIndex: Sendable {
         }
     }
 
+    /// One-pass searches can reject misses without retaining signatures or
+    /// populating the complete-result cache with a truncated list of hits.
+    package struct CandidateFilter: Sendable {
+        private let required: Signature
+
+        package init?(query: String, rule: String) {
+            guard let required = Signature.required(query, rule) else { return nil }
+            self.required = required
+        }
+
+        package func permits(_ clip: Clip, recognized: (Clip) -> String?) -> Bool {
+            Signature.record(clip, recognized: recognized).permits(required)
+        }
+    }
+
     private struct Key: Equatable, Sendable {
         let term, rule: [UInt8]
         let locale: Locale
