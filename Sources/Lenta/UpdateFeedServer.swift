@@ -12,6 +12,27 @@ import Network
 
 extension NWListener: UpdateFeedListener {}
 
+@MainActor protocol UpdateFeedConnection: AnyObject {
+    func start(queue: DispatchQueue)
+    func readChunk(_ completion: @escaping @MainActor (Data?, Bool) -> Void)
+    func respond(_ bytes: Data, completion: @escaping @MainActor () -> Void)
+    func cancel()
+}
+
+extension NWConnection: UpdateFeedConnection {
+    func readChunk(_ completion: @escaping @MainActor (Data?, Bool) -> Void) {
+        receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, done, error in
+            Task { @MainActor in completion(data, done || error != nil) }
+        }
+    }
+
+    func respond(_ bytes: Data, completion: @escaping @MainActor () -> Void) {
+        send(content: bytes, completion: .contentProcessed { _ in
+            Task { @MainActor in completion() }
+        })
+    }
+}
+
 /// Sparkle overwrites Accept for appcasts. Fetch GitHub's appcast asset ourselves, then
 /// expose only the validated XML on a random loopback URL. No credential enters that URL.
 @MainActor final class UpdateFeedServer {
@@ -45,6 +66,7 @@ extension NWListener: UpdateFeedListener {}
     private let waitForTimeout: () async throws -> Void
     private var listener: (any UpdateFeedListener)?
     private var startup: Startup?
+    private var connections: [UUID: any UpdateFeedConnection] = [:]
     private var ready: CheckedContinuation<URL, Error>?
     private var timeout: Task<Void, Never>?
 
@@ -94,7 +116,8 @@ extension NWListener: UpdateFeedListener {}
                     guard let port = self.listener?.port?.rawValue,
                           let url = URL(string: "http://127.0.0.1:\(port)\(self.path)") else { return }
                     self.finish(attempt, with: .success(url))
-                case .failed:
+                case .failed, .cancelled:
+                    guard self.ready != nil else { self.stopListener(); return }
                     self.finish(attempt, with: .failure(LentaError.message(L10n.tr("Не удалось подготовить список обновлений."))))
                 default: break
                 }
@@ -103,7 +126,7 @@ extension NWListener: UpdateFeedListener {}
         listener.newConnectionHandler = { [weak self] connection in
             Task { @MainActor in
                 guard let self, self.startup === attempt else { connection.cancel(); return }
-                self.read(connection, buffer: Data())
+                self.accept(connection)
             }
         }
         timeout = Task { @MainActor [weak self, waitForTimeout] in
@@ -137,25 +160,40 @@ extension NWListener: UpdateFeedListener {}
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
+        let active = connections.values
+        connections.removeAll()
+        for connection in active { connection.cancel() }
     }
-    private func read(_ connection: NWConnection, buffer: Data) {
-        if buffer.isEmpty { connection.start(queue: .main) }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, done, error in
-            Task { @MainActor in
-                guard let self else { connection.cancel(); return }
-                let bytes = buffer + (data ?? Data())
-                guard bytes.count <= 16384 else { connection.cancel(); return }
-                let text = String(decoding: bytes, as: UTF8.self)
-                guard text.contains("\r\n\r\n") else {
-                    if !done && error == nil { self.read(connection, buffer: bytes) } else { connection.cancel() }
-                    return
-                }
-                let requestPath = text.components(separatedBy: "\r\n").first?.split(separator: " ")
-                let valid = requestPath?.count == 3 && requestPath?[0] == "GET" && requestPath?[1].split(separator: "?").first == Substring(self.path)
-                let body = valid ? self.xml : Data("Not found".utf8)
-                let headers = "HTTP/1.1 \(valid ? "200 OK" : "404 Not Found")\r\nContent-Type: application/rss+xml; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.count)\r\n\r\n"
-                connection.send(content: Data(headers.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+
+    func accept(_ connection: any UpdateFeedConnection) {
+        guard startup != nil else { connection.cancel(); return }
+        let id = UUID()
+        connections[id] = connection
+        connection.start(queue: .main)
+        read(id, buffer: Data())
+    }
+
+    private func close(_ id: UUID) {
+        connections.removeValue(forKey: id)?.cancel()
+    }
+
+    private func read(_ id: UUID, buffer: Data) {
+        // A stopped listener does not close its accepted connections. Resolve
+        // each callback through its unique registration, even across restarts.
+        connections[id]?.readChunk { [weak self] data, done in
+            guard let self, let connection = self.connections[id] else { return }
+            let bytes = buffer + (data ?? Data())
+            guard bytes.count <= 16384 else { self.close(id); return }
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard text.contains("\r\n\r\n") else {
+                if done { self.close(id) } else { self.read(id, buffer: bytes) }
+                return
             }
+            let requestPath = text.components(separatedBy: "\r\n").first?.split(separator: " ")
+            let valid = requestPath?.count == 3 && requestPath?[0] == "GET" && requestPath?[1].split(separator: "?").first == Substring(self.path)
+            let body = valid ? self.xml : Data("Not found".utf8)
+            let headers = "HTTP/1.1 \(valid ? "200 OK" : "404 Not Found")\r\nContent-Type: application/rss+xml; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.count)\r\n\r\n"
+            connection.respond(Data(headers.utf8) + body) { [weak self] in self?.close(id) }
         }
     }
 }

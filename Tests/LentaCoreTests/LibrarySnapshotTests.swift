@@ -7,6 +7,31 @@ private struct SnapshotFixtureCipher: EnvelopeCipher {
 }
 
 final class LibrarySnapshotTests: XCTestCase {
+    func testNewestSourceLabelFollowsTiesTouchesReplacementAndRemoval() throws {
+        let first = try XCTUnwrap(UUID(uuidString: "09FFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"))
+        let second = try XCTUnwrap(UUID(uuidString: "0A000000-0000-0000-0000-000000000000"))
+        var replica = Replica(device: "test")
+        var snapshot = LibrarySnapshot(replica: replica)
+        let date = Date(timeIntervalSince1970: 123)
+        func insert(_ name: String) -> Change {
+            .insert(ClipContent(kind: .text, text: name, source: name, deviceName: "Mac",
+                                copiedAt: date, fingerprint: name, sourceBundleID: "bundle"))
+        }
+        func apply(_ change: Change, to id: UUID, expecting name: String?) throws {
+            let previous = replica.clips[id]
+            replica.make(change, clipID: id)
+            snapshot.apply(previous: previous, current: try XCTUnwrap(replica.clips[id]))
+            XCTAssertEqual(snapshot.sources["bundle"], name)
+            XCTAssertEqual(snapshot.sources, LibrarySnapshot(replica: replica).sources)
+        }
+        try apply(insert("Second"), to: second, expecting: "Second")
+        try apply(insert("First"), to: first, expecting: "First")
+        try apply(.touch(date.addingTimeInterval(1)), to: second, expecting: "Second")
+        try apply(insert("Renamed"), to: second, expecting: "Renamed")
+        try apply(.delete, to: second, expecting: "First")
+        try apply(.delete, to: first, expecting: nil)
+    }
+
     private func fixture(bytes: Int, attachments: Int = 1) -> ClipContent {
         let representation = ["public.png": Data(repeating: 1, count: bytes)]
         return ClipContent(kind: .image, text: "", source: "Fixture", deviceName: "Fixture",

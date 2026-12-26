@@ -57,12 +57,14 @@ struct MousePreferencesView: View {
                 L10n.tr("Плавность колеса") + ". " + L10n.tr("Меньше — быстрее останавливается. Больше — мягче начало и затухание движения.")
                     + (PastePermission.usesScopedAccess ? " " + L10n.tr("Без отправки событий Лента сглаживает только последовательные шаги колеса.") : "")
             ]) {
-                Picker(L10n.tr("Профиль прокрутки"), selection: Binding(
-                    get: { mouse.selectedPreset }, set: { if let preset = $0 { mouse.applyPreset(preset) } }
-                )) {
-                    if mouse.selectedPreset == nil { Text(L10n.tr("Свой")).tag(Optional<WheelPreset>.none) }
-                    ForEach(WheelPreset.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
-                }.settingsRow(L10n.tr("Профиль прокрутки"))
+                PreferenceControl(title: L10n.tr("Профиль прокрутки")) {
+                    Picker(L10n.tr("Профиль прокрутки"), selection: Binding(
+                        get: { mouse.selectedPreset }, set: { if let preset = $0 { mouse.applyPreset(preset) } }
+                    )) {
+                        if mouse.selectedPreset == nil { Text(L10n.tr("Свой")).tag(Optional<WheelPreset>.none) }
+                        ForEach(WheelPreset.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }.labelsHidden()
+                }
                 if mouse.temporarilyPrecise {
                     Button(L10n.tr("Вернуть профиль прокрутки")) { mouse.temporarilyPrecise = false }
                         .settingsRow(L10n.tr("Вернуть профиль прокрутки"))
@@ -95,15 +97,17 @@ struct MousePreferencesView: View {
     private var applicationProfiles: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(mouse.applicationProfiles.keys.sorted(), id: \.self) { id in
-                HStack {
-                    let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
-                    let name = url.map { FileManager.default.displayName(atPath: $0.path) } ?? id
-                    Picker(name, selection: Binding(get: { mouse.applicationProfiles[id] ?? .inherit },
-                                                      set: { mouse.applicationProfiles[id] = $0 })) {
-                        ForEach(ApplicationWheelProfile.allCases, id: \.self) { Text($0.title).tag($0) }
+                let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                let name = url.map { FileManager.default.displayName(atPath: $0.path) } ?? id
+                PreferenceControlLayout(title: name) {
+                    HStack(spacing: 8) {
+                        Picker(name, selection: Binding(get: { mouse.applicationProfiles[id] ?? .inherit },
+                                                        set: { mouse.applicationProfiles[id] = $0 })) {
+                            ForEach(ApplicationWheelProfile.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.labelsHidden()
+                        Button { mouse.applicationProfiles.removeValue(forKey: id) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.plain).accessibilityLabel(L10n.tr("Удалить профиль: {0}", arguments: [name]))
                     }
-                    Button { mouse.applicationProfiles.removeValue(forKey: id) } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.plain).accessibilityLabel(L10n.tr("Удалить профиль: {0}", arguments: [name]))
                 }
             }
             Button { chooseApplications() } label: { Label(L10n.tr("Добавить профиль приложения…"), systemImage: "plus") }

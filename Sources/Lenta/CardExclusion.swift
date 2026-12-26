@@ -37,9 +37,8 @@ extension AppModel {
         guard let clip = replica.clips[id], !clip.deleted, let content = clip.content,
               content.stamp.device == deviceID, let source = content.value.sourceBundleID,
               CardExclusion.validID(source), excludedApps.utf8.count + source.utf8.count + 1 < 32768,
-              !excludedApps.split(whereSeparator: \.isNewline).contains(where: {
-                  $0.trimmingCharacters(in: .whitespaces) == source
-              }), let name = resolve(source), !name.isEmpty, name.count <= 80,
+              !ClipboardSourceGate.exclusions(excludedApps).contains(source.lowercased()),
+              let name = resolve(source), !name.isEmpty, name.count <= 80,
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         return CardExclusion(card: id, bundleID: source, name: name, shared: sharesSettings)
     }

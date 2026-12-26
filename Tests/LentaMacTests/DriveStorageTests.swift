@@ -38,6 +38,28 @@ private struct PollCipher: EnvelopeCipher {
 }
 
 final class DriveStorageTests: XCTestCase {
+    @MainActor func testFileRequestsRejectInvalidFileIDsBeforeAuthorization() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DriveHTTP.self]
+        DriveHTTP.handler = { _ in
+            XCTFail("An invalid file ID must not reach Drive")
+            return (400, Data())
+        }
+        defer { DriveHTTP.handler = nil }
+        let provider = GoogleDriveProvider(auth: GoogleOAuth(loadSavedCredentials: false),
+            session: URLSession(configuration: config), tokenOverride: {
+                XCTFail("An invalid file ID must not ask for a token")
+                return "test-token"
+            })
+        let object = RemoteObject(id: "invalid ID", name: OperationCodec.filename(UUID()))
+        do {
+            _ = try await provider.download(object)
+            XCTFail("Expected invalid file ID")
+        } catch {
+            XCTAssertEqual(error as? HistoryError, .invalidOperation)
+        }
+    }
+
     @MainActor func testJournalDuplicateVersionsKeepComparisonsAcrossPollingAndTransportChanges() async throws {
         let journal = PollJournal(), cipher = PollCipher()
         let history = try HistorySession(device: "local", journal: journal, cipher: cipher)
@@ -544,7 +566,9 @@ final class DriveStorageTests: XCTestCase {
             let url = try XCTUnwrap(request.url)
             switch (request.httpMethod, url.path) {
             case ("GET", "/drive/v3/files"):
-                return (200, Data("{\"files\":[{\"id\":\"catalog\",\"name\":\"\(name)\",\"version\":\"\(writes + 1)\"}]}".utf8))
+                let files = [["id": "catalog", "name": name, "version": String(writes + 1)],
+                             ["id": "notes", "name": "lenta-collections-v1-notes.txt"]]
+                return (200, try JSONSerialization.data(withJSONObject: ["files": files]))
             case ("GET", "/drive/v3/files/catalog"):
                 return (200, bytes)
             case ("PATCH", "/upload/drive/v3/files/catalog"):

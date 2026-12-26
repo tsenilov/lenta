@@ -33,8 +33,8 @@ struct SettingsHelp: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .accessibilityLabel(title)
-        .accessibilityHint(L10n.tr("Справка") + ". " + message)
+        .accessibilityLabel(L10n.tr("Справка") + " · " + title)
+        .accessibilityHint(Self.preview(message))
         .help(Self.preview(message))
         .popover(isPresented: $visible) {
             SettingsHelpContent(title: title, message: message) { visible = false }

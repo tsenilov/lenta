@@ -37,6 +37,14 @@ final class CardExclusionTests: XCTestCase {
         }
     }
 
+    @MainActor func testExistingMixedCaseRuleDoesNotOfferDuplicate() throws {
+        try withCard { model, id in
+            model.excludedApps = "org.Example.NOTES"
+            XCTAssertNil(model.cardExclusion(for: id) { _ in "Notes" })
+            XCTAssertEqual(model.excludedApps, "org.Example.NOTES")
+        }
+    }
+
     @MainActor func testDiscardStaleConfirmationAndInvalidSources() throws {
         for value in ["", "Notes", "org.lenta.clipboard", "org.example/notes", "a..b", "org.a\norg.b", "org.\u{202e}notes", String(repeating: "x", count: 255) + ".a"] {
             XCTAssertFalse(CardExclusion.validID(value))

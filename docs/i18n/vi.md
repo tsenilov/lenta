@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">Tất cả ngôn ngữ</a></p>
-<p align="center"><strong>Lịch sử bảng nhớ tạm ngay trong tầm tay</strong><br>macOS 14+ · 0.5.44 (64) · GPLv3</p>
+<p align="center"><strong>Lịch sử bảng nhớ tạm ngay trong tầm tay</strong><br>macOS 14+ · 0.5.45 (65) · GPLv3</p>
 
 Đường liên kết bạn sao chép hôm qua, câu văn cần trích dẫn hay hình ảnh cho tin nhắn tiếp theo. Lenta hiển thị văn bản, liên kết, hình ảnh và tệp PDF đã sao chép dưới dạng các thẻ ở cuối màn hình.
 

@@ -9,6 +9,17 @@ enum QuickSearch {
     enum Scope: Hashable, Sendable {
         case all, favorites, collection(String), smart(UUID), device(String)
 
+        // These arrays already preserve the global order. Keep the final scope
+        // check for smart rules and for cards arriving after a search via OCR.
+        func candidates(in library: LibrarySnapshot) -> [Clip] {
+            switch self {
+            case .all, .smart: return library.visible
+            case .favorites: return library.favorites
+            case .collection(let id): return id.isEmpty ? library.visible : library.collections[id] ?? []
+            case .device(let id): return library.devices[id] ?? []
+            }
+        }
+
         func contains(_ clip: Clip, filter: SmartFilter?, now: Date) -> Bool {
             guard !clip.deleted, let content = clip.content else { return false }
             switch self {
@@ -570,7 +581,7 @@ struct QuickSearchView: View {
         if !input.term.isEmpty && input.term != selection.completed?.term { try? await Task.sleep(for: .milliseconds(65)) }
         guard !Task.isCancelled, input == request else { return }
         selection.indexedDuringSearch.removeAll()
-        let records = model.library.visible
+        let records = input.scope.candidates(in: model.library)
         let entries = index.entries
         let filter = input.rule?.smartFilter
         var rows = await QuickSearch.results(records, matching: input.search(input.term, entries: entries),

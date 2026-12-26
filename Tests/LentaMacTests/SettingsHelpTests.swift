@@ -31,6 +31,7 @@ final class SettingsHelpTests: XCTestCase {
         ]
         XCTAssertEqual(pages.map(\.0), PreferencesView.Page.allCases)
         for (page, title) in pages {
+            let label = L10n.tr("Справка") + " · " + title
             let view = PreferencesView(model: model, auth: model.auth, page: page)
             let host = NSHostingView(rootView: view.environment(\.accessibilityEnabled, true))
             host.sizingOptions = []
@@ -43,12 +44,12 @@ final class SettingsHelpTests: XCTestCase {
             defer { window.orderOut(nil) }
             host.layoutSubtreeIfNeeded()
             if page == .general {
-                let status = try await inspectFixture(window: window, helper: helper, controls: [("AXButton", title)])
+                let status = try await inspectFixture(window: window, helper: helper, controls: [("AXButton", label)])
                 if status == 3 { throw XCTSkip("Requires an authorized native accessibility reader") }
                 XCTAssertEqual(status, 0)
             }
             try await Task.sleep(for: .milliseconds(90))
-            let button = try XCTUnwrap(button(in: host, named: title), "Help for \(page)")
+            let button = try XCTUnwrap(button(in: host, named: label), "Help for \(page)")
             XCTAssertTrue(button.responds(to: #selector(NSAccessibilityButton.accessibilityPerformPress)))
             if page == .general {
                 let previous = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))

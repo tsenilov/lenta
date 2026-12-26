@@ -99,7 +99,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
 
     public func duplicate(fingerprint: String) -> Clip? {
         fingerprints[fingerprint]?.lazy.compactMap { self.replica.clips[$0] }.max {
-            $0.lastUsed == $1.lastUsed ? $0.id.uuidString > $1.id.uuidString : $0.lastUsed < $1.lastUsed
+            $0.lastUsed == $1.lastUsed ? $0.id > $1.id : $0.lastUsed < $1.lastUsed
         }
     }
     private func index(_ clip: Clip, removing: Bool) {

@@ -208,7 +208,7 @@ struct SettingsFindField: View {
                         ForEach(Array(results.enumerated()), id: \.element.id) { offset, item in
                             Button { reveal(item) } label: {
                                 HStack(alignment: .top, spacing: 7) {
-                                    Image(systemName: icon(item.page)).frame(width: 16).foregroundStyle(.secondary)
+                                    Image(systemName: icon(item.page)).frame(width: 16).accessibilityHidden(true).foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(item.label).font(.callout).fixedSize(horizontal: false, vertical: true)
                                         Text(item.label == item.heading

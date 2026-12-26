@@ -2873,6 +2873,16 @@ import UniformTypeIdentifiers
 /// Foreground observations are hints, not proof of pasteboard ownership.
 /// Keep only the last sample, including polls with no clipboard change.
 struct ClipboardSourceGate {
+    // Bundle IDs are case-insensitive. Keep the entered spelling in preferences
+    // and normalize only the lookup set when the list changes.
+    private var cachedRules = ""
+    private var excluded = Set<String>()
+
+    static func exclusions(_ rules: String) -> Set<String> {
+        Set(rules.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty })
+    }
+
     private var previousForeground: String?
 
     mutating func applicationActivated() {
@@ -2890,11 +2900,13 @@ struct ClipboardSourceGate {
         guard changeCount != lastChange else { return false }
         // Consume even rejected changes so a later focus switch cannot revive them.
         lastChange = changeCount
-        let excluded = excludedApps.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if cachedRules != excludedApps {
+            cachedRules = excludedApps
+            excluded = Self.exclusions(excludedApps)
+        }
         guard !excluded.isEmpty else { return true }
         guard let foreground, isStable(foreground: foreground) else { return false }
-        return !excluded.contains(foreground)
+        return !excluded.contains(foreground.lowercased())
     }
 }
 

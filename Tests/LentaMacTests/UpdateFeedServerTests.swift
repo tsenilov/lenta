@@ -4,6 +4,39 @@ import XCTest
 @testable import Lenta
 
 final class UpdateFeedServerTests: XCTestCase {
+    @MainActor func testStopAndFailureCloseActiveConnectionsAndIgnoreLateCallbacks() async throws {
+        for failure in [false, true] {
+            let fixture = FeedStartupFixture()
+            let server = fixture.server()
+            defer { server.stop() }
+            let attempt = FeedStartAttempt(server)
+            await fulfillment(of: [fixture.listener.started, fixture.timeout.started], timeout: 2)
+            let state = try XCTUnwrap(fixture.listener.stateUpdateHandler)
+            state(.ready)
+            await fulfillment(of: [attempt.completed], timeout: 2)
+            let url = try XCTUnwrap(attempt.result).get()
+            let request = Data("GET \(url.path) HTTP/1.1\r\n\r\n".utf8)
+            let reading = ManualFeedConnection(), sending = ManualFeedConnection(), finished = ManualFeedConnection()
+            for client in [reading, sending, finished] { server.accept(client) }
+            reading.chunk?(Data("GET ".utf8), false)
+            sending.chunk?(request, false)
+            finished.chunk?(request, false)
+            XCTAssertTrue(String(decoding: try XCTUnwrap(sending.response), as: UTF8.self).hasPrefix("HTTP/1.1 200"))
+            finished.sent?()
+            XCTAssertEqual(finished.cancelCalls, 1)
+            if failure { state(.failed(.posix(.EIO))) } else { server.stop() }
+            await fulfillment(of: [fixture.timeout.cancelled], timeout: 2)
+            XCTAssertEqual(reading.cancelCalls, 1)
+            XCTAssertEqual(sending.cancelCalls, 1)
+            reading.chunk?(Data(request.dropFirst(4)), false)
+            sending.sent?()
+            server.stop()
+            XCTAssertNil(reading.response)
+            XCTAssertEqual(sending.cancelCalls, 1)
+            XCTAssertEqual(finished.cancelCalls, 1)
+        }
+    }
+
     @MainActor func testConcurrentStartRejectsOnlySecondAttempt() async throws {
         let fixture = FeedStartupFixture()
         let server = fixture.server()
@@ -200,4 +233,19 @@ final class UpdateFeedServerTests: XCTestCase {
             completed.fulfill()
         }
     }
+}
+
+@MainActor private final class ManualFeedConnection: UpdateFeedConnection {
+    var chunk: (@MainActor (Data?, Bool) -> Void)?
+    var sent: (@MainActor () -> Void)?
+    var response: Data?
+    private(set) var cancelCalls = 0
+
+    func start(queue: DispatchQueue) {}
+    func readChunk(_ completion: @escaping @MainActor (Data?, Bool) -> Void) { chunk = completion }
+    func respond(_ bytes: Data, completion: @escaping @MainActor () -> Void) {
+        response = bytes
+        sent = completion
+    }
+    func cancel() { cancelCalls += 1 }
 }

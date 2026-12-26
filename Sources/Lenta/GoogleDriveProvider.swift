@@ -335,17 +335,19 @@ struct SettingsSyncKey: Comparable {
     func synchronizeCollections(_ local: CollectionCatalog, device: String, cipher: any EnvelopeCipher) async throws -> CollectionCatalog {
         refreshAccount()
         var merged = local, own: DriveFile?, token: String?, ownCatalog: CollectionCatalog?, count = 0
-        let ownName = "lenta-collections-v1-" + CloudVault.identity(Data(device.utf8)) + ".bin"
+        let prefix = "lenta-collections-v1-"
+        let ownName = prefix + CloudVault.identity(Data(device.utf8)) + ".bin"
         var seenTokens = Set<String>()
         var listedIDs = Set<String>()
         repeat {
-            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains 'lenta-collections-v1-'",
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains '\(prefix)'",
                 "fields": "nextPageToken,files(id,name,version)", "pageSize": "1000"]
             if let token { query["pageToken"] = token }
             let page = try JSONDecoder().decode(Page.self, from: await request(path: "files", query: query))
             count += page.files.count
             guard count <= 1000 else { throw HistoryError.oversizedRecord }
-            for file in page.files {
+            for file in page.files where Self.hasDigestName(file.name, prefix: prefix, suffix: ".bin") ||
+                Self.hasDigestName(file.name, prefix: prefix, suffix: ".json") {
                 listedIDs.insert(file.id)
                 let bytes: Data
                 if let cached = collectionCache[file.id], cached.name == file.name, cached.version == file.version {
@@ -394,7 +396,7 @@ struct SettingsSyncKey: Comparable {
         } while token != nil
         var peers: [String: (device: SyncDevice, fileID: String)] = [:]
         var foundCurrent = false, publishedCurrent = current
-        for object in objects {
+        for object in objects where Self.hasDigestName(object.name, prefix: SyncDevice.prefix, suffix: ".json") {
             let device: SyncDevice
             if let modified = object.version ?? object.modifiedTime, let cached = deviceCache[object.id], cached.modified == modified, cached.device.filename == object.name { device = cached.device }
             else {
@@ -530,6 +532,7 @@ struct SettingsSyncKey: Comparable {
     }
     private func uploadObject(name: String, bytes: Data, description: String? = nil, retryTransient: Bool = true,
                               isEnabled: (@MainActor () -> Bool)? = nil) async throws {
+        guard location.valid else { throw HistoryError.invalidOperation }
         let boundary = "lenta-" + UUID().uuidString
         var properties: [String: Any] = ["name": name, "parents": [location.folderID ?? "appDataFolder"], "mimeType": "application/octet-stream"]
         if let description { properties["description"] = description }
@@ -563,19 +566,26 @@ struct SettingsSyncKey: Comparable {
         return try rows.compactMap { row in
             guard seen.insert(row.id).inserted else { throw HistoryError.identityCollision }
             guard row.name.hasPrefix(prefix), SettingsSyncKey(name: row.name) != nil else { return nil }
-            guard Self.validPreferenceID(row.id), let version = row.version, UInt64(version) != nil else {
+            guard Self.validDriveID(row.id), let version = row.version, UInt64(version) != nil else {
                 throw HistoryError.invalidOperation
             }
             return StorageObject(id: row.id, name: row.name, version: version)
         }
     }
 
-    private static func validPreferenceID(_ id: String) -> Bool {
+    private static func validDriveID<S: StringProtocol>(_ id: S) -> Bool {
         (1...512).contains(id.utf8.count) && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 
+    private static func hasDigestName(_ name: String, prefix: String, suffix: String) -> Bool {
+        guard name.utf8.count == prefix.utf8.count + 64 + suffix.utf8.count,
+              name.hasPrefix(prefix), name.hasSuffix(suffix) else { return false }
+        return name.utf8.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count)
+            .allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     func readSettingsSync(_ object: StorageObject) async throws -> Data {
-        guard SettingsSyncKey(name: object.name) != nil, Self.validPreferenceID(object.id) else {
+        guard SettingsSyncKey(name: object.name) != nil, Self.validDriveID(object.id) else {
             throw HistoryError.invalidOperation
         }
         let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"], maximumBytes: SettingsSyncKey.limit)
@@ -800,14 +810,22 @@ struct SettingsSyncKey: Comparable {
                          maximumBytes: Int = OperationCodec.maximumBytes,
                          oversizedSuccessError: Error = HistoryError.oversizedRecord,
                          isEnabled: (@MainActor () -> Bool)? = nil) async throws -> Data {
-        let base = upload ? "https://www.googleapis.com/upload/drive/v3/" : "https://www.googleapis.com/drive/v3/"
+        let filePrefix = "files/"
+        if path.hasPrefix(filePrefix) && !Self.validDriveID(path.dropFirst(filePrefix.count)) {
+            throw HistoryError.invalidOperation
+        }
         var query = query
         if path == "files", method == "GET", query["spaces"] == "appDataFolder", let folder = location.folderID {
+            guard location.valid else { throw HistoryError.invalidOperation }
             query["spaces"] = "drive"; query["q"] = (query["q"] ?? "trashed = false") + " and '\(folder)' in parents"
         }
-        var url = URLComponents(string: base + path)!
-        url.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        var request = URLRequest(url: url.url!)
+        var endpoint = URLComponents()
+        endpoint.scheme = "https"
+        endpoint.host = "www.googleapis.com"
+        endpoint.path = (upload ? "/upload/drive/v3/" : "/drive/v3/") + path
+        endpoint.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        guard let url = endpoint.url else { throw HistoryError.invalidOperation }
+        var request = URLRequest(url: url)
         request.httpMethod = method; request.httpBody = body
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let limit = path == "files" ? 8_000_000 : (query["alt"] == "media" ? maximumBytes : 1_000_000)

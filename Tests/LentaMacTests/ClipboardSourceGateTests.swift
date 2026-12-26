@@ -28,6 +28,17 @@ final class ClipboardSourceGateTests: XCTestCase {
         XCTAssertTrue(poll(3, allowed))
     }
 
+    func testManualRuleIgnoresCaseAndRefreshesWithoutReplayingSkippedCopy() {
+        let app = "test.invalid.Private"
+        XCTAssertFalse(poll(0, app, exclusions: ""))
+        XCTAssertFalse(poll(1, app, exclusions: "other.app\n TEST.invalid.PRIVATE "))
+        XCTAssertEqual(lastChange, 1)
+        XCTAssertFalse(poll(1, app, exclusions: ""))
+        XCTAssertTrue(poll(2, app, exclusions: ""))
+        XCTAssertTrue(poll(3, app, exclusions: "test.invalid.private.beta"))
+        XCTAssertFalse(poll(4, app))
+    }
+
     func testActivationRoundTripInvalidatesIdenticalSamples() {
         XCTAssertFalse(poll(0, allowed))
         gate.applicationActivated()

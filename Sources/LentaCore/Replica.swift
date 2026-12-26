@@ -76,19 +76,23 @@ public extension ClipContent {
         containsText(query, decode: { String(data: $0, encoding: .utf8) })
     }
 
+    internal static func sameUTF8(_ data: Data, as text: String) -> Bool {
+        text.utf8.withContiguousStorageIfAvailable({ bytes in
+            guard bytes.count == data.count else { return false }
+            if bytes.isEmpty { return true }
+            return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+                memcmp(bytes.baseAddress!, raw.baseAddress!, bytes.count) == 0
+            }
+        }) == true
+    }
+
     internal func containsText(_ query: String, decode: (Data) -> String?) -> Bool {
         func matches(_ text: String?, _ representations: [String: Data]) -> Bool {
             if let text, text.localizedStandardContains(query) { return true }
             guard let data = representations["public.utf8-plain-text"] else { return false }
             // Captured plain text often duplicates the string we just searched.
             // Compare borrowed bytes before allocating another string on every miss.
-            if let text, text.utf8.withContiguousStorageIfAvailable({ bytes in
-                guard bytes.count == data.count else { return false }
-                if bytes.isEmpty { return true }
-                return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-                    memcmp(bytes.baseAddress!, raw.baseAddress!, bytes.count) == 0
-                }
-            }) == true { return false }
+            if let text, Self.sameUTF8(data, as: text) { return false }
             guard let value = decode(data), value != text else { return false }
             return value.localizedStandardContains(query)
         }
@@ -218,7 +222,7 @@ public struct Replica: Codable, Sendable {
     }
 
     /// Origin comes from the insertion stamp, so favorites/touches from other Macs never change ownership.
-    public func history(on device: String) -> [Clip] { visible.filter { $0.content?.stamp.device == device } }
+    public func history(on device: String) -> [Clip] { visible { $0.content?.stamp.device == device } }
 
     public var visible: [Clip] { visible(matching: { _ in true }) }
 
@@ -231,7 +235,7 @@ public struct Replica: Codable, Sendable {
             return (index, clip.lastUsed)
         }.sorted { lhs, rhs in
             if lhs.date != rhs.date { return lhs.date > rhs.date }
-            return values[lhs.index].id.uuidString < values[rhs.index].id.uuidString
+            return values[lhs.index].id < values[rhs.index].id
         }
         return ordered.map { values[$0.index] }
     }

@@ -145,7 +145,7 @@ struct PreferencesView: View {
                 if item == .mouse || item == .data { Divider().padding(.vertical, 6) }
                 Button { jump = nil; finding = false; page = item } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: pageIcon(item)).frame(width: 17)
+                        Image(systemName: pageIcon(item)).frame(width: 17).accessibilityHidden(true)
                             .foregroundStyle(page == item ? style.accent : Color.secondary)
                         Text(L10n.tr(item.rawValue)).multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -413,9 +413,9 @@ struct PreferencesView: View {
             Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Войти через Google"))
         } else {
-            Link(L10n.tr("Для входа через Google установите официальную версию Ленты."),
-                 destination: URL(string: "https://github.com/tsenilov/lenta/releases/latest")!)
-                .fixedSize(horizontal: false, vertical: true)
+            Link(destination: URL(string: "https://github.com/tsenilov/lenta/releases/latest")!) {
+                PreferenceActionLabel(title: L10n.tr("Для входа через Google установите официальную версию Ленты."))
+            }
         }
     }
 
@@ -477,6 +477,7 @@ struct PreferencesView: View {
     private var deviceName: some View {
         TextField(L10n.tr("Имя этого Mac"), text: $deviceNameDraft)
             .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.tr("Имя этого Mac"))
+            .help(deviceNameDraft)
     }
 
     private var canConfigureDrive: Bool {
@@ -486,16 +487,18 @@ struct PreferencesView: View {
     @ViewBuilder private var driveDetails: some View {
         Group {
             SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
-                deviceName
-                Button(L10n.tr("Сохранить имя Mac")) {
-                    do {
-                        try model.saveDeviceName(deviceNameDraft)
-                        deviceNameDraft = model.deviceName
-                        feedback(L10n.tr("Имя сохранено."))
-                        if model.canUseGoogleDrive { Task { await model.synchronize() } }
-                    } catch { feedback(error.localizedDescription, error: true) }
-                }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
-                .settingsRow(L10n.tr("Сохранить имя Mac"))
+                VStack(alignment: .trailing, spacing: 8) {
+                    deviceName
+                    Button(L10n.tr("Сохранить имя Mac")) {
+                        do {
+                            try model.saveDeviceName(deviceNameDraft)
+                            deviceNameDraft = model.deviceName
+                            feedback(L10n.tr("Имя сохранено."))
+                            if model.canUseGoogleDrive { Task { await model.synchronize() } }
+                        } catch { feedback(error.localizedDescription, error: true) }
+                    }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
+                    .settingsRow(L10n.tr("Сохранить имя Mac"))
+                }
             }
             SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
                 if model.canUseGoogleDrive {
@@ -569,21 +572,24 @@ struct PreferencesView: View {
         SettingsCard(L10n.tr("Хранилище устройств"), icon: "externaldrive", help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
             ForEach(model.deviceStorage) { device in
                 HStack {
-                    Image(systemName: "laptopcomputer").foregroundStyle(.secondary)
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(device.name).lineLimit(1).help(device.name)
+                    Image(systemName: "laptopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(device.name).help(device.name)
+                        let count = L10n.tr("{0} зап.", arguments: [String(describing: device.count)])
+                        let size = String(format: L10n.tr("%.2f МБ"), locale: L10n.locale, Double(device.bytes) / 1_000_000)
+                        Text(count + " · " + size).monospacedDigit().font(.callout)
                         if let seen = device.lastSeen {
-                            Text(L10n.tr("Последний обмен: ") + seen.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))).font(.caption2).foregroundStyle(.secondary)
-                        } else if auth.connected { Text(L10n.tr("Время обмена неизвестно")).font(.caption2).foregroundStyle(.secondary) }
+                            Text(L10n.tr("Последний обмен: ") + seen.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))).font(.caption).foregroundStyle(.secondary)
+                        } else if auth.connected { Text(L10n.tr("Время обмена неизвестно")).font(.caption).foregroundStyle(.secondary) }
                     }
-                    Spacer()
-                    Text(L10n.tr("{0} зап.", arguments: [String(describing: device.count)])).monospacedDigit().foregroundStyle(.secondary)
-                    Text(String(format: L10n.tr("%.2f МБ"), locale: L10n.locale, Double(device.bytes) / 1_000_000)).monospacedDigit().frame(minWidth: 76, alignment: .trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if device.id != model.deviceID {
+                        let action = device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню")
                         Button {
                             do { try model.setDeviceHidden(device.id,hidden:!device.hidden) } catch { feedback(error.localizedDescription,error:true) }
                         } label: { Image(systemName:device.hidden ? "eye.slash" : "eye") }
-                        .buttonStyle(.borderless).accessibilityLabel(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню")).help(device.hidden ? L10n.tr("Вернуть в боковое меню") : L10n.tr("Скрыть из бокового меню"))
+                        .buttonStyle(.borderless).accessibilityLabel(action + " · " + device.name).help(action)
                     }
                 }
             }
@@ -799,6 +805,16 @@ struct PreferenceControl<Control: View>: View {
     @ViewBuilder var control: () -> Control
 
     var body: some View {
+        PreferenceControlLayout(title: title, control: control).settingsRow(title)
+    }
+}
+
+/// Dynamic app names are display labels only and must not become search destinations.
+struct PreferenceControlLayout<Control: View>: View {
+    let title: String
+    @ViewBuilder var control: () -> Control
+
+    var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
@@ -809,7 +825,7 @@ struct PreferenceControl<Control: View>: View {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
                 control().frame(maxWidth: .infinity, alignment: .trailing)
             }
-        }.settingsRow(title)
+        }
     }
 }
 

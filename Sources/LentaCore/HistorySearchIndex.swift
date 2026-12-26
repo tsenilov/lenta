@@ -54,7 +54,7 @@ package struct HistorySearchIndex: Sendable {
                   content.representations["public.url"] == nil,
                   value.add(content.text), value.add(content.source),
                   value.add(clip.title?.value ?? ""), value.add(recognized(clip) ?? ""),
-                  content.representations["public.utf8-plain-text"].map({ $0.elementsEqual(content.text.utf8) }) ?? true
+                  content.representations["public.utf8-plain-text"].map({ ClipContent.sameUTF8($0, as: content.text) }) ?? true
             else { return Signature(words: .init(repeating: .max)) }
             return value
         }
@@ -163,7 +163,7 @@ package struct HistorySearchIndex: Sendable {
                     comparisons += 1
                     if comparisons.isMultiple(of: 1024) { try Task.checkCancellation() }
                     if lhs.date != rhs.date { return lhs.date > rhs.date }
-                    return lhs.id.uuidString < rhs.id.uuidString
+                    return lhs.id < rhs.id
                 }
                 result = try keys.compactMap { item in
                     try Task.checkCancellation()

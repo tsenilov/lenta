@@ -6,7 +6,13 @@ import LentaCore
 
 /// Controls scroll wheel input through Quartz events.
 @MainActor final class MouseScrollController: NSObject, ObservableObject {
-    @Published var enabled = false { didSet { save(); update() } }
+    @Published var enabled = false {
+        didSet {
+            save()
+            update()
+            reconcileHealthTimer()
+        }
+    }
     @Published var reverse = true { didSet { save(); resetMotion(); update() } }
     @Published var smooth = true { didSet { save(); resetMotion(); update() } }
     @Published var response = WheelTuning.response { didSet { save(); resetMotion() } }
@@ -84,29 +90,52 @@ import LentaCore
         framePump = pump
         return pump
     }
-    deinit { inputTap?.shutdown(); framePump?.shutdown() }
+    deinit {
+        healthTimer?.invalidate()
+        inputTap?.shutdown()
+        framePump?.shutdown()
+    }
     private var clockScreen: CGDirectDisplayID?
     private var activationObserver: NSObjectProtocol?
     private var healthTimer: Timer?
+    private var started = false
     nonisolated static let marker: Int64 = 0x4C454E544153
 
     func start() {
         update()
-        guard healthTimer == nil else { return }
-        healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.update() }
-        }
-        healthTimer?.tolerance = 0.5
+        guard !started else { return }
+        started = true
+        reconcileHealthTimer()
         NotificationCenter.default.addObserver(self, selector: #selector(applicationsChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationsChanged), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationsChanged), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.enabled else { return }
                 self.resetMotion(); self.update()
             }
         }
+    }
+
+    private func reconcileHealthTimer() {
+        guard started && enabled else {
+            healthTimer?.invalidate()
+            healthTimer = nil
+            return
+        }
+        guard healthTimer == nil else { return }
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.started, self.enabled else { return }
+                self.update()
+            }
+        }
+        healthTimer?.tolerance = 0.5
+    }
+
+    private func setStatus(_ value: String) {
+        if status != value { status = value }
     }
     @objc private func applicationsChanged() { update() }
     @objc private func woke() {
@@ -116,9 +145,9 @@ import LentaCore
         update()
     }
     func update() {
-        guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); status = L10n.tr("Выключено"); return }
+        guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Выключено")); return }
         guard reverse || smooth || applicationProfiles.values.contains(where: { $0 == .reverseOnly || $0.preset?.tuning.smooth == true }) else {
-            sessionDeclined = false; declinedTap = nil; stop(); status = L10n.tr("Включите реверс или плавность"); return
+            sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Включите реверс или плавность")); return
         }
         let target: WheelInputTap.Target?
         if #available(macOS 27.3, *) {
@@ -132,14 +161,14 @@ import LentaCore
             guard let app = NSWorkspace.shared.frontmostApplication, let destination = PastePermission.Target(app) else {
                 stop()
                 // Preserve a denial while the user opens Lenta's settings.
-                if declinedTap == nil { status = L10n.tr("Прокрутка в разрешённых приложениях") }
+                if declinedTap == nil { setStatus(L10n.tr("Прокрутка в разрешённых приложениях")) }
                 return
             }
             guard !excludedBundleIDs.contains(destination.bundleID),
                   PastePermission.isAuthorized(for: destination.bundleID) else {
                 stop()
                 declinedTap = nil
-                status = L10n.tr("Прокрутка в разрешённых приложениях")
+                setStatus(L10n.tr("Прокрутка в разрешённых приложениях"))
                 return
             }
             target = WheelInputTap.Target(application: app, pid: app.processIdentifier, bundleID: destination.bundleID,
@@ -147,7 +176,7 @@ import LentaCore
             guard target != declinedTap else { return }
         } else {
             guard PastePermission.Snapshot.read().legacyAllowed else {
-                stop(); status = L10n.tr("Нужен Универсальный доступ"); return
+                stop(); setStatus(L10n.tr("Нужен Универсальный доступ")); return
             }
             target = nil
         }
@@ -175,7 +204,7 @@ import LentaCore
         }
         declinedTap = nil
         inputTap = input
-        status = L10n.tr("Работает · только колесо мыши")
+        setStatus(L10n.tr("Работает · только колесо мыши"))
         return true
     }
     private func tapUnavailable(_ target: WheelInputTap.Target?) {
@@ -183,7 +212,7 @@ import LentaCore
         // A scoped AX grant does not guarantee that this tap is permitted.
         // Wait for a change of external app or grant before retrying.
         declinedTap = target
-        status = L10n.tr("macOS не разрешила обработку колеса. Работает системная прокрутка.")
+        setStatus(L10n.tr("macOS не разрешила обработку колеса. Работает системная прокрутка."))
     }
     private var excludedBundleIDs: Set<String> {
         Set(excludedApps.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
@@ -306,11 +335,12 @@ import LentaCore
         if let inputTap { inputTap.update(inputOptions(target: inputTap.target), reset: true) }
     }
     func stopForTermination() {
+        started = false
+        reconcileHealthTimer()
         stop()
         framePump?.shutdown(); framePump = nil; clockScreen = nil
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         activationObserver = nil
-        healthTimer?.invalidate(); healthTimer = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
     }

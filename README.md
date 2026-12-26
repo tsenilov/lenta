@@ -5,7 +5,7 @@
 
 <p align="center"><a href="https://github.com/tsenilov/lenta/releases/latest"><strong>Download for Mac</strong></a> · <a href="#install">Install</a> · <a href="https://tsenilov.github.io/lenta/">Website</a> · <a href="docs/USER-GUIDE.md">User guide</a></p>
 
-<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.44">0.5.44</a> · <a href="LICENSE">GPLv3</a></p>
+<p align="center">Free · macOS 14+ · Apple Silicon &amp; Intel · <a href="https://github.com/tsenilov/lenta/releases/tag/v0.5.45">0.5.45</a> · <a href="LICENSE">GPLv3</a></p>
 
 [![Open history, find a train ticket and paste it into a note](docs/media/en/flow.webp)](https://tsenilov.github.io/lenta/#demo)
 

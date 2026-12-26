@@ -382,6 +382,7 @@ import LentaCore
 
     func verifyLiveFeed() async throws {
         guard channelEnabled else { throw LentaError.message(status) }
+        guard probeContinuation == nil else { throw LentaError.message("A Sparkle feed probe is already in progress") }
         try await withCheckedThrowingContinuation { continuation in
             probeContinuation = continuation
             probeTimeout = Task { @MainActor [weak self] in

@@ -23,6 +23,13 @@ public struct ClipFilter: Equatable, Sendable, Codable {
     }
 }
 
+private protocol ChronologicalRecord {
+    var id: UUID { get }
+    var lastUsed: Date { get }
+}
+
+extension Clip: ChronologicalRecord {}
+
 /// One immutable metadata snapshot per journal revision, shared by all sidebar,
 /// search and statistics reads. Data payloads use Swift copy-on-write storage.
 public struct LibrarySnapshot: Sendable {
@@ -32,7 +39,18 @@ public struct LibrarySnapshot: Sendable {
     public private(set) var favorites: [Clip] = []
     public private(set) var bytesByDevice: [String: Int] = [:]
     public private(set) var sources: [String: String] = [:]
-    private var sourceRecords: [String: [Clip]] = [:]
+    // A source label follows its newest card. Keep only the sort key and label.
+    private struct SourceRecord: ChronologicalRecord, Sendable {
+        let id: UUID
+        let lastUsed: Date
+        let name: String
+        init(_ clip: Clip) {
+            id = clip.id
+            lastUsed = clip.lastUsed
+            name = clip.content?.value.source ?? ""
+        }
+    }
+    private var sourceRecords: [String: [SourceRecord]] = [:]
     public init(replica: Replica) {
         visible = replica.visible
         for clip in visible {
@@ -44,7 +62,7 @@ public struct LibrarySnapshot: Sendable {
             bytesByDevice[origin, default: 0] += max(value.payloadBytes, value.text.utf8.count)
             let source = value.sourceBundleID ?? value.source
             if sources[source] == nil { sources[source] = value.source }
-            sourceRecords[source, default: []].append(clip)
+            sourceRecords[source, default: []].append(SourceRecord(clip))
         }
     }
 
@@ -54,15 +72,15 @@ public struct LibrarySnapshot: Sendable {
     public static func manualOrder(_ chronological: [Clip], saved: [UUID]) -> [Clip] {
         guard !saved.isEmpty, !chronological.isEmpty else { return chronological }
         let savedIDs = Set(saved)
-        var ranked: [UUID: Clip] = [:]
+        var ranked: [UUID: Int] = [:]
         var result: [Clip] = []
         result.reserveCapacity(chronological.count)
-        for clip in chronological {
-            if savedIDs.contains(clip.id) { ranked[clip.id] = clip }
+        for (offset, clip) in chronological.enumerated() {
+            if savedIDs.contains(clip.id) { ranked[clip.id] = offset }
             else { result.append(clip) }
         }
         for id in saved {
-            if let clip = ranked.removeValue(forKey: id) { result.append(clip) }
+            if let offset = ranked.removeValue(forKey: id) { result.append(chronological[offset]) }
             if ranked.isEmpty { break }
         }
         return result
@@ -103,20 +121,22 @@ public struct LibrarySnapshot: Sendable {
                         in: &collections[name, default: []])
             if collections[name]?.isEmpty == true { collections.removeValue(forKey: name) }
         }
+        if bytesUnchanged && old?.lastUsed == next?.lastUsed { return }
         let oldSource = old?.content.map { $0.value.sourceBundleID ?? $0.value.source }
         let nextSource = next?.content.map { $0.value.sourceBundleID ?? $0.value.source }
         for source in Set([oldSource, nextSource].compactMap { $0 }) {
-            Self.update(previous: oldSource == source ? old : nil, current: nextSource == source ? next : nil,
+            Self.update(previous: oldSource == source ? old.map(SourceRecord.init) : nil,
+                        current: nextSource == source ? next.map(SourceRecord.init) : nil,
                         in: &sourceRecords[source, default: []])
             if sourceRecords[source]?.isEmpty == true { sourceRecords.removeValue(forKey: source) }
-            sources[source] = sourceRecords[source]?.first?.content?.value.source
+            sources[source] = sourceRecords[source]?.first?.name
         }
     }
 
-    private static func update(previous: Clip?, current: Clip?, in records: inout [Clip]) {
+    private static func update<T: ChronologicalRecord>(previous: T?, current: T?, in records: inout [T]) {
         guard previous != nil || current != nil else { return }
         if let previous {
-            let index = position(previous, in: records)
+            let index = insertionIndex(previous, in: records)
             if index < records.count, records[index].id == previous.id {
                 if let current, previous.lastUsed == current.lastUsed {
                     records[index] = current; return
@@ -124,19 +144,19 @@ public struct LibrarySnapshot: Sendable {
                 records.remove(at: index)
             }
         }
-        if let current { insert(current, into: &records) }
+        if let current { records.insert(current, at: insertionIndex(current, in: records)) }
     }
     package static func position(_ clip: Clip, in records: [Clip]) -> Int {
-        let date = clip.lastUsed, id = clip.id.uuidString
+        insertionIndex(clip, in: records)
+    }
+    private static func insertionIndex<T: ChronologicalRecord>(_ clip: T, in records: [T]) -> Int {
+        let date = clip.lastUsed, id = clip.id
         var low = 0, high = records.count
         while low < high {
             let mid = low + (high - low) / 2, candidate = records[mid]
-            if candidate.lastUsed > date || (candidate.lastUsed == date && candidate.id.uuidString < id) { low = mid + 1 }
+            if candidate.lastUsed > date || (candidate.lastUsed == date && candidate.id < id) { low = mid + 1 }
             else { high = mid }
         }
         return low
-    }
-    private static func insert(_ clip: Clip, into records: inout [Clip]) {
-        records.insert(clip, at: position(clip, in: records))
     }
 }

@@ -140,6 +140,39 @@ final class LocalizedMediaTests: XCTestCase {
                           size: NSSize(width: 1130, height: 330), dark: false)
     }
 
+    @MainActor func testReviewSettings() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["LENTA_REVIEW_SETTINGS"] == "1", [.ru, .en].contains(L10n.language) else { return }
+        guard let home = env["CFFIXED_USER_HOME"], !home.isEmpty,
+              home != env["HOME"]
+        else { throw XCTSkip("Use an isolated CFFIXED_USER_HOME for settings review") }
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let lastSeen = Date(timeIntervalSince1970: 1_767_268_800)
+        let peer = SyncDevice(id: "settings-preview-peer", name: L10n.language == .en ? "Another test Mac" : "Другой тестовый Mac", lastSeen: lastSeen)
+        try LocalSecretStore(directory: root.appendingPathComponent("Local"))
+            .set(JSONEncoder().encode([peer]), account: "devices")
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "settings-preview",
+                             testVersion: try MediaBuild.load().version)
+        model.deviceName = L10n.language == .en ? "Test Mac with a long name for the storage layout" : "Тестовый Mac с длинным именем для проверки хранилища"
+        model.lastSyncedAt = lastSeen
+        let profiles = model.mouse.applicationProfiles
+        defer { model.mouse.applicationProfiles = profiles }
+        model.mouse.applicationProfiles = ["org.example.preview.application.with.a.long.profile.name": .reverseOnly]
+        let output = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("dist/qa")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        for (page, name) in [(PreferencesView.Page.mouse, "mouse"), (.sync, "sync"), (.data, "data")] {
+            for width in [620, 800] {
+                let file = "review-\(L10n.language.rawValue)-\(name)-\(width).png"
+                try await capture(PreferencesView(model: model, auth: model.auth, page: page),
+                                  to: output.appendingPathComponent(file),
+                                  size: NSSize(width: CGFloat(width), height: 980), dark: false)
+            }
+        }
+    }
+
     @MainActor func testGoogleSignInPreview() async throws {
         guard [.en, .ru].contains(L10n.language) else { return }
         _ = NSApplication.shared

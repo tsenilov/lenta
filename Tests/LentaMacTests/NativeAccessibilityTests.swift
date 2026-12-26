@@ -54,7 +54,7 @@ final class NativeAccessibilityTests: XCTestCase {
         let privacy = PreferencesView(model: model, auth: model.auth, page: .privacy)
         try await inspect(privacy, name: "privacy", helper: helper, expecting: [
             ("AXCheckBox|AXSwitch", L10n.tr("Находить текст внутри изображений")),
-            ("AXButton", L10n.tr("Поиск по фотографиям"))
+            ("AXButton", L10n.tr("Справка") + " · " + L10n.tr("Поиск по фотографиям"))
         ])
         let sync = PreferencesView(model: model, auth: model.auth, page: .sync)
         try await inspect(sync, name: "sync", helper: helper, expecting: [

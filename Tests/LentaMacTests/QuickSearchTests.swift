@@ -21,6 +21,29 @@ final class QuickSearchTests: XCTestCase {
         XCTAssertEqual(KeyboardShortcuts(defaults: defaults).custom, keys.custom)
     }
 
+    func testScopedCandidatesPreserveGlobalOrderAndResultLimit() async {
+        var local = Replica(device: "mac"), remote = Replica(device: "other")
+        for i in 0..<240 {
+            let id = UUID()
+            let content = ClipContent(kind: .text, text: "hit", source: "Test", deviceName: "Mac",
+                                      copiedAt: Date(timeIntervalSince1970: Double(i / 3)), fingerprint: String(i))
+            if i.isMultiple(of: 2) { local.make(.insert(content), clipID: id) }
+            else { local.apply(remote.make(.insert(content), clipID: id)) }
+            if i.isMultiple(of: 3) { local.make(.favorite(true), clipID: id) }
+            if i.isMultiple(of: 4) { local.make(.collection("saved"), clipID: id) }
+        }
+        let library = LibrarySnapshot(replica: local)
+        let search = AppModel.TextSearch(query: "hit", recognized: [:])
+        let scopes: [QuickSearch.Scope] = [.all, .favorites, .device("other"), .collection("saved"), .collection("gone")]
+        for scope in scopes {
+            let candidates = scope.candidates(in: library)
+            XCTAssertEqual(candidates.map(\.id), library.visible.filter { scope.contains($0, filter: nil, now: Date()) }.map(\.id))
+            let actual = await QuickSearch.results(candidates, matching: search, scope: scope)
+            let expected = await QuickSearch.results(library.visible, matching: search, scope: scope)
+            XCTAssertEqual(actual.map(\.id), expected.map(\.id))
+        }
+    }
+
     func testAcrossDevicesWithNamesAndOnlyFreshOCR() async {
         var local = Replica(device: "mac"), remote = Replica(device: "other")
         let scan = UUID(), note = UUID()
