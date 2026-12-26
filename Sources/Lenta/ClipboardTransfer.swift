@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import UniformTypeIdentifiers
 import LentaCore
 
@@ -126,6 +127,37 @@ import LentaCore
 /// Plaintext is materialized only for an explicit drag, on destination demand.
 /// The receiving application may read asynchronously after the drop completes.
 final class DragExportFile: @unchecked Sendable {
+    private static let directoryPrefix = "LentaDrag-"
+    private static let lifetime: TimeInterval = 600
+    typealias ExpiryScheduler = (TimeInterval, @escaping @Sendable () -> Void) -> Void
+
+    private struct ExportDirectory: Equatable, Sendable {
+        let url: URL
+        let device: dev_t
+        let inode: ino_t
+        let created: Date
+
+        init?(_ url: URL) {
+            let name = url.lastPathComponent
+            let prefix = DragExportFile.directoryPrefix
+            guard name.hasPrefix(prefix), let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
+                  name == prefix + id.uuidString else { return nil }
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_uid == geteuid(),
+                  (info.st_mode & S_IFMT) == S_IFDIR, (info.st_mode & 0o7777) == 0o700 else { return nil }
+            self.url = url
+            device = info.st_dev
+            inode = info.st_ino
+            created = Date(timeIntervalSince1970: TimeInterval(info.st_birthtimespec.tv_sec)
+                           + TimeInterval(info.st_birthtimespec.tv_nsec) / 1e9)
+        }
+
+        func remove() {
+            guard ExportDirectory(url) == self else { return }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     let name: String
     private let data: Data
     private let lock = NSLock()
@@ -140,22 +172,30 @@ final class DragExportFile: @unchecked Sendable {
     func url() throws -> URL {
         lock.lock(); defer { lock.unlock() }
         if let cached, FileManager.default.fileExists(atPath: cached.path) { return cached }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LentaDrag-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(Self.directoryPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent(name)
         do { try data.write(to: url, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
         catch { try? FileManager.default.removeItem(at: directory); throw error }
         cached = url
-        DispatchQueue.global().asyncAfter(deadline: .now() + 600) { try? FileManager.default.removeItem(at: directory) }
+        if let export = ExportDirectory(directory) {
+            Self.scheduleExpiry(Self.lifetime) { export.remove() }
+        }
         return url
     }
-    static func removeExpired() {
-        let root = FileManager.default.temporaryDirectory
-        for url in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey, .isDirectoryKey, .isSymbolicLinkKey])) ?? [] {
-            guard url.lastPathComponent.hasPrefix("LentaDrag-"), UUID(uuidString: String(url.lastPathComponent.dropFirst(10))) != nil,
-                  let meta = try? url.resourceValues(forKeys: [.creationDateKey, .isDirectoryKey, .isSymbolicLinkKey]), meta.isDirectory == true, meta.isSymbolicLink != true,
-                  let date = meta.creationDate, Date().timeIntervalSince(date) > 600 else { continue }
-            try? FileManager.default.removeItem(at: url)
+
+    private static func scheduleExpiry(_ delay: TimeInterval, action: @escaping @Sendable () -> Void) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay, execute: action)
+    }
+
+    static func resumeExpiry(in root: URL = FileManager.default.temporaryDirectory, now: Date = Date(),
+                             schedule: ExpiryScheduler = scheduleExpiry) {
+        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        for url in entries {
+            guard let export = ExportDirectory(url) else { continue }
+            let remaining = lifetime - max(0, now.timeIntervalSince(export.created))
+            if remaining <= 0 { export.remove() }
+            else { schedule(remaining) { export.remove() } }
         }
     }
 }

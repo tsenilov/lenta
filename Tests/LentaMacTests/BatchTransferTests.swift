@@ -5,6 +5,39 @@ import LentaCore
 @testable import Lenta
 
 final class DragExportExpiryTests: XCTestCase {
+    func testRestartResumesExpiryWithoutRemovingFilesEarlyOrDeletingReplacements() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let now = Date()
+        func directory(_ name: String, age: TimeInterval) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            try manager.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try manager.setAttributes([.creationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+            return url
+        }
+        let expired = try directory("LentaDrag-" + UUID().uuidString, age: 601)
+        let recent = try directory("LentaDrag-" + UUID().uuidString, age: 250)
+        let replaced = try directory("LentaDrag-" + UUID().uuidString, age: 210)
+        let unrelated = try directory("User folder", age: 900)
+        var scheduled: [(delay: TimeInterval, action: @Sendable () -> Void)] = []
+        DragExportFile.resumeExpiry(in: root, now: now) { delay, action in scheduled.append((delay, action)) }
+        XCTAssertFalse(manager.fileExists(atPath: expired.path))
+        XCTAssertTrue(manager.fileExists(atPath: recent.path))
+        XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+        XCTAssertEqual(scheduled.count, 2)
+        let actions = scheduled.sorted { $0.delay < $1.delay }
+        XCTAssertEqual(try XCTUnwrap(actions.first).delay, 350, accuracy: 1)
+
+        try manager.removeItem(at: replaced)
+        _ = try directory(replaced.lastPathComponent, age: 0)
+        for action in actions { action.action() }
+        XCTAssertFalse(manager.fileExists(atPath: recent.path))
+        XCTAssertTrue(manager.fileExists(atPath: replaced.path))
+        XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+    }
+
     func testConcurrentReadersReuseRematerializedExport() async throws {
         let manager = FileManager.default
         let bytes = Data([0x4c, 0x00, 0xff])

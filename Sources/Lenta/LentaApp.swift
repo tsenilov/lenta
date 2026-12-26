@@ -78,7 +78,6 @@ final class ClipboardPanel: NSPanel {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DragExportFile.removeExpired()
         if !waitedForPreviousInstance,
            let index = CommandLine.arguments.firstIndex(of: "--wait-for-process"), CommandLine.arguments.indices.contains(index + 1),
            let pid = Int32(CommandLine.arguments[index + 1]), pid != ProcessInfo.processInfo.processIdentifier,
@@ -192,6 +191,7 @@ final class ClipboardPanel: NSPanel {
                 Darwin.exit(1)
             }
         }
+        DispatchQueue.global(qos: .utility).async { DragExportFile.resumeExpiry() }
         NSApp.setActivationPolicy(.accessory)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = LentaBrand.menuImage
