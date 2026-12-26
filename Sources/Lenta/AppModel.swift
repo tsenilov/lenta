@@ -940,7 +940,11 @@ import UniformTypeIdentifiers
         } catch { self.error = L10n.tr("Массовое действие остановлено. Уже сохранённые изменения остаются, выделение сохранено: ") + error.localizedDescription }
     }
     @Published var excludedApps = "" {
-        didSet { if excludedApps != oldValue { invalidateCaptures() } }
+        didSet {
+            guard excludedApps != oldValue else { return }
+            if oldValue.isEmpty { captureSource.applicationActivated() }
+            invalidateCaptures()
+        }
     }
     @Published private(set) var driveLocation = DriveLocation.hidden
     @Published private(set) var sharedFolderNeedsConsent = false
@@ -1436,10 +1440,7 @@ import UniformTypeIdentifiers
         switch next {
         case .poll:
             captureTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.captureWakeup == .poll else { return }
-                    await self.captureAsync(polling: true)
-                }
+                MainActor.assumeIsolated { self?.pollClipboard() }
             }
             captureTimer?.tolerance = 0.05
         case .resume(let deadline):
@@ -1456,6 +1457,21 @@ import UniformTypeIdentifiers
             RunLoop.main.add(timer, forMode: .default)
         case nil:
             break
+        }
+    }
+
+    private func pollClipboard() {
+        guard captureWakeup == .poll else { return }
+        // Exclusions still sample the foreground on idle ticks. Without
+        // rules, version and queue state are enough to skip the work.
+        if excludedApps.isEmpty, pauseUntil == nil {
+            let version = pasteboard.changeCount
+            if version == lastChange,
+               sequenceSelectionID == nil || version == selectionPasteboardVersion { return }
+        }
+        Task { @MainActor [weak self] in
+            guard let self, self.captureWakeup == .poll else { return }
+            await self.captureAsync(polling: true)
         }
     }
 
