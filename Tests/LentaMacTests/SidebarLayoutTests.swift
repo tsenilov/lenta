@@ -45,10 +45,26 @@ final class SidebarLayoutTests: XCTestCase {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for compact in [false, true] {
                 model.sidebarCollapsed = compact
-                try await Task.sleep(nanoseconds: 350_000_000)
-                host.layoutSubtreeIfNeeded()
-                let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first { $0.identifier?.rawValue == "lenta.sidebar.navigation" })
-                let destinations = descendants(host).compactMap { $0 as? ClipDropView }
+                let clock = ContinuousClock()
+                let deadline = clock.now + .seconds(2)
+                var scrolls: [NSScrollView] = []
+                var destinations: [ClipDropView] = []
+                repeat {
+                    try await Task.sleep(for: .milliseconds(30))
+                    host.layoutSubtreeIfNeeded()
+                    let views = descendants(host)
+                    scrolls = views.compactMap { $0 as? NSScrollView }.filter { $0.identifier?.rawValue == "lenta.sidebar.navigation" }
+                    destinations = views.compactMap { $0 as? ClipDropView }
+                    // Both layouts are present during the SwiftUI transition.
+                    if scrolls.count == 1, let scroll = scrolls.first,
+                       scroll.frame.width > 0, (scroll.frame.width < 100) == compact,
+                       destinations.count == 20, destinations.allSatisfy({ $0.enclosingScrollView === scroll }) { break }
+                } while clock.now < deadline
+                let state = "dark=\(dark), compact=\(compact)"
+                XCTAssertEqual(scrolls.count, 1, state)
+                let scroll = try XCTUnwrap(scrolls.first, state)
+                XCTAssertGreaterThan(scroll.frame.width, 0, state)
+                XCTAssertEqual(scroll.frame.width < 100, compact, state)
                 XCTAssertEqual(destinations.count, 20, "History, favorites and all collections must stay in the same document")
                 XCTAssertTrue(destinations.allSatisfy { $0.enclosingScrollView === scroll }, "History/favorites must scroll together with the other destinations")
                 XCTAssertEqual(scroll.scrollerStyle, expectedScrollerStyle)

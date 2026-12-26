@@ -22,7 +22,7 @@ struct PreferencesView: View {
     @State private var retention = RetentionSelection()
     @State private var settingsQuery = ""
     @State private var jump: SettingsDestination.Jump?
-    @State private var availableRows = Set<SettingsDestination.Row>()
+    @State private var availableRows: [Page: Set<SettingsDestination.Row>] = [:]
     @FocusState private var finding: Bool
 
     var body: some View {
@@ -70,12 +70,19 @@ struct PreferencesView: View {
     // Only the rows currently rendered can receive the highlight.
     private var destination: SettingsDestination? {
         guard var target = jump?.target, target.page == page else { return nil }
-        if let row = target.rowID, !availableRows.contains(row) { target.row = nil }
+        if let row = target.rowID, availableRows[page]?.contains(row) != true { target.row = nil }
         return target
     }
 
+    private struct ScrollRequest: Equatable {
+        let jump: SettingsDestination.Jump
+        let row: SettingsDestination.Row?
+    }
+
     private var detailPane: some View {
-        ScrollViewReader { reader in
+        let renderedPage = page
+        let request = jump.map { ScrollRequest(jump: $0, row: destination?.rowID) }
+        return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     Text(L10n.tr(page.rawValue))
@@ -95,24 +102,26 @@ struct PreferencesView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
                     .background(ThinScrollbars(identifier: "lenta.settings.content", mouse: model.mouse))
             }
-            .onPreferenceChange(SettingsRowsKey.self) { availableRows = $0 }
+            .onPreferenceChange(SettingsRowsKey.self) { availableRows[renderedPage] = $0 }
             .environment(\.settingsHighlight, destination)
             .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
             .onAppear { if page == .general { model.refreshClipboardAccess() } }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if page == .general { model.refreshClipboardAccess() }
             }
-            .task(id: jump) {
-                guard let ticket = jump, ticket.target.page == page else { return }
+            // A new page can report its rows after the first layout pass.
+            // Repeat the scroll if the destination resolves from heading to row.
+            .task(id: request) {
+                guard let request, request.jump.target.page == page else { return }
                 await Task.yield()
-                guard !Task.isCancelled, jump == ticket else { return }
-                if let row = destination?.rowID {
+                guard !Task.isCancelled, jump == request.jump, destination?.rowID == request.row else { return }
+                if let row = request.row {
                     reader.scrollTo(row, anchor: .center)
                 } else {
-                    reader.scrollTo(ticket.target.heading, anchor: .top)
+                    reader.scrollTo(request.jump.target.heading, anchor: .top)
                 }
                 try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled, jump == ticket { jump = nil }
+                if !Task.isCancelled, jump == request.jump { jump = nil }
             }
         }
     }
@@ -120,6 +129,7 @@ struct PreferencesView: View {
     private func reveal(_ target: SettingsDestination) {
         settingsQuery = ""
         finding = false
+        if target.page != page { availableRows[target.page] = nil }
         page = target.page
         jump = .init(target: target)
     }
@@ -741,6 +751,7 @@ struct PreferencesView: View {
 
     private func reconnectGoogle() {
         guard auth.configured, !googleBusy, !model.temporaryStorage else { return }
+        jump = nil
         page = .sync
         message = ""
         Task {
