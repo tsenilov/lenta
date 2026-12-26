@@ -21,6 +21,10 @@ struct PreferencesView: View {
     @State private var keyboardError: (action: ShortcutAction, message: String)?
     @State private var retention = RetentionSelection()
     @State private var settingsQuery = ""
+    @State private var joiningProtectedGroup = false
+    @State private var protectedGroupCode = ""
+    @State private var pendingProtectedRemoval: CloudTrustV2.Device?
+    @State private var confirmingProtectedRemoval = false
     @State private var jump: SettingsDestination.Jump?
     @State private var availableRows: [Page: Set<SettingsDestination.Row>] = [:]
     @FocusState private var finding: Bool
@@ -573,10 +577,88 @@ struct PreferencesView: View {
     private var synchronization: some View {
         VStack(alignment: .leading, spacing: 16) {
             drivePreferences
+            if auth.connected { protectedDrivePreferences }
             sharedSettings
             driveDetails.disabled(auth.signingIn || model.reconnectingGoogleDrive)
             deviceStorage
         }
+    }
+
+    private var protectedDrivePreferences: some View {
+        SettingsCard(L10n.tr("Защищённая синхронизация"), icon: "lock.shield", help:
+            L10n.tr("Google Drive доставляет зашифрованные записи и подтверждения отзыва. Каждое устройство прекращает отправку отключённому Mac и подтверждает смену ключа. Офлайн-устройства подтвердят переход после подключения.")) {
+            if let state = model.protectedSyncState {
+                caption(L10n.tr("Код группы"))
+                Text(state.group.uuidString).font(.caption.monospaced()).textSelection(.enabled)
+                ForEach(state.trusted, id: \.id) { device in
+                    HStack {
+                        Text(protectedDeviceLabel(device))
+                        Spacer()
+                        Button(L10n.tr("Отозвать доступ"), role: .destructive) {
+                            pendingProtectedRemoval = device
+                            confirmingProtectedRemoval = true
+                        }
+                        .disabled(googleBusy)
+                    }
+                }
+                ForEach(state.candidates) { peer in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(protectedDeviceLabel(peer.device))
+                            if let fingerprint = peer.fingerprint {
+                                Text(fingerprint).font(.caption.monospaced()).textSelection(.enabled)
+                            }
+                        }
+                        Spacer()
+                        if peer.request == nil {
+                            Button(L10n.tr("Предложить сопряжение")) {
+                                Task { await model.proveProtectedPairing(peer) }
+                            }.disabled(googleBusy)
+                        } else {
+                            Button(L10n.tr("Код совпадает")) {
+                                Task { await model.approveProtectedPeer(peer) }
+                            }.disabled(googleBusy)
+                        }
+                    }
+                }
+                if state.pending > 0 {
+                    caption(L10n.tr("Ожидают подтверждения: {0}", arguments: [String(state.pending)]))
+                } else if state.confirmed > 0 {
+                    caption(L10n.tr("Все известные устройства подтвердили отзыв."))
+                }
+            } else if joiningProtectedGroup {
+                TextField(L10n.tr("Код группы"), text: $protectedGroupCode)
+                    .textFieldStyle(.roundedBorder)
+                PreferenceActions {
+                    Button(L10n.tr("Подключиться к группе")) {
+                        guard let group = UUID(uuidString: protectedGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+                        joiningProtectedGroup = false
+                        Task { await model.activateProtectedSync(group: group) }
+                    }.disabled(googleBusy || UUID(uuidString: protectedGroupCode.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+                    Button(L10n.tr("Отмена")) { joiningProtectedGroup = false }
+                }
+            } else {
+                PreferenceActions {
+                    Button(L10n.tr("Создать защищённую группу")) {
+                        Task { await model.activateProtectedSync(group: UUID()) }
+                    }
+                    Button(L10n.tr("Подключиться к группе")) { joiningProtectedGroup = true }
+                }.disabled(googleBusy || !model.canUseGoogleDrive)
+            }
+        }
+        .confirmationDialog(L10n.tr("Отозвать доступ?"), isPresented: $confirmingProtectedRemoval,
+                            presenting: pendingProtectedRemoval) { device in
+            Button(L10n.tr("Отозвать доступ"), role: .destructive) {
+                Task { await model.revokeProtectedPeer(device) }
+            }
+        } message: { _ in
+            Text(L10n.tr("Отозванный Mac сохранит уже скачанные данные. Лента покажет, какие устройства прекратили отправку новых записей."))
+        }
+    }
+
+    private func protectedDeviceLabel(_ device: CloudTrustV2.Device) -> String {
+        if let name = model.deviceStorage.first(where: { $0.id == device.historyDeviceID })?.name { return name }
+        return "Mac " + device.id.prefix(4).map { String(format: "%02X", $0) }.joined()
     }
 
     private var deviceStorage: some View {

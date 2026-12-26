@@ -5,6 +5,12 @@ public struct SyncReport: Equatable, Sendable {
     public var uploaded: Int
     public var pending: Int
     public var journalCount: Int
+    package init(downloaded: Int, uploaded: Int, pending: Int, journalCount: Int) {
+        self.downloaded = downloaded
+        self.uploaded = uploaded
+        self.pending = pending
+        self.journalCount = journalCount
+    }
     static let compactionThreshold = 18_000
     public var largeJournal: Bool { journalCount >= Self.compactionThreshold }
 }
@@ -355,6 +361,11 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         for operation in operations { try accept(operation) }
         // Replayed operations can already be committed while physical cleanup is pending.
         try compact()
+    }
+
+    /// Commits an operation after the caller has verified its sender and scope.
+    package func importAuthenticatedOperation(_ operation: HistoryOperation) async throws {
+        try await acceptAsync(operation)
     }
 
     /// Retry pending physical cleanup. Keep IDs queued until their discard succeeds.

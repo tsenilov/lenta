@@ -63,8 +63,12 @@ struct GoogleTokens: Codable {
     private(set) var generation = UUID()
     private var accountChecked = false
     var revisionScope: String? {
-        guard accountChecked, let binding = try? secrets.get("google-account-binding") else { return nil }
+        guard accountChecked, let binding = try? checkedBinding() else { return nil }
         return CloudVault.identity(binding)
+    }
+    func publicationGate() throws -> CloudPublicationGate {
+        guard let account = revisionScope else { throw HistoryError.invalidOperation }
+        return try CloudPublicationGate(store: secrets, account: account)
     }
     static let scope = "https://www.googleapis.com/auth/drive.appdata"
     private static let signOutMarker = "google-signed-out"

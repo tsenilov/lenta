@@ -13,6 +13,9 @@ public struct CollectionCatalog: Codable, Equatable, Sendable {
     public var theme: LentaTheme { appearance.flatMap { LentaTheme(rawValue: $0.value) } ?? .system }
     public internal(set) var organization: LibraryOrganization?
     public var clock: UInt64 = 0
+    // Local receive state only. No entry is copied into a source snapshot,
+    // merged from archives, or created by v1 synchronization.
+    private var receivedSourceClocks: [String: UInt64]?
 
     public mutating func setTheme(_ theme: LentaTheme, device: String) throws {
         guard theme.rawValue != (appearance?.value ?? LentaTheme.system.rawValue) else { return }
@@ -24,7 +27,7 @@ public struct CollectionCatalog: Codable, Equatable, Sendable {
     }
 
     public init() {}
-    private enum CodingKeys: String, CodingKey { case colors, removed, displayNames, ordering, clock, appearance, organization }
+    private enum CodingKeys: String, CodingKey { case colors, removed, displayNames, ordering, clock, appearance, organization, receivedSourceClocks }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         colors = try c.decodeIfPresent([String: Register<Int>].self, forKey: .colors) ?? [:]
@@ -32,6 +35,12 @@ public struct CollectionCatalog: Codable, Equatable, Sendable {
         displayNames = try c.decodeIfPresent([String: Register<String>].self, forKey: .displayNames) ?? [:]
         ordering = try c.decodeIfPresent(Register<[String]>.self, forKey: .ordering)
         clock = try c.decodeIfPresent(UInt64.self, forKey: .clock) ?? 0
+        receivedSourceClocks = try c.decodeIfPresent([String: UInt64].self, forKey: .receivedSourceClocks)
+        if let receipts = receivedSourceClocks {
+            guard receipts.count <= 1000, receipts.allSatisfy({
+                (1...128).contains($0.key.utf8.count) && $0.value > 0 && $0.value <= clock
+            }) else { throw HistoryError.invalidOperation }
+        }
         organization = try c.decodeIfPresent(LibraryOrganization.self, forKey: .organization)
         try organization?.validate(clock: clock)
         appearance = try c.decodeIfPresent(Register<String>.self, forKey: .appearance)
@@ -42,6 +51,79 @@ public struct CollectionCatalog: Codable, Equatable, Sendable {
                   stamp.counter > 0, stamp.counter <= clock, stamp.counter < UInt64.max - 2,
                   !stamp.device.isEmpty, stamp.device.utf8.count <= 128 else { throw HistoryError.invalidOperation }
         }
+    }
+
+    /// Project a merged catalog onto one authenticated writer. Ordinary collection
+    /// IDs contain their original names, even after a local rename or removal.
+    public func sourceSnapshot(for device: String, includeAppearance: Bool = true) throws -> Self {
+        guard (1...128).contains(device.utf8.count) else { throw HistoryError.invalidOperation }
+        func owns(_ stamp: Stamp) -> Bool { stamp.device.utf8.elementsEqual(device.utf8) }
+        var result = Self()
+        result.colors = colors.filter { owns($0.value.stamp) }
+        result.displayNames = displayNames.filter { result.colors[$0.key] != nil && owns($0.value.stamp) }
+        result.removed = removed.filter { result.colors[$0.key] != nil && owns($0.value.stamp) }
+        // A mixed order cannot be truncated under the original immutable stamp.
+        if let ordering, owns(ordering.stamp), ordering.value.allSatisfy({ result.colors[$0] != nil }) {
+            result.ordering = ordering
+        }
+        if includeAppearance, let appearance, owns(appearance.stamp) { result.appearance = appearance }
+        if let local = organization?.sourceSnapshot(for: device) {
+            result.organization = local.organization
+            result.clock = local.clock
+        }
+        result.clock = max(result.clock, result.ordering?.stamp.counter ?? 0, result.appearance?.stamp.counter ?? 0)
+        for item in result.colors.values { result.clock = max(result.clock, item.stamp.counter) }
+        for item in result.removed.values { result.clock = max(result.clock, item.stamp.counter) }
+        for item in result.displayNames.values { result.clock = max(result.clock, item.stamp.counter) }
+        guard result.clock <= clock else { throw HistoryError.invalidOperation }
+        var check = Self()
+        try check.merge(result)
+        return result
+    }
+
+    /// Supply the independently verified writer identity, never an ID from the payload.
+    public func validateSource(_ device: String) throws {
+        guard try sourceSnapshot(for: device) == self else { throw HistoryError.invalidOperation }
+    }
+
+    public func canonicalSourceData(for device: String) throws -> Data {
+        try validateSource(device)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.userInfo[LibraryOrganization.sourceEncoding] = true
+        return try encoder.encode(self)
+    }
+
+    public mutating func mergeSource(_ incoming: Self, from device: String, includeAppearance: Bool = true) throws {
+        try incoming.validateSource(device)
+        guard incoming.clock > 0, incoming.clock >= (receivedSourceClocks?[device] ?? 0) else { return }
+        var selected = incoming
+        if !includeAppearance { selected.appearance = nil }
+        // Names are IDs in legacy catalogs. Do not let an independent writer
+        // change another owner's collection merely by choosing the same name.
+        for id in incoming.colors.keys {
+            if let owner = colors[id], owner.stamp.device != device {
+                selected.colors[id] = nil
+                selected.displayNames[id] = nil
+                selected.removed[id] = nil
+            } else {
+                // Preserve local overrides for a collection received from this writer.
+                if let label = displayNames[id], label.stamp.device != device { selected.displayNames[id] = nil }
+                if let flag = removed[id], flag.stamp.device != device { selected.removed[id] = nil }
+            }
+        }
+        if let order = selected.ordering, order.value.contains(where: { selected.colors[$0] == nil }) {
+            selected.ordering = nil
+        }
+        if let ordering, ordering.stamp.device != device { selected.ordering = nil }
+        if let organization { selected.organization?.preserveOtherWriters(in: organization, from: device) }
+        var next = self
+        try next.merge(selected)
+        var receipts = receivedSourceClocks ?? [:]
+        receipts[device] = incoming.clock
+        guard receipts.count <= 1000 else { throw HistoryError.oversizedRecord }
+        next.receivedSourceClocks = receipts
+        self = next
     }
 
     /// Old local catalogs and portable backups may repeat an ID in the order.

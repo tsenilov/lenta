@@ -19,17 +19,35 @@ import LentaCore
         for attempt in 0...1 {
             try Task.checkCancellation()
             let (_, response) = try await exchange(start)
-            guard response.statusCode == 200,
-                  let raw = response.value(forHTTPHeaderField: "Location"),
-                  let url = URL(string: raw), url.scheme == "https", url.host == "www.googleapis.com",
-                  url.port == nil || url.port == 443, url.user == nil, url.password == nil, url.fragment == nil,
-                  url.path == "/upload/drive/v3/files", url.query?.isEmpty == false else {
-                throw URLError(.badServerResponse)
-            }
+            guard let url = sessionURL(response) else { throw URLError(.badServerResponse) }
             if try await transfer(bytes, to: url, exchange: exchange) { return }
             // Only a definitely incomplete, expired upload may start over.
             if attempt == 1 { throw GoogleDriveFailure(statusCode: 404, body: Data()) }
         }
+    }
+
+    static func sessionURL(_ response: HTTPURLResponse) -> URL? {
+        guard response.statusCode == 200,
+              let raw = response.value(forHTTPHeaderField: "Location"),
+              let url = URL(string: raw), url.scheme == "https", url.host == "www.googleapis.com",
+              url.port == nil || url.port == 443, url.user == nil, url.password == nil, url.fragment == nil,
+              url.path == "/upload/drive/v3/files", url.query?.isEmpty == false else { return nil }
+        return url
+    }
+
+    static func isIntermediate(_ request: URLRequest, _ response: HTTPURLResponse) -> Bool {
+        if request.httpMethod == "POST" { return sessionURL(response) != nil }
+        guard request.httpMethod == "PUT", response.statusCode == 308,
+              response.value(forHTTPHeaderField: "Location") == nil,
+              let next = try? acknowledged(response), let range = request.value(forHTTPHeaderField: "Content-Range"),
+              range.hasPrefix("bytes ") else { return false }
+        let parts = range.dropFirst(6).split(separator: "/")
+        guard parts.count == 2, let total = Int(parts[1]), total > 0, next <= total else { return false }
+        if parts[0] == "*" { return true }
+        let sent = parts[0].split(separator: "-")
+        guard sent.count == 2, let start = Int(sent[0]), let end = Int(sent[1]),
+              start >= 0, end >= start, end < total else { return false }
+        return (start...end + 1).contains(next)
     }
 
     private static func acknowledged(_ response: HTTPURLResponse) throws -> Int {

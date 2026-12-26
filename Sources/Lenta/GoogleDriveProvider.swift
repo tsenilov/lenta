@@ -55,6 +55,8 @@ struct SettingsSyncKey: Comparable {
         var id: String; var name: String; var description: String?; var modifiedTime: String?
         var version: String?; var sha256Checksum: String?
         var parents: [String]?; var trashed: Bool?
+        var spaces: [String]?
+        var size: String?
         var validVersion: String? {
             guard let version, let number = Int64(version), number > 0, String(number) == version else { return nil }
             return version
@@ -84,6 +86,7 @@ struct SettingsSyncKey: Comparable {
     private struct Page: Decodable {
         var files: [DriveFile]
         var nextPageToken: String?
+        var incompleteSearch: Bool?
 
         func nextToken(seen: inout Set<String>) throws -> String? {
             try Task.checkCancellation()
@@ -531,18 +534,20 @@ struct SettingsSyncKey: Comparable {
         try await uploadObject(name: name, bytes: ciphertext, retryTransient: false)
     }
     private func uploadObject(name: String, bytes: Data, description: String? = nil, retryTransient: Bool = true,
+                              protectedPublication: ProtectedDriveTransport.Publication? = nil,
                               isEnabled: (@MainActor () -> Bool)? = nil) async throws {
         guard location.valid else { throw HistoryError.invalidOperation }
         let boundary = "lenta-" + UUID().uuidString
         var properties: [String: Any] = ["name": name, "parents": [location.folderID ?? "appDataFolder"], "mimeType": "application/octet-stream"]
         if let description { properties["description"] = description }
+        if let protectedPublication { properties["id"] = protectedPublication.intent.id }
         let metadata = try JSONSerialization.data(withJSONObject: properties)
         if bytes.count > 5_000_000 {
             let generation = auth.generation
             try await DriveResumableUpload.send(metadata: metadata, bytes: bytes) { request in
                 let part = request.httpMethod == "PUT"
                 return try await self.send(request, limit: 1_000_000, retryTransient: !part && retryTransient,
-                                           uploadGeneration: generation, isEnabled: isEnabled)
+                                           uploadGeneration: generation, protectedPublication: protectedPublication, isEnabled: isEnabled)
             }
             return
         }
@@ -552,7 +557,8 @@ struct SettingsSyncKey: Comparable {
         body += bytes
         body += Data("\r\n--\(boundary)--\r\n".utf8)
         _ = try await request(path: "files", query: ["uploadType": "multipart", "fields": "id"],
-            method: "POST", body: body, contentType: "multipart/related; boundary=\(boundary)", upload: true, retryTransient: retryTransient, isEnabled: isEnabled)
+            method: "POST", body: body, contentType: "multipart/related; boundary=\(boundary)", upload: true, retryTransient: retryTransient,
+            protectedPublication: protectedPublication, isEnabled: isEnabled)
     }
 
     func settingsSyncObjects() async throws -> [StorageObject] {
@@ -809,6 +815,7 @@ struct SettingsSyncKey: Comparable {
                          contentType: String? = nil, upload: Bool = false, retryTransient: Bool = true,
                          maximumBytes: Int = OperationCodec.maximumBytes,
                          oversizedSuccessError: Error = HistoryError.oversizedRecord,
+                         protectedPublication: ProtectedDriveTransport.Publication? = nil,
                          isEnabled: (@MainActor () -> Bool)? = nil) async throws -> Data {
         let filePrefix = "files/"
         if path.hasPrefix(filePrefix) && !Self.validDriveID(path.dropFirst(filePrefix.count)) {
@@ -830,14 +837,20 @@ struct SettingsSyncKey: Comparable {
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let limit = path == "files" ? 8_000_000 : (query["alt"] == "media" ? maximumBytes : 1_000_000)
         return try await send(request, limit: limit, retryTransient: retryTransient,
-                              oversizedSuccessError: oversizedSuccessError, isEnabled: isEnabled).0
+                              oversizedSuccessError: oversizedSuccessError,
+                              protectedPublication: protectedPublication, isEnabled: isEnabled).0
     }
 
     private func send(_ template: URLRequest, limit: Int, retryTransient: Bool,
                       oversizedSuccessError: Error = HistoryError.oversizedRecord,
-                      uploadGeneration: UUID? = nil, isEnabled: (@MainActor () -> Bool)? = nil) async throws -> (Data, HTTPURLResponse) {
+                      uploadGeneration: UUID? = nil, protectedPublication: ProtectedDriveTransport.Publication? = nil,
+                      isEnabled: (@MainActor () -> Bool)? = nil) async throws -> (Data, HTTPURLResponse) {
         let generation = uploadGeneration ?? auth.generation
+        let mutating = !["GET", "HEAD"].contains(template.httpMethod ?? "GET")
+        let guarded = mutating && (tokenOverride == nil || protectedPublication != nil)
+        let account = guarded ? auth.revisionScope : nil
         func checkAccount() throws {
+            if guarded, account == nil || auth.revisionScope != account { throw CancellationError() }
             try Task.checkCancellation()
             guard auth.generation == generation, isEnabled?() != false else { throw CancellationError() }
         }
@@ -853,11 +866,40 @@ struct SettingsSyncKey: Comparable {
             let token = try await authorizationToken()
             try checkAccount()
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (data, response) = try await http.data(for: request, maximumBytes: limit,
-                sameOriginOnly: uploadGeneration != nil, allowRedirects: uploadGeneration == nil,
-                oversizedSuccessError: oversizedSuccessError)
+            let gate = guarded ? try auth.publicationGate() : nil
+            let ticket: CloudPublicationGate.Ticket?
+            if let protectedPublication {
+                ticket = try gate?.beginWrite(protectedPublication.intent)
+                protectedPublication.rejected = false
+                protectedPublication.dispatched = true
+            } else {
+                ticket = try gate?.beginLegacyWrite()
+            }
+            let data: Data
+            let reply: HTTPURLResponse
+            do {
+                let strict = uploadGeneration != nil || protectedPublication != nil
+                let result = try await http.data(for: request, maximumBytes: limit,
+                    sameOriginOnly: strict, allowRedirects: !strict, oversizedSuccessError: oversizedSuccessError)
+                guard let response = result.1 as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                (data, reply) = (result.0, response)
+            } catch {
+                if let ticket { try gate?.markUnknown(ticket) }
+                if protectedPublication != nil { throw ProtectedDriveTransport.Failure.unconfirmed }
+                throw error
+            }
+            let http = reply
+            if let ticket {
+                let incomplete = uploadGeneration != nil && DriveResumableUpload.isIntermediate(request, http)
+                try gate?.finish(ticket, statusCode: http.statusCode, resumableIncomplete: incomplete)
+                if let protectedPublication {
+                    protectedPublication.rejected = CloudPublicationGate.definitivelyRejected(statusCode: http.statusCode)
+                    guard (200...201).contains(http.statusCode) || incomplete || protectedPublication.rejected else {
+                        throw ProtectedDriveTransport.Failure.unconfirmed
+                    }
+                }
+            }
             try checkAccount()
-            guard let http = response as? HTTPURLResponse else { throw LentaError.message(L10n.tr("Нет ответа Google Drive.")) }
             // Only the upload protocol can decide whether a PUT needs a status query.
             if uploadGeneration != nil, request.httpMethod == "PUT", http.statusCode != 401 {
                 return (data, http)
@@ -867,7 +909,7 @@ struct SettingsSyncKey: Comparable {
                 return (data, http)
             }
             let failure = GoogleDriveFailure(statusCode: http.statusCode, body: data)
-            if failure.requiresReauthorization, tokenOverride == nil {
+            if failure.requiresReauthorization, tokenOverride == nil, protectedPublication == nil {
                 if !refreshedAuthorization {
                     refreshedAuthorization = true
                     _ = try await auth.refreshAfterUnauthorized(token, scope: scope)
@@ -883,5 +925,108 @@ struct SettingsSyncKey: Comparable {
             }
             throw failure
         }
+    }
+}
+
+extension GoogleDriveProvider {
+    var protectedAccount: String? { auth.revisionScope }
+    var protectedGeneration: UUID { auth.generation }
+
+    func protectedGate() throws -> CloudPublicationGate { try auth.publicationGate() }
+
+    func reserveProtectedID(enabled: @escaping @MainActor () -> Bool) async throws -> String {
+        struct Generated: Decodable { let ids: [String]; let space: String }
+        let space = location.folderID == nil ? "appDataFolder" : "drive"
+        let bytes = try await request(path: "files/generateIds", query: ["count": "1", "space": space,
+                                      "type": "files", "fields": "ids,space"], retryTransient: false, isEnabled: enabled)
+        let result = try JSONDecoder().decode(Generated.self, from: bytes)
+        guard result.space == space, result.ids.count == 1, let id = result.ids.first, Self.validDriveID(id) else {
+            throw HistoryError.corruptRecord
+        }
+        return id
+    }
+
+    private static let protectedFields = "id,name,trashed,parents,spaces,version,sha256Checksum,size"
+
+    private func checkedProtectedFile(_ file: DriveFile, limit: Int) throws -> RemoteObject {
+        let space = location.folderID == nil ? "appDataFolder" : "drive"
+        guard file.trashed == false, file.spaces == [space], Self.validDriveID(file.id),
+              location.folderID.map({ file.parents == [$0] }) ?? true,
+              let version = file.validVersion, let sha = file.sha256Checksum,
+              Self.hasDigestName(sha, prefix: "", suffix: ""), let value = file.size,
+              let size = Int(value), size > 0, String(size) == value else { throw HistoryError.corruptRecord }
+        guard size <= limit else { throw HistoryError.oversizedRecord }
+        return RemoteObject(id: file.id, name: file.name, revision: version, sha256: sha)
+    }
+
+    func protectedObjects(prefix: String, limit: Int, maximumBytes: Int,
+                          enabled: @escaping @MainActor () -> Bool) async throws -> [RemoteObject] {
+        guard location.valid, prefix.hasPrefix("lenta-v2-"), prefix.count <= 100,
+              Self.validDriveID(prefix), limit <= 30_000 else { throw HistoryError.invalidOperation }
+        var result: [RemoteObject] = []
+        var tokens = Set<String>(), ids = Set<String>(), names = Set<String>()
+        var token: String?
+        repeat {
+            var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains '\(prefix)'",
+                         "fields": "incompleteSearch,nextPageToken,files(\(Self.protectedFields))", "pageSize": "1000"]
+            if let token { query["pageToken"] = token }
+            let bytes = try await request(path: "files", query: query, isEnabled: enabled)
+            let page = try JSONDecoder().decode(Page.self, from: bytes)
+            guard page.incompleteSearch != true, page.files.count <= 1000, result.count + page.files.count <= limit,
+                  tokens.count < 64 else { throw HistoryError.oversizedRecord }
+            for row in page.files {
+                guard row.name.hasPrefix(prefix), row.name.utf8.count <= 250, names.insert(row.name).inserted,
+                      ids.insert(row.id).inserted else { throw HistoryError.identityCollision }
+                result.append(try checkedProtectedFile(row, limit: maximumBytes))
+            }
+            token = try page.nextToken(seen: &tokens)
+        } while token != nil
+        return result
+    }
+
+    func protectedRead(_ object: RemoteObject, limit: Int,
+                       enabled: @escaping @MainActor () -> Bool) async throws -> Data {
+        guard location.valid, Self.validDriveID(object.id), let digest = object.sha256 else {
+            throw HistoryError.invalidOperation
+        }
+        let bytes = try await request(path: "files/\(object.id)", query: ["alt": "media"],
+                                      maximumBytes: limit, isEnabled: enabled)
+        guard CloudVault.identity(bytes) == digest else { throw HistoryError.corruptRecord }
+        return bytes
+    }
+
+    func protectedUpload(_ publication: ProtectedDriveTransport.Publication, data: Data,
+                         enabled: @escaping @MainActor () -> Bool) async throws {
+        let intent = publication.intent
+        guard Self.validDriveID(intent.id), intent.name.hasPrefix("lenta-v2-\(intent.scope)-"),
+              CloudVault.identity(data) == intent.sha256 else { throw HistoryError.invalidOperation }
+        try await uploadObject(name: intent.name, bytes: data, retryTransient: false,
+                               protectedPublication: publication, isEnabled: enabled)
+    }
+
+    func protectedVerify(_ intent: CloudPublicationGate.Intent, limit: Int, recovering: Bool,
+                         enabled: @escaping @MainActor () -> Bool) async throws -> Bool {
+        guard Self.validDriveID(intent.id), intent.name.hasPrefix("lenta-v2-\(intent.scope)-") else {
+            throw HistoryError.invalidOperation
+        }
+        let metadata: Data
+        do {
+            metadata = try await request(path: "files/\(intent.id)", query: ["fields": Self.protectedFields],
+                                         retryTransient: false, isEnabled: enabled)
+        } catch let failure as GoogleDriveFailure where recovering && failure.statusCode == 404 {
+            // Only a missing metadata record can release an unsubmitted reservation.
+            // A missing media response is ambiguous even after a matching listing.
+            guard enabled(), try !auth.publicationGate().hasPendingWrite() else { throw failure }
+            return false
+        }
+        let file = try JSONDecoder().decode(DriveFile.self, from: metadata)
+        let object = try checkedProtectedFile(file, limit: limit)
+        guard object.id == intent.id, object.name == intent.name, object.sha256 == intent.sha256 else {
+            throw HistoryError.identityCollision
+        }
+        _ = try await protectedRead(object, limit: limit, enabled: enabled)
+        guard enabled() else { throw CancellationError() }
+        try auth.publicationGate().reconcile(intent)
+        return true
     }
 }

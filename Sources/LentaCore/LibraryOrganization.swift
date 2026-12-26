@@ -46,6 +46,49 @@ public struct LibraryOrganization: Codable, Equatable, Sendable {
     // Each sender owns its recent deliveries, so concurrent senders cannot erase one another.
     private var outgoing: [String: Register<[CardDelivery]>] = [:]
 
+    static let sourceEncoding = CodingUserInfoKey(rawValue: "org.lenta.catalog.source")!
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(seen, forKey: .seen)
+        try fields.encode(outgoing, forKey: .outgoing)
+        // Swift encodes non-string dictionary keys as alternating array
+        // elements. JSONEncoder.sortedKeys alone cannot stabilize these.
+        if encoder.userInfo[Self.sourceEncoding] as? Bool == true {
+            func write<T: Encodable>(_ map: [UUID: T], _ key: CodingKeys) throws {
+                var pairs = fields.nestedUnkeyedContainer(forKey: key)
+                for (id, value) in map.sorted(by: { $0.key < $1.key }) {
+                    try pairs.encode(id)
+                    try pairs.encode(value)
+                }
+            }
+            try write(rules, .rules)
+            try write(pins, .pins)
+        } else {
+            try fields.encode(rules, forKey: .rules)
+            try fields.encode(pins, forKey: .pins)
+        }
+    }
+
+    // Keep an author's progress even after their last rule or pin was deleted.
+    // An absent entry removes only that author's older registers during merge.
+    func sourceSnapshot(for device: String) -> (organization: Self, clock: UInt64)? {
+        guard let progress = seen.first(where: { $0.key.utf8.elementsEqual(device.utf8) })?.value else { return nil }
+        var result = Self()
+        result.seen = [device: progress]
+        result.rules = rules.filter { $0.value.stamp.device.utf8.elementsEqual(device.utf8) }
+        result.pins = pins.filter { $0.value.stamp.device.utf8.elementsEqual(device.utf8) }
+        result.outgoing = outgoing.filter {
+            $0.key.utf8.elementsEqual(device.utf8) && $0.value.stamp.device.utf8.elementsEqual(device.utf8)
+        }
+        return (result, progress)
+    }
+
+    mutating func preserveOtherWriters(in existing: Self, from device: String) {
+        rules = rules.filter { existing.rules[$0.key].map { $0.stamp.device == device } ?? true }
+        pins = pins.filter { existing.pins[$0.key].map { $0.stamp.device == device } ?? true }
+    }
+
     public func smartCollection(id: UUID) -> SmartCollection? { rules[id]?.value }
     public func smartCollectionStamp(id: UUID) -> Stamp? { rules[id]?.stamp }
     public var smartCollections: [SmartCollection] {

@@ -65,6 +65,23 @@ struct SettingsSnapshot: Codable {
     }
     static let maximumBytes = 4_000_000
 
+    mutating func applyProtectedFields(_ preferences: SharedPreferences) {
+        panelPercent = preferences.panelPercent
+        sidebarCollapsed = preferences.sidebarCollapsed
+        theme = preferences.theme.rawValue
+        excludedApps = preferences.excludedApps
+        mouseReverse = preferences.mouseReverse
+        mouseSmooth = preferences.mouseSmooth
+        mouseResponse = preferences.mouseResponse
+        mouseSpeed = preferences.mouseSpeed
+        mouseMinimumStep = preferences.mouseMinimumStep
+        mouseAcceleratesSeries = preferences.mouseAcceleratesSeries
+        mouseExcluded = preferences.mouseExcluded
+        shortcuts = preferences.shortcuts
+        collectionsByName = preferences.collectionsByName
+        automaticUpdates = preferences.automaticUpdates
+    }
+
     private static func checkSize(_ data: Data) throws {
         guard data.count <= maximumBytes else { throw LentaError.message(L10n.tr("Файл настроек слишком большой.")) }
     }

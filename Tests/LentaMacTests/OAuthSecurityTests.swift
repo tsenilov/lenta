@@ -15,6 +15,21 @@ private final class OAuthTestHTTP: URLProtocol {
     override func stopLoading() {}
 }
 final class OAuthSecurityTests: XCTestCase {
+    @MainActor func testRevisionScopeCannotFollowAChangedOrMissingBinding() throws {
+        let store = MemorySecretStore()
+        let auth = GoogleOAuth(loadSavedCredentials: false, secrets: store)
+        try auth.completeAccountAuthorization(GoogleTokens(accessToken: "fixture", refreshToken: "fixture",
+            expiresAt: Date().addingTimeInterval(3600)), accountID: "original")
+        let scope = try XCTUnwrap(auth.revisionScope)
+        try store.set(Data("different".utf8), account: "google-account-binding")
+        XCTAssertNil(auth.revisionScope)
+        XCTAssertThrowsError(try auth.publicationGate())
+        try store.remove("google-account-binding")
+        XCTAssertNil(auth.revisionScope)
+        try store.set(Data("original".utf8), account: "google-account-binding")
+        XCTAssertEqual(auth.revisionScope, scope)
+    }
+
     @MainActor func testSuccessfulCallbackRepliesAndClosesTheListener() async throws {
         let receiver = LoopbackReceiver(expectedState: "qa-state")
         defer { receiver.cancel() }

@@ -41,7 +41,8 @@ struct CloudVault: RevisionScopedCipher {
         return try Vault(rawKey: key.withUnsafeBytes { Data($0) })
     }
     @MainActor static func prepare(localKey: Data, pairingKey: P256.KeyAgreement.PrivateKey,
-                                   provider: any AutomaticSyncProvider, approvedPeers: Set<String>? = nil) async throws -> CloudVault {
+                                   provider: any AutomaticSyncProvider, approvedPeers: Set<String>? = nil,
+                                   allowPublishing: Bool = true) async throws -> CloudVault {
         let drive = provider as? GoogleDriveProvider
         // A missing approval decision must never enable automatic Google Drive enrollment.
         if drive != nil && approvedPeers == nil { throw HistoryError.invalidOperation }
@@ -101,7 +102,7 @@ struct CloudVault: RevisionScopedCipher {
                previousBundle == raw { continue }
             own.envelopes[recipient] = try wrapper.seal(bundle)
         }
-        if previous == nil || bundleChanged || previous?.envelopes != own.envelopes {
+        if allowPublishing && (previous == nil || bundleChanged || previous?.envelopes != own.envelopes) {
             try await provider.uploadKey(name: name(publicKey), bytes: JSONEncoder().encode(own))
         }
         var vault = try CloudVault(raw: raw)
