@@ -18,8 +18,8 @@ import Darwin
     }
     /// An unreadable intent must be treated as pending, never as permission to
     /// remove the only rollback directory or continue writing through an old session.
-    static func recoveryRequired(store: any SecretStore) -> Bool {
-        do { return try store.get("restore-pending") != nil } catch { return true }
+    static func recoveryRequired(store: any SecretStore, generation: JournalGeneration = .original) -> Bool {
+        do { return try store.get(generation.restoreAccount) != nil } catch { return true }
     }
     private static func validStagingName(_ name: String) -> Bool {
         name.hasPrefix("Journal-restore-") && UUID(uuidString:String(name.dropFirst(16))) != nil
@@ -40,12 +40,12 @@ import Darwin
             return nil
         }
     }
-    static func recover(local: URL, store: any SecretStore) throws {
-        guard let bytes = try store.get("restore-pending") else { return }
+    static func recover(local: URL, store: any SecretStore, generation: JournalGeneration = .original) throws {
+        guard let bytes = try store.get(generation.restoreAccount) else { return }
         guard bytes.count <= maximumIntentBytes else { throw LentaError.message(L10n.tr("Повреждена запись восстановления.")) }
         let intent = try JSONDecoder().decode(Intent.self, from: bytes)
         guard validStagingName(intent.stagingName) else { throw LentaError.message(L10n.tr("Недопустимая папка восстановления.")) }
-        let live = local.appendingPathComponent("Journal"), staged = local.appendingPathComponent(intent.stagingName)
+        let live = local.appendingPathComponent(generation.rawValue), staged = local.appendingPathComponent(intent.stagingName)
         let expectedMarker = Data(intent.id.uuidString.utf8)
         // The marker moves with the incoming journal across RENAME_SWAP. Establish
         // which side holds it before committing metadata or discarding a directory.
@@ -58,20 +58,20 @@ import Darwin
         try write(installed ? intent.catalog : intent.oldCatalog, account:"collections",store:store)
         try write(installed ? intent.devices : intent.oldDevices, account:"devices",store:store)
         do {
-            try store.remove("restore-pending")
+            try store.remove(generation.restoreAccount)
         } catch {
             // The remove may already have taken effect. Without the intent a
             // reverse swap would strand the new metadata beside the old journal.
-            guard try store.get("restore-pending") == nil else { throw error }
+            guard try store.get(generation.restoreAccount) == nil else { throw error }
         }
         // Only the exact authenticated staging identity is eligible for cleanup.
         try? FileManager.default.removeItem(at:staged)
         try? FileManager.default.removeItem(at:live.appendingPathComponent(marker))
     }
-    static func commit(staged: URL, local: URL, catalog: Data, devices: Data, store: any SecretStore) throws {
-        let live = local.appendingPathComponent("Journal")
+    static func commit(staged: URL, local: URL, catalog: Data, devices: Data, store: any SecretStore, generation: JournalGeneration = .original) throws {
+        let live = local.appendingPathComponent(generation.rawValue)
         guard validStagingName(staged.lastPathComponent), staged.deletingLastPathComponent().standardizedFileURL == local.standardizedFileURL else { throw LentaError.message(L10n.tr("Папка восстановления находится вне хранилища.")) }
-        guard try store.get("restore-pending") == nil else { throw HistoryError.corruptRecord }
+        guard try store.get(generation.restoreAccount) == nil else { throw HistoryError.corruptRecord }
         // A completed restore can leave its marker behind if cleanup was interrupted.
         // Remove that file before it can move to the rollback side of the next swap.
         if let previous = try readMarker(in: live) {
@@ -83,18 +83,18 @@ import Darwin
         let encodedIntent = try JSONEncoder().encode(intent)
         guard encodedIntent.count <= maximumIntentBytes else { throw HistoryError.oversizedRecord }
         try Data(intent.id.uuidString.utf8).write(to:staged.appendingPathComponent(marker),options:.atomic)
-        try store.set(encodedIntent,account:"restore-pending")
+        try store.set(encodedIntent,account:generation.restoreAccount)
         guard renamex_np(live.path,staged.path,UInt32(RENAME_SWAP)) == 0 else {
             let error = NSError(domain:NSPOSIXErrorDomain,code:Int(errno))
-            try recover(local:local,store:store); throw error
+            try recover(local:local,store:store,generation:generation); throw error
         }
-        do { try recover(local:local,store:store) }
+        do { try recover(local:local,store:store,generation:generation) }
         catch {
             // On a synchronous metadata failure restore the old directory. If a
             // second failure prevents rollback, leave the intent for startup.
-            guard (try? store.get("restore-pending")) == encodedIntent else { throw UnconfirmedSwap() }
+            guard (try? store.get(generation.restoreAccount)) == encodedIntent else { throw UnconfirmedSwap() }
             guard renamex_np(live.path,staged.path,UInt32(RENAME_SWAP)) == 0 else { throw LentaError.message(L10n.tr("Восстановление требует перезапуска. Оба журнала сохранены.")) }
-            try recover(local:local,store:store); throw error
+            try recover(local:local,store:store,generation:generation); throw error
         }
     }
 }

@@ -14,6 +14,11 @@ The app checks ownership and rejects symbolic links and hard-linked local keys.
 Another program running with your user permissions can access both data and key.
 Full-disk encryption remains an operating-system setting.
 
+When an upgrade separates the journal and Drive keys, Lenta verifies a new
+local journal before opening it. The original encrypted journal stays on the
+Mac as a recovery copy of the pre-upgrade state. History deletion and
+retention apply to the active journal.
+
 Spotlight search is optional and disabled by default on each Mac. Choose the scope before enabling it. Lenta adds limited card text, titles, link text and enabled OCR results from
 the selected scope to a protected Core Spotlight index on this Mac. Apple
 manages that system index. The index does not sync through Lenta or iCloud.

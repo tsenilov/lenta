@@ -55,9 +55,10 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
 - The local journal uses AES-256-GCM. The key is stored in the same user's private
   directory. This does not defend against malware running with that user's rights
   or a compromised operating system.
-- Newly initialized profiles generate an independent journal key and cloud seed.
-  Existing profiles using the shared key format keep their original keys for
-  compatibility until the encrypted journal and cloud history can be migrated.
+- The active journal uses a key separate from the seed used for Drive. On
+  upgrade, Lenta verifies the journal under a new local key before switching
+  to it. The original encrypted journal remains on the Mac for recovery.
+  The existing cloud seed continues to read and write the current Drive data.
 - Google Drive receives encrypted clipboard payloads. In both hidden and selected
   folders, approve only matching device codes on both Macs. Approvals are local
   to the account, storage location and this Mac’s pairing key. Previously observed

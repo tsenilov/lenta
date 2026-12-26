@@ -1399,14 +1399,6 @@ import UniformTypeIdentifiers
         pauseUntil != nil || !recordingDefaults.bool(forKey: "recordingEnabled")
     }
 
-    private func prepareStorage() throws -> (LocalSecretStore, URL, HistoryKeys, Vault) {
-        let store = try LocalSecretStore(directory: localDirectory)
-        try ArchiveRestoreTransaction.recover(local:localDirectory,store:store)
-        let journalDirectory = localDirectory.appendingPathComponent("Journal", isDirectory: true)
-        let keys = try store.historyKeys()
-        return (store, journalDirectory, keys, try Vault(rawKey: keys.journalKey))
-    }
-
     private enum CapturePhase { case stopped, startup, running }
     private enum CaptureWakeup: Equatable { case poll, resume(Date) }
     private var capturePhase = CapturePhase.stopped
@@ -1550,7 +1542,11 @@ import UniformTypeIdentifiers
             finishStartupObservation()
         }
         do {
-            let (store, directory, keys, cipher) = try prepareStorage()
+            let store = try LocalSecretStore(directory: localDirectory)
+            let migration = try store.prepareJournal()
+            let keys = try await migration.openAsync()
+            let directory = localDirectory.appendingPathComponent(keys.journalName, isDirectory: true)
+            let cipher = try Vault(rawKey: keys.journalKey)
             let ocr = textIndex.prepareStore(store)
             defer { ocr.cancel() }
             let result = try await HistorySession.open(device: emptyReplica.device, directory: directory, cipher: cipher)
@@ -1577,7 +1573,10 @@ import UniformTypeIdentifiers
         // Keep this check and the snapshot of the temporary session on the same actor turn.
         guard !hasPendingWrites else { return false }
         do {
-            let (store, journalDirectory, keys, nextVault) = try prepareStorage()
+            let store = try LocalSecretStore(directory: localDirectory)
+            let keys = try store.prepareJournal().open()
+            let journalDirectory = localDirectory.appendingPathComponent(keys.journalName, isDirectory: true)
+            let nextVault = try Vault(rawKey: keys.journalKey)
             let journal = try EncryptedFileJournal(directory: journalDirectory, cipher: nextVault)
             let loaded = try HistorySession(device: emptyReplica.device, journal: journal, cipher: nextVault)
             if temporaryStorage, let session {
@@ -2917,13 +2916,14 @@ import UniformTypeIdentifiers
         guard !archiveBusy, !syncing, !changingDriveLocation, !temporaryStorage, fatalError == nil, let rawKey else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена и проверьте локальное хранилище.")) }
         archiveBusy = true; archiveStatus = L10n.tr("Проверяем архив и готовим объединённую историю…")
         defer { archiveBusy = false }
-        let before = revision, live = localDirectory.appendingPathComponent("Journal"), cipher = try Vault(rawKey:rawKey)
+        guard let generation = historyKeys?.generation else { throw HistoryError.corruptRecord }
+        let before = revision, live = localDirectory.appendingPathComponent(generation.rawValue), cipher = try Vault(rawKey:rawKey)
         do {
             let prepared = try await PortableBackupFile.stage(from:url,password:password,existingDirectory:live,localKey:rawKey,purgedIDs:replica.purgedOperationIDs)
             var keepStaging = false
             defer {
                 // A failed transaction may require this exact directory at startup.
-                if !keepStaging && !ArchiveRestoreTransaction.recoveryRequired(store:secrets) { try? FileManager.default.removeItem(at:prepared.directory) }
+                if !keepStaging && !ArchiveRestoreTransaction.recoveryRequired(store:secrets, generation:generation) { try? FileManager.default.removeItem(at:prepared.directory) }
             }
             try Task.checkCancellation()
             guard before == revision else { throw LentaError.message(L10n.tr("История изменилась во время подготовки. Рабочие записи сохранены; повторите восстановление после паузы записи.")) }
@@ -2937,9 +2937,9 @@ import UniformTypeIdentifiers
             // Authenticate every local envelope and apply purges in staging before exchange.
             do { _ = try HistorySession(device:deviceID,journal:EncryptedFileJournal(directory:prepared.directory,cipher:cipher),cipher:cipher) }
             do {
-                try ArchiveRestoreTransaction.commit(staged:prepared.directory,local:localDirectory,catalog:JSONEncoder().encode(catalog),devices:JSONEncoder().encode(mergedDevices),store:secrets)
+                try ArchiveRestoreTransaction.commit(staged:prepared.directory,local:localDirectory,catalog:JSONEncoder().encode(catalog),devices:JSONEncoder().encode(mergedDevices),store:secrets,generation:generation)
             } catch {
-                keepStaging = error is ArchiveRestoreTransaction.UnconfirmedSwap || ArchiveRestoreTransaction.recoveryRequired(store:secrets)
+                keepStaging = error is ArchiveRestoreTransaction.UnconfirmedSwap || ArchiveRestoreTransaction.recoveryRequired(store:secrets, generation:generation)
                 if keepStaging {
                     let message = L10n.tr("Восстановление требует перезапуска. Журналы сохранены.")
                     fatalError = message; paused = true

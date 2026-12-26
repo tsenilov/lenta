@@ -169,7 +169,11 @@ final class EncryptedHistoryStartupTests: XCTestCase {
         XCTAssertEqual(model.replica.clips[temporaryID]?.content?.value, temporaryContent)
         XCTAssertEqual(model.textIndex.entries[savedID]?.text, "Saved OCR")
         XCTAssertEqual(try Data(contentsOf: originalFile), originalBytes)
-        XCTAssertEqual(try journal.load().count, 2)
+        XCTAssertEqual(try journal.load().count, 1, "The original journal stays intact for recovery")
+        let keys = try store.historyKeys()
+        let active = try EncryptedFileJournal(directory: local.appendingPathComponent(keys.journalName),
+                                              cipher: Vault(rawKey: keys.journalKey))
+        XCTAssertEqual(try active.load().count, 2)
     }
 
     @MainActor func testOpenEncryptedHistoryAndBuildFirstSnapshot() throws {
@@ -256,7 +260,7 @@ extension EncryptedHistoryStartupTests {
         XCTAssertEqual(recovered.cloudSeed, original.cloudSeed)
     }
 
-    @MainActor func testLegacyHistoryKeepsItsOriginalSharedKeyAndCiphertext() throws {
+    @MainActor func testLegacyKeyInspectionAloneDoesNotCommitMigration() throws {
         let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: local) }
         let store = try LocalSecretStore(directory: local)

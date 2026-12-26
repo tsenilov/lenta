@@ -16,23 +16,40 @@ import LentaCore
     func remove(_ account: String) throws { values.removeValue(forKey: account) }
 }
 
+enum JournalGeneration: String, Sendable {
+    case original = "Journal"
+    case migrated = "Journal-v3"
+
+    // A previous client inspects restore-pending before decoding its key.
+    // Keep restore intents for the migrated journal out of its namespace.
+    var restoreAccount: String { self == .original ? "restore-pending" : "restore-pending-v3" }
+}
+
 /// One authenticated record prevents partial initialization or a missing seed
 /// from silently turning a new profile into a legacy one.
-struct HistoryKeys {
+struct HistoryKeys: Sendable {
     let journalKey: Data
     let cloudSeed: Data
 
-    fileprivate init(record: Data) throws {
+    let originalInventory: Data?
+    var generation: JournalGeneration { originalInventory == nil ? .original : .migrated }
+    var journalName: String { generation.rawValue }
+
+    init(record: Data) throws {
         if record.count == 32 {
-            // Existing v1 profiles may already have shared their journal key.
-            // Keeping them readable is not a migration or a revocation.
+            // Only JournalMigration may open a legacy journal with this key.
+            originalInventory = nil
             journalKey = record
             cloudSeed = record
             return
         }
-        guard record.count == 65, record.first == 2 else { throw HistoryError.corruptRecord }
+        switch (record.first, record.count) {
+        case (2, 65): originalInventory = nil
+        case (3, 97): originalInventory = Data(record.suffix(32))
+        default: throw HistoryError.corruptRecord
+        }
         journalKey = Data(record.dropFirst().prefix(32))
-        cloudSeed = Data(record.suffix(32))
+        cloudSeed = Data(record.dropFirst(33).prefix(32))
         guard journalKey != cloudSeed else { throw HistoryError.corruptRecord }
     }
 }
@@ -93,6 +110,14 @@ struct HistoryKeys {
         return keys
     }
 
+    func prepareJournal() throws -> JournalMigration {
+        let keys = try historyKeys()
+        let other: JournalGeneration = keys.generation == .original ? .migrated : .original
+        guard try get(other.restoreAccount) == nil else { throw HistoryError.corruptRecord }
+        try ArchiveRestoreTransaction.recover(local: directory, store: self, generation: keys.generation)
+        return JournalMigration(local: directory, master: cipher)
+    }
+
     private func url(_ account: String) throws -> URL {
         guard !account.isEmpty, account.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
             throw LentaError.message(L10n.tr("Недопустимое имя локального секрета."))
@@ -141,7 +166,7 @@ struct HistoryKeys {
 
 // Validate the opened object before reading or adjusting permissions. This
 // prevents accidental links and permission leaks, not same-user malware.
-private enum PrivateFile {
+enum PrivateFile {
     static var failure: LentaError { .message(L10n.tr("Недопустимый файл локального секрета.")) }
 
     static func secure(_ fd: Int32) throws {
@@ -228,7 +253,7 @@ final class StagedSecret: Sendable {
 
     deinit { _ = unlink(temp.path) }
 
-    @MainActor func publish(createOnly: Bool = false) throws {
+    func publish(createOnly: Bool = false) throws {
         guard renamex_np(temp.path, destination.path, createOnly ? UInt32(RENAME_EXCL) : 0) == 0 else {
             throw PrivateFile.failure
         }
