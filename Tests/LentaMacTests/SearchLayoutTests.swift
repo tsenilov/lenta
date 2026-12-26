@@ -233,6 +233,31 @@ final class SearchLayoutTests: XCTestCase {
         XCTAssertNil(model.layoutAlternative)
     }
 
+    @MainActor func testSwitchingBetweenGlobalAndFavoriteSearchKeepsHitsInTheRightScope() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
+        let model = AppModel(testDirectory: home, pasteboard: board, deviceID: "scope-cache", updateChannelEnabled: false)
+        var ids: [UUID] = []
+        for number in 0...256 {
+            let id = UUID(), text = "Scoped result \(number)"
+            let content = ClipContent(kind: .text, text: text, source: "Fixture", deviceName: "Test",
+                copiedAt: Date(timeIntervalSince1970: Double(number)), fingerprint: text)
+            XCTAssertTrue(model.change(.insert(content), clip: id))
+            ids.append(id)
+        }
+        XCTAssertTrue(model.change(.favorite(true), clip: ids[0]))
+        model.openSection("Избранное")
+        XCTAssertEqual(model.library.visible.count, ids.count)
+        model.query = "Scoped result"
+        for favoritesOnly in [false, true, false, true] {
+            model.searchCurrentSection(favoritesOnly)
+            for _ in 0..<300 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.searching)
+            XCTAssertEqual(model.clips.map(\.id), favoritesOnly ? [ids[0]] : Array(ids.reversed()))
+        }
+    }
+
     func testDomainAndWeekPerformanceInMemory() throws {
         guard ProcessInfo.processInfo.environment["LENTA_MEASURE_DOMAIN_SEARCH"] == "1" else {
             throw XCTSkip("Set LENTA_MEASURE_DOMAIN_SEARCH=1 to measure large histories")

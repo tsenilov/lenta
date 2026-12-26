@@ -490,6 +490,7 @@ import UniformTypeIdentifiers
     private var searchGeneration = UUID()
 
     private var historySearchIndex = HistorySearchIndex()
+    private var historySearchIndexScope: QuickSearch.Scope?
 
     struct TextSearch: Sendable {
         let query: String
@@ -604,58 +605,84 @@ import UniformTypeIdentifiers
         if !searching { searching = true }
         searchTask = Task.detached(priority: .userInitiated) { [weak self] in
             do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
-            guard let (search, input, revision, snapshot, saved, temporary, sectionScope) = await self?.searchInputs(generation: generation) else { return }
+            guard let inputs = await self?.searchInputs(generation: generation) else { return }
             do {
-                var index = snapshot
+                var index = inputs.index
                 let now = Date()
                 func collect(_ text: TextSearch) throws -> [Clip] {
-                    if text.query.isEmpty, text.ruleQuery.isEmpty, let saved {
-                        return try AppModel.matchingRule(input, rule: saved, now: now)
+                    if text.query.isEmpty, text.ruleQuery.isEmpty, let saved = inputs.saved {
+                        return try AppModel.matchingRule(inputs.records, rule: saved, now: now)
                     }
                     let scope: ((Clip) -> Bool)?
-                    if let sectionScope {
+                    if let sectionScope = inputs.sectionScope {
                         scope = { sectionScope.contains($0, filter: nil, now: now) }
                     } else {
                         scope = nil
                     }
-                    let hits = try index.search(input, query: text.query, rule: text.ruleQuery, allWords: !text.words.isEmpty,
+                    let hits = try index.search(inputs.records, query: text.query, rule: text.ruleQuery, allWords: !text.words.isEmpty,
                                                 scope: scope, recognized: text.recognizedText, matches: text.matches)
-                    guard let saved, saved.active else { return hits }
+                    guard let saved = inputs.saved, saved.active else { return hits }
                     return try hits.filter { clip in
                         try Task.checkCancellation()
                         return saved.matches(clip, now: now)
                     }
                 }
-                let matches = try collect(search)
+                let matches = try collect(inputs.search)
                 var alternative: [Clip]?
-                if let alternate = search.alternate(),
-                   !matches.contains(where: { temporary.matches($0, now: now) }) {
+                if let alternate = inputs.search.alternate(),
+                   !matches.contains(where: { inputs.temporary.matches($0, now: now) }) {
                     alternative = try collect(alternate)
                 }
                 try Task.checkCancellation()
-                await self?.finishTextSearch(matches, alternative: alternative, generation: generation, temporary: temporary,
-                                             snapshotRevision: revision, index: index)
+                await self?.finishTextSearch(matches, alternative: alternative, generation: generation, temporary: inputs.temporary,
+                                             snapshotRevision: inputs.revision, index: index, indexScope: inputs.indexScope)
             } catch { return }
         }
     }
 
+    private struct SearchInputs: Sendable {
+        let search: TextSearch
+        let records: HistorySearchIndex.Input
+        let revision: Int
+        let index: HistorySearchIndex
+        let saved: SmartFilter?
+        let temporary: ClipFilter
+        let sectionScope: QuickSearch.Scope?
+        let indexScope: QuickSearch.Scope?
+    }
+
     // Taking the snapshot after debounce avoids copying the replica on each intervening write.
-    private func searchInputs(generation: UUID) -> (TextSearch, HistorySearchIndex.Input, Int, HistorySearchIndex, SmartFilter?, ClipFilter, QuickSearch.Scope?)? {
+    private func searchInputs(generation: UUID) -> SearchInputs? {
         guard generation == searchGeneration else { return nil }
         // Earlier OCR completions are already part of this snapshot.
         imagesIndexedDuringSearch.removeAll()
-        let input = cachedLibrary.map { HistorySearchIndex.Input.ordered($0.visible) } ?? .cold(replica)
-        return (currentTextSearch, input, revision, historySearchIndex, backgroundRule, filter, sectionSearch)
+        var indexScope: QuickSearch.Scope?
+        let input: HistorySearchIndex.Input
+        if let library = cachedLibrary {
+            let candidates = sectionSearch?.candidates(in: library) ?? library.visible
+            if candidates.count < library.visible.count { indexScope = sectionSearch }
+            input = .ordered(candidates)
+        } else {
+            input = .cold(replica)
+        }
+        var index = historySearchIndex
+        if indexScope != historySearchIndexScope { index.discardResults() }
+        return SearchInputs(search: currentTextSearch, records: input, revision: revision, index: index,
+                            saved: backgroundRule, temporary: filter, sectionScope: sectionSearch, indexScope: indexScope)
     }
 
-    private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, generation: UUID, temporary: ClipFilter, snapshotRevision: Int, index: HistorySearchIndex) {
+    private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, generation: UUID, temporary: ClipFilter,
+                                  snapshotRevision: Int, index: HistorySearchIndex, indexScope: QuickSearch.Scope?) {
         guard searchGeneration == generation else { return }
         textMatches = matches
         alternateMatches = alternative
         // A touched card may have moved. Never insert into the old order
         // using a new timestamp. The follow-up scan includes the new index.
         if snapshotRevision == revision {
-            if imagesIndexedDuringSearch.isEmpty { historySearchIndex = index }
+            if imagesIndexedDuringSearch.isEmpty {
+                historySearchIndex = index
+                historySearchIndexScope = indexScope
+            }
             for id in imagesIndexedDuringSearch { includeRecognizedImage(id) }
         }
         imagesIndexedDuringSearch.removeAll()

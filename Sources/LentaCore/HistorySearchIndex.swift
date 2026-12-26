@@ -88,6 +88,10 @@ package struct HistorySearchIndex: Sendable {
     private var signatures = [UUID: Signature]()
     private var recent: [(key: Key, ids: [UUID], offsets: [Int]?)] = []
 
+    /// Offsets and hit lists belong to the scanned partition. Signatures are
+    /// still valid for the same history and OCR revision across partitions.
+    package mutating func discardResults() { recent.removeAll(keepingCapacity: true) }
+
     /// Called off the main actor. For a cold replica, keep sorting only hits.
     /// Scope affects only returned clips. Cached IDs and offsets always cover all text hits.
     package mutating func search(_ input: Input, query: String, rule: String, allWords: Bool = false,
