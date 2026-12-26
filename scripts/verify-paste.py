@@ -55,6 +55,10 @@ with tempfile.TemporaryDirectory(prefix="Lenta external paste ") as temporary:
             if not report["verified"]:
                 if (work / "receiver-state.json").exists():
                     report["receiver"] = json.loads((work / "receiver-state.json").read_text())
+                for event in ("down", "up"):
+                    diagnostic = work / f"sender-{event}.json"
+                    if diagnostic.exists():
+                        report[event] = json.loads(diagnostic.read_text())
                 raise SystemExit("Real cross-process paste failed: " + json.dumps(report))
             print("LENTA_EXTERNAL_PASTE_OK: production adapter pasted into independent Cocoa receiver")
         (qa / "external-paste.json").write_text(json.dumps(report, indent=2))
