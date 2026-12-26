@@ -13,6 +13,8 @@ import Sparkle
     private var archive: URL?
     private var stageObserver: AnyCancellable?
     private var stages: [String] = []
+    private var retriedStaleInstaller = false
+    private var waitingForFreshCheck = false
     private let root = Bundle.main.bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
     private let pid = ProcessInfo.processInfo.processIdentifier
     private var expected: String { Bundle.main.infoDictionary!["FixtureVersion"] as! String }
@@ -174,7 +176,7 @@ import Sparkle
                 driver.installAndRestart(version: expected)
             } else if stage == "ready" {
                 stop("second action required")
-            } else if stage == "error" {
+            } else if stage == "error", !waitingForFreshCheck {
                 // Sparkle dispatches abortUpdate on the main queue after the
                 // driver's acknowledgement. Only didAbort carries the codes.
                 try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -193,6 +195,23 @@ import Sparkle
     }
     func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate item: SUAppcastItem) -> Bool { false }
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let failure = error as NSError
+        // After the rejection case the installer service can still be exiting.
+        // Retry only before an offer, without accepting a partial download.
+        if !retriedStaleInstaller, !stages.contains("available"), driver.downloadedBytes == 0,
+           failure.domain == SUSparkleErrorDomain, failure.code == Int(SUError.resumeAppcastError.rawValue) {
+            retriedStaleInstaller = true
+            waitingForFreshCheck = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                for _ in 0..<20 where updater.sessionInProgress { try? await Task.sleep(for: .milliseconds(50)) }
+                guard !updater.sessionInProgress else { stop("installer did not settle") }
+                driver.stage = "idle"
+                waitingForFreshCheck = false
+                updater.checkForUpdates()
+            }
+            return
+        }
         var chain: [String] = []
         var current: NSError? = error as NSError
         while let issue = current, chain.count < 8 {
