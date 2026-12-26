@@ -114,7 +114,8 @@ import LentaCore
         return "\(prefix)\(kind.rawValue)-\(senderID)-\(generation)-\(id.uuidString).bin"
     }
 
-    private func parse(_ remote: RemoteObject, kind: Kind) throws -> (sender: String, generation: UInt64, id: UUID) {
+    private static func parse(_ remote: RemoteObject, prefix: String, kind: Kind) throws
+        -> (sender: String, generation: UInt64, id: UUID) {
         let base = prefix + kind.rawValue + "-"
         guard remote.name.hasPrefix(base), remote.name.hasSuffix(".bin"), remote.name.utf8.count <= 250 else {
             throw HistoryError.corruptRecord
@@ -149,7 +150,7 @@ import LentaCore
         var devices: [String: Device] = [:]
         for device in sources { devices[device.id.map { String(format: "%02x", $0) }.joined()] = device }
         return try rows.compactMap { row in
-            let key = try parse(row, kind: kind)
+            let key = try Self.parse(row, prefix: prefix, kind: kind)
             guard let sender = devices[key.sender] else { return nil }
             // The coordinator counts our own rows as delivered without
             // downloading their contents. Require the exact receipt issued
@@ -301,8 +302,8 @@ import LentaCore
         try await confirm(JSONDecoder().decode(Outgoing.self, from: bytes), recovering: true)
     }
 
-    private func offerID(_ sender: Device, recipient: Data?) -> UUID {
-        let hash = SHA256.hash(data: sender.id + (recipient ?? Data()))
+    private static func offerID(_ senderID: Data, recipient: Data?) -> UUID {
+        let hash = SHA256.hash(data: senderID + (recipient ?? Data()))
         return hash.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 
@@ -323,7 +324,7 @@ import LentaCore
     func advertise() async throws {
         let status = try current()
         let offer = PairingOffer(sender: status.own, recipient: nil, request: nil)
-        let id = offerID(status.own, recipient: nil)
+        let id = Self.offerID(status.own.id, recipient: nil)
         try await upload(JSONEncoder().encode(offer), id: id, kind: .pairing, status: status, digest: id.uuidString)
     }
 
@@ -331,7 +332,7 @@ import LentaCore
         let status = try current()
         let pairing = try trust.pairing(with: recipient)
         let offer = PairingOffer(sender: status.own, recipient: recipient.id, request: pairing.request)
-        let id = offerID(status.own, recipient: recipient.id)
+        let id = Self.offerID(status.own.id, recipient: recipient.id)
         try await upload(JSONEncoder().encode(offer), id: id, kind: .pairing, status: status,
                          digest: CloudVault.identity(pairing.fingerprint))
         return pairing.fingerprint
@@ -343,13 +344,13 @@ import LentaCore
         var offers: [String: (version: UInt64, offer: PairingOffer)] = [:]
         let own = status.own.id.map { String(format: "%02x", $0) }.joined()
         for object in objects {
-            let key = try parse(object, kind: .pairing)
+            let key = try Self.parse(object, prefix: prefix, kind: .pairing)
             guard key.sender != own else { continue }
             let data = try await drive.protectedRead(object, limit: Kind.pairing.limit, enabled: active(status.generation))
             let offer = try JSONDecoder().decode(PairingOffer.self, from: data)
             try offer.sender.validate()
             guard name(.pairing, offer.sender, key.generation, key.id) == object.name,
-                  key.id == offerID(offer.sender, recipient: offer.recipient),
+                  key.id == Self.offerID(offer.sender.id, recipient: offer.recipient),
                   (offer.recipient == nil) == (offer.request == nil) else { throw HistoryError.identityCollision }
             if let recipient = offer.recipient, recipient != status.own.id { continue }
             if let request = offer.request, !(146...250_000).contains(request.count) { throw HistoryError.invalidOperation }
@@ -360,5 +361,64 @@ import LentaCore
             offers[key.sender] = (key.generation, offer)
         }
         return offers.keys.sorted().compactMap { offers[$0]?.offer }
+    }
+}
+
+extension ProtectedDriveTransport {
+    /// Counts only. A visible prefix is neither a group UUID nor evidence of membership.
+    struct Discovery: Equatable {
+        let advertisedScopes: Int
+        let otherScopes: Int
+    }
+
+    /// The caller must have checked the account, routing and shared-folder consent.
+    /// No local profile is needed. A partial scan throws instead of reporting zero.
+    static func discover(drive: GoogleDriveProvider, isEnabled: @escaping @MainActor () -> Bool) async throws -> Discovery {
+        guard let account = drive.protectedAccount else { throw CancellationError() }
+        let generation = drive.protectedGeneration
+        let active: @MainActor () -> Bool = {
+            isEnabled() && drive.protectedGeneration == generation && drive.protectedAccount == account
+        }
+        let root = "lenta-v2-"
+        let objects = try await drive.protectedObjects(prefix: root, limit: 30_000,
+            maximumBytes: OperationCodec.maximumBytes, requireExplicitCompletion: true, enabled: active)
+        guard active() else { throw CancellationError() }
+        var visible = Set<String>(), advertised = Set<String>()
+        var candidates: [(scope: String, object: RemoteObject, sender: Data)] = []
+        for object in objects {
+            try Task.checkCancellation()
+            let fields = object.name.dropFirst(root.count).split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+            guard fields.count == 3, fields[0].utf8.count == 64,
+                  fields[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let kind = Kind(rawValue: String(fields[1])) else { throw HistoryError.corruptRecord }
+            let scope = String(fields[0])
+            visible.insert(scope)
+            guard kind == .pairing else { continue }
+            let key = try parse(object, prefix: root + scope + "-", kind: kind)
+            // Determine the unaddressed offer ID from metadata alone. Never
+            // download an addressed proof, archive, setting or history payload.
+            var digits = key.sender[...]
+            var sender = Data()
+            while !digits.isEmpty {
+                guard let byte = UInt8(digits.prefix(2), radix: 16) else { throw HistoryError.corruptRecord }
+                sender.append(byte)
+                digits = digits.dropFirst(2)
+            }
+            guard key.id == offerID(sender, recipient: nil) else { continue }
+            guard candidates.count < 128 else { throw HistoryError.oversizedRecord }
+            candidates.append((scope, object, sender))
+        }
+        for candidate in candidates {
+            let bytes = try await drive.protectedRead(candidate.object, limit: 4096, enabled: active)
+            guard active() else { throw CancellationError() }
+            let offer = try JSONDecoder().decode(PairingOffer.self, from: bytes)
+            try offer.sender.validate()
+            guard offer.sender.id == candidate.sender, offer.recipient == nil, offer.request == nil
+            else { throw HistoryError.identityCollision }
+            advertised.insert(candidate.scope)
+        }
+        try Task.checkCancellation()
+        guard active() else { throw CancellationError() }
+        return Discovery(advertisedScopes: advertised.count, otherScopes: visible.count - advertised.count)
     }
 }

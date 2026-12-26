@@ -175,6 +175,115 @@ final class ProtectedDriveTransportTests: XCTestCase {
         try second.advance()
     }
 
+    @MainActor func testDiscoveryCountsOnlyVisibleScopesAndReadsOnlyAdvertisements() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let reader = try Client(group: nil, device: "reader")
+        let first = try Client(group: UUID(), device: "a")
+        let second = try Client(group: UUID(), device: "b")
+        try await first.transport().advertise()
+        let ad = try XCTUnwrap(server.files.values.first)
+        try await second.transport().advertise()
+        let other = try XCTUnwrap(server.files.values.first(where: { $0.id != ad.id }))
+        let prefix = try first.trust.status().prefix
+        let history = Server.Item(id: "history", name: ad.name.replacingOccurrences(of: prefix + "pairing-",
+            with: prefix + "history-"), bytes: Data(repeating: 1, count: 410_000), folder: ad.folder)
+        let addressed = Server.Item(id: "proof", name: String(ad.name.dropLast(40)) + UUID().uuidString + ".bin",
+                                    bytes: Data([1]), folder: ad.folder)
+        let newer = Server.Item(id: "newer", name: String(ad.name.dropLast(43)) + "-2-" + ad.name.suffix(40),
+                                bytes: ad.bytes, folder: ad.folder)
+        var reads = Set<String>()
+        ProtectedDriveHTTP.reply = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            if let id = request.url?.lastPathComponent, id != "files" { reads.insert(id) }
+            return try server.handle(request)
+        }
+        server.files = [:]
+        let empty = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+        XCTAssertEqual(empty, .init(advertisedScopes: 0, otherScopes: 0))
+        server.files = [history.id: history, addressed.id: addressed]
+        let traces = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+        XCTAssertEqual(traces, .init(advertisedScopes: 0, otherScopes: 1))
+        XCTAssertTrue(reads.isEmpty)
+        server.files[ad.id] = ad
+        server.files[newer.id] = newer
+        let one = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+        XCTAssertEqual(one, .init(advertisedScopes: 1, otherScopes: 0))
+        server.files[other.id] = other
+        let many = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+        XCTAssertEqual(many, .init(advertisedScopes: 2, otherScopes: 0))
+        XCTAssertEqual(reads, [ad.id, newer.id, other.id])
+        XCTAssertNil(try reader.trust.currentStatus())
+        XCTAssertFalse(try ProtectedCloudSync.activationPending(trust: reader.trust, store: reader.store))
+        try reader.gate.finish(reader.gate.beginLegacyWrite(), statusCode: 201)
+    }
+
+    @MainActor func testDiscoveryRejectsForeignParentBadPresenceAndCandidateOverflow() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let folder = DriveLocation(folderID: "test-folder", name: "test")
+        let reader = try Client(group: nil, device: "reader", location: folder)
+        let source = try Client(group: UUID(), device: "a", location: folder)
+        try await source.transport().advertise()
+        let ad = try XCTUnwrap(server.files.values.first)
+        server.files[ad.id]?.folder = "another-folder"
+        do {
+            _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+            XCTFail("Accepted an object from a different parent")
+        } catch HistoryError.corruptRecord {}
+        server.files[ad.id] = ad
+        server.files[ad.id]?.bytes = Data("{}".utf8)
+        do {
+            _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+            XCTFail("Accepted a malformed offer")
+        } catch is DecodingError {}
+        server.files = [:]
+        for n in 1...129 {
+            let item = Server.Item(id: "ad-\(n)", name: String(ad.name.dropLast(43)) + "-\(n)-" + ad.name.suffix(40),
+                                   bytes: ad.bytes, folder: ad.folder)
+            server.files[item.id] = item
+        }
+        ProtectedDriveHTTP.reply = { request in
+            XCTAssertEqual(request.url?.lastPathComponent, "files")
+            return try server.handle(request)
+        }
+        do {
+            _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+            XCTFail("Exceeded the advertisement download budget")
+        } catch HistoryError.oversizedRecord {}
+    }
+
+    @MainActor func testDiscoveryFailsClosedOnIncompleteSearchAndPageBudget() async throws {
+        let reader = try Client(group: nil, device: "reader")
+        defer { ProtectedDriveHTTP.reply = nil }
+        for page in [#"{"files":[]}"#, #"{"files":[],"incompleteSearch":true}"#] {
+            ProtectedDriveHTTP.reply = { _ in (200, Data(page.utf8)) }
+            do {
+                _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+                XCTFail("Reported an empty result without a complete listing")
+            } catch HistoryError.oversizedRecord {}
+        }
+        var requests = 0
+        ProtectedDriveHTTP.reply = { _ in
+            requests += 1
+            return (200, try JSONSerialization.data(withJSONObject: [
+                "files": [], "incompleteSearch": false, "nextPageToken": String(requests)
+            ]))
+        }
+        do {
+            _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { true }
+            XCTFail("Unbounded pagination")
+        } catch HistoryError.oversizedRecord {}
+        XCTAssertEqual(requests, 64)
+        do {
+            _ = try await ProtectedDriveTransport.discover(drive: reader.drive) { false }
+            XCTFail("Inactive authorization")
+        } catch is CancellationError {}
+        XCTAssertEqual(requests, 64)
+    }
+
     @MainActor func testJoinPreviewRequiresMatchingAdvertisementWithoutActivating() async throws {
         let server = Server()
         ProtectedDriveHTTP.reply = server.handle
@@ -715,6 +824,82 @@ final class ProtectedDriveTransportTests: XCTestCase {
         let cipher = try Vault(rawKey: client.store.historyKeys().journalKey)
         let journal = try EncryptedFileJournal(directory: client.root.appendingPathComponent("SyntheticJournal"), cipher: cipher)
         return try HistorySession(device: XCTUnwrap(client.trust.status().own.historyDeviceID), journal: journal, cipher: cipher)
+    }
+
+    @MainActor func testHistorySelectionSharesArchiveEligibilityAndOrdersEqualStamps() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let group = UUID()
+        let client = try Client(group: group, device: "a")
+        let coordinator = try connection(client), session = try history(client)
+        let clip = UUID()
+        try session.change(.title("before activation"), clipID: clip)
+        try coordinator.seedHistory(at: session.replica.clock)
+        let restored = try session.change(.title("restored"), clipID: clip)
+        try client.store.set(JSONEncoder().encode([restored.id]), account: ProtectedCloudSync.restoredHistoryKey)
+        try session.change(.collection("private"), clipID: clip)
+        let shared = try session.change(.collection("shared"), clipID: clip)
+        let cleared = try session.change(.collection(""), clipID: clip)
+        let peer = HistoryOperation(clipID: clip, stamp: Stamp(counter: 8, device: "other"), change: .title("peer"))
+        let ties = (0..<21).map { _ in
+            HistoryOperation(clipID: UUID(), stamp: Stamp(counter: 9, device: "a"), change: .favorite(true))
+        }.sorted { $0.id < $1.id }
+        try session.importOperations([peer] + ties.reversed())
+        let visible: Set<String> = ["shared"]
+        let expected = [shared, cleared] + ties
+        XCTAssertEqual(Set(try coordinator.ownedHistory(session, sharedCollections: visible).map(\.id)),
+                       Set(expected.map(\.id)))
+        let localOnly = try await coordinator.synchronizeHistory(session)
+        XCTAssertEqual(localOnly.pending, expected.count - 1)
+        let waiting = try await coordinator.synchronizeHistory(session, sharedCollections: visible)
+        XCTAssertEqual(waiting.pending, expected.count)
+        XCTAssertEqual(server.posts, 0)
+        let peerClient = try Client(group: group, device: "b")
+        try pair(client, peerClient)
+        let sent = try await coordinator.synchronizeHistory(session, sharedCollections: visible)
+        XCTAssertEqual(sent.uploaded, 20)
+        XCTAssertEqual(sent.pending, expected.count - 20)
+        let objects = try await client.transport().list(.history)
+        XCTAssertEqual(Set(objects.map(\.id)), Set(expected.prefix(20).map(\.id)))
+        try client.store.remove(ProtectedCloudSync.restoredHistoryKey)
+        XCTAssertEqual(try coordinator.ownedHistory(session, sharedCollections: visible).count, expected.count + 1)
+        _ = try client.trust.switchGroup(to: UUID(), replacing: group, historyDeviceID: "a")
+        XCTAssertThrowsError(try coordinator.ownedHistory(session, sharedCollections: visible))
+        try coordinator.seedHistory(at: session.replica.clock)
+        XCTAssertTrue(try coordinator.ownedHistory(session, sharedCollections: visible).isEmpty)
+    }
+
+    @MainActor func testProtectedHistoryRecountsLateEditsAndSkipsPurgedBatchMember() async throws {
+        let server = Server(), group = UUID()
+        let a = try Client(group: group, device: "a"), b = try Client(group: group, device: "b")
+        try pair(a, b)
+        let coordinator = try connection(a), session = try history(a)
+        try coordinator.seedHistory(at: 0)
+        let first = try session.change(.title("first"), clipID: UUID())
+        let removed = try session.change(.title("removed"), clipID: UUID())
+        ProtectedDriveHTTP.reply = { request in
+            let response = try server.handle(request)
+            if request.httpMethod == "POST", server.posts == 1 {
+                // Commit while the first upload is awaiting its response.
+                let edit: @MainActor () throws -> Void = {
+                    try session.purge(removed.clipID)
+                    try session.change(.title("late"), clipID: first.clipID)
+                }
+                if Thread.isMainThread { try MainActor.assumeIsolated { try edit() } }
+                else { try DispatchQueue.main.sync { try edit() } }
+            }
+            return response
+        }
+        defer { ProtectedDriveHTTP.reply = nil }
+        let report = try await coordinator.synchronizeHistory(session)
+        XCTAssertNil(session.replica.operations[removed.id])
+        XCTAssertEqual(report.uploaded, 1)
+        XCTAssertEqual(server.posts, 1)
+        XCTAssertEqual(report.pending, 3) // delete, purge and the late edit
+        let drained = try await coordinator.synchronizeHistory(session)
+        XCTAssertEqual(drained.uploaded, 3)
+        XCTAssertEqual(drained.pending, 0)
     }
 
     @MainActor func testProtectedHistoryReportsOnlyEligibleChangesAcrossPairingAndBatches() async throws {

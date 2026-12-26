@@ -960,6 +960,7 @@ extension GoogleDriveProvider {
     }
 
     func protectedObjects(prefix: String, limit: Int, maximumBytes: Int,
+                          requireExplicitCompletion: Bool = false,
                           enabled: @escaping @MainActor () -> Bool) async throws -> [RemoteObject] {
         guard location.valid, prefix.hasPrefix("lenta-v2-"), prefix.count <= 100,
               Self.validDriveID(prefix), limit <= 30_000 else { throw HistoryError.invalidOperation }
@@ -967,13 +968,14 @@ extension GoogleDriveProvider {
         var tokens = Set<String>(), ids = Set<String>(), names = Set<String>()
         var token: String?
         repeat {
+            guard tokens.count < 64 else { throw HistoryError.oversizedRecord }
             var query = ["spaces": "appDataFolder", "q": "trashed = false and name contains '\(prefix)'",
                          "fields": "incompleteSearch,nextPageToken,files(\(Self.protectedFields))", "pageSize": "1000"]
             if let token { query["pageToken"] = token }
             let bytes = try await request(path: "files", query: query, isEnabled: enabled)
             let page = try JSONDecoder().decode(Page.self, from: bytes)
-            guard page.incompleteSearch != true, page.files.count <= 1000, result.count + page.files.count <= limit,
-                  tokens.count < 64 else { throw HistoryError.oversizedRecord }
+            guard page.incompleteSearch != true, !requireExplicitCompletion || page.incompleteSearch == false,
+                  page.files.count <= 1000, result.count + page.files.count <= limit else { throw HistoryError.oversizedRecord }
             for row in page.files {
                 guard row.name.hasPrefix(prefix), row.name.utf8.count <= 250, names.insert(row.name).inserted,
                       ids.insert(row.id).inserted else { throw HistoryError.identityCollision }

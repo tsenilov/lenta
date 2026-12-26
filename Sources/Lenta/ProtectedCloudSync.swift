@@ -375,7 +375,8 @@ import LentaCore
         }
         try check()
         guard !current.trusted.isEmpty else {
-            let waiting = try ownedHistory(session, sharedCollections: sharedCollections).count
+            let eligible = try historyEligibility(session, sharedCollections: sharedCollections)
+            let waiting = session.replica.operations.values.lazy.filter(eligible).reduce(0) { count, _ in count + 1 }
             return SyncReport(downloaded: downloaded, uploaded: 0, pending: waiting, journalCount: objects.count)
         }
         var uploadedIDs = Set(objects.lazy.filter {
@@ -420,13 +421,20 @@ import LentaCore
     }
 
     func ownedHistory(_ session: HistorySession, sharedCollections: Set<String>) throws -> [HistoryOperation] {
+        let eligible = try historyEligibility(session, sharedCollections: sharedCollections)
+        return session.replica.operations.values.filter(eligible)
+    }
+
+    // Only the unpaired status needs a count without materializing the archive.
+    private func historyEligibility(_ session: HistorySession, sharedCollections: Set<String>) throws
+        -> (HistoryOperation) -> Bool {
         let current = try trust.status()
         guard let writer = current.own.historyDeviceID, writer == session.replica.device,
               let marker = try store.get("protected-history-start-" + current.scope)
         else { throw HistoryError.invalidOperation }
         let baseline = try JSONDecoder().decode(UInt64.self, from: marker)
         let excluded = try Self.restoredHistory(in: store)
-        return session.replica.operations.values.filter {
+        return {
             guard $0.stamp.device == writer && $0.stamp.counter > baseline && !excluded.contains($0.id) else { return false }
             if case .collection(let id) = $0.change { return id.isEmpty || sharedCollections.contains(id) }
             return true
