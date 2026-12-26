@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.43 · build 63**
+**Lenta 0.5.44 · build 64**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -58,7 +58,7 @@ menu commands above have no entries there. Use digit 1 to set the modifiers
 for slots 1–9. Lenta checks for duplicates among the configurable shortcuts. Physical key labels stay Latin when
 using the Russian keyboard layout.
 
-Automatic paste waits for the destination to regain focus and for you to release the shortcut keys. On macOS 27.3 or later, choose the destination in **General → Auto-paste**. In **System Settings → Privacy & Security → System & App Protection Override**, add Lenta and choose only the apps you need. macOS defaults to **Ask First**. To paste automatically without repeated prompts, choose **Always** beside the destination app. This works without global access.
+Automatic paste waits for the destination to regain focus and for you to release the shortcut keys. On macOS 27.3 or later, **General → Auto-paste** offers two choices. **Allow for All Apps** opens **System Settings → Privacy & Security → System & App Protection Override**, where you can add Lenta and confirm the system-wide grant. To grant access to specific destinations, choose **Choose Apps** in the macOS dialog, then select **At Any Time** beside each desired app for recurring use. [Apple’s explanation of these permissions](https://support.apple.com/en-us/149699).
 
 Earlier macOS versions use Accessibility. If access or the app’s Paste command is unavailable, Lenta copies the card for manual pasting with ⌘V. An image/PDF-only card is not replaced
 with its filename by a plain-text shortcut.
@@ -433,7 +433,7 @@ check the displayed status rather than expecting every image immediately.
 If the encrypted journal cannot open, the temporary session keeps newly recognized text in memory. The saved search index stays on disk until the journal opens again.
 
 In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (enabled when smooth scrolling is on) and Defaults. App exclusions have their own section.
-On macOS 27.3 or later, select the app where you want to control the wheel. The per-app permission also works for mouse controls. In the authorized foreground app, Lenta can reverse the wheel and smooth successive steps as you scroll. It adds no momentum after you stop. If macOS denies wheel control, system scrolling continues.
+On macOS 27.3 or later, wheel control uses the same grant as automatic paste. A per-app grant allows Lenta to reverse the wheel and smooth successive steps in the authorized foreground app. A system-wide grant allows additional smoothing frames for known recipients. If macOS denies wheel control, system scrolling continues. Use **Precise** for native wheel steps, an app profile for a different behavior, or the menu bar command to switch temporarily.
 **Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
 values are preserved. Smoothness is now shown as a tuning value instead of
 milliseconds. When macOS allows additional wheel events, Lenta generates scrolling frames independently of its interface thread. Small pointer movements within the same window preserve momentum.
@@ -445,7 +445,7 @@ if scrolling is wrong; ordinary clipboard history is independent of it.
 
 ## 13. Permissions and updates
 
-In General settings, click **Check permission** to view the access status. On macOS 27.3 and later, permissions apply to individual destinations chosen by the user. On older versions, restart if macOS only recognizes the grant in a new process. The older permission reset is a recovery action. Lenta cannot grant itself system permission.
+In General settings, click **Check permission** to view the access status. On macOS 27.3 and later, Lenta shows both the overall grant and the status for the current destination. On older versions, restart if macOS only recognizes the grant in a new process. The older permission reset is a recovery action. Lenta cannot grant itself system permission.
 
 **Settings → Updates** shows the installed version. Choose **Check for updates** here or **Check** in the sidebar. Public GitHub Releases checks require no account or token. If there is a new version, review the notes and choose **Update**. Sparkle verifies the downloaded archive signature before installation. Lenta then restarts.
 

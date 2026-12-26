@@ -12,6 +12,14 @@ import LentaCore
     @Published var response = WheelTuning.response { didSet { save(); resetMotion() } }
     @Published var speed = WheelTuning.speed { didSet { save(); resetMotion() } }
     @Published var minimumStep = WheelTuning.minimumStep { didSet { save(); resetMotion() } }
+    @Published var acceleratesSeries = false { didSet { save(); resetMotion() } }
+    @Published var temporarilyPrecise = false { didSet { resetMotion(); update() } }
+    @Published var applicationProfiles: [String: ApplicationWheelProfile] = [:] {
+        didSet {
+            defaults.set(applicationProfiles.mapValues(\.rawValue), forKey: "mouse.applicationProfiles")
+            resetMotion(); update()
+        }
+    }
     @Published var excludedApps = "" { didSet { save(); resetMotion(); update() } }
     private let defaults: UserDefaults
     var duration: Double {
@@ -28,37 +36,36 @@ import LentaCore
         let savedSpeed = defaults.object(forKey: "mouse.speed") as? Double
         let savedStep = defaults.object(forKey: "mouse.minimumStep") as? Double
         excludedApps = defaults.string(forKey: "mouse.excluded") ?? ""
-        // A single customized parameter preserves the entire saved curve.
-        let version = defaults.integer(forKey: "mouse.tuningVersion")
-        let legacy = version == 0 && savedResponse == 0.08 && savedSpeed == 1 && savedStep == 32
-        let previous = version < 2 && savedResponse == WheelTuning.response(forDuration: 3.9)
-            && savedSpeed == 3 && savedStep == 35
-        if !legacy && !previous {
-            response = savedResponse ?? WheelTuning.response
-            speed = savedSpeed ?? WheelTuning.speed
-            minimumStep = savedStep ?? WheelTuning.minimumStep
+        acceleratesSeries = defaults.bool(forKey: "mouse.acceleratesSeries")
+        applicationProfiles = (defaults.dictionary(forKey: "mouse.applicationProfiles") ?? [:]).compactMapValues {
+            ($0 as? String).flatMap(ApplicationWheelProfile.init(rawValue:))
         }
+        let fresh = savedResponse == nil && savedSpeed == nil && savedStep == nil
+        let balanced = WheelPreset.balanced.tuning
+        response = savedResponse ?? (fresh ? balanced.response : WheelTuning.response)
+        speed = savedSpeed ?? (fresh ? balanced.speed : WheelTuning.speed)
+        minimumStep = savedStep ?? (fresh ? balanced.minimumStep : WheelTuning.minimumStep)
         super.init()
         save()
-        if version < 2 { defaults.set(2, forKey: "mouse.tuningVersion") }
     }
 
     func restoreWheelDefaults() {
-        response = WheelTuning.response
-        speed = WheelTuning.speed
-        minimumStep = WheelTuning.minimumStep
         reverse = true
-        smooth = true
+        applyPreset(.balanced)
     }
 
     @Published private(set) var status = L10n.tr("Выключено")
     private var inputTap: WheelInputTap?
     private var declinedTap: WheelInputTap.Target?
+    private var sessionDeclined = false
+    var handlesLocalWheel: Bool {
+        enabled && (smooth || reverse) && !(Bundle.main.bundleIdentifier.map(excludedBundleIDs.contains) ?? false)
+    }
     private var framePump: WheelFramePump?
-    private func prepareFrames(for target: WheelInputTap.Target?) -> WheelFramePump {
+    private func prepareFrames(for target: WheelInputTap.Target?, session: WheelInputTap.Session?) -> WheelFramePump {
         if let framePump { return framePump }
         let pump = WheelFramePump(post: { event, pid in
-            if #available(macOS 27.3, *), target?.canDeliverFrame(to: pid) != true { return false }
+            if #available(macOS 27.3, *), (session?.canPost(to: pid) ?? target?.canDeliverFrame(to: pid)) != true { return false }
             event.postToPid(pid)
             return true
         }, failed: { [weak self] in
@@ -103,15 +110,25 @@ import LentaCore
     }
     @objc private func applicationsChanged() { update() }
     @objc private func woke() {
+        sessionDeclined = false
         declinedTap = nil
         stop(); framePump?.shutdown(); framePump = nil; clockScreen = nil
         update()
     }
     func update() {
-        guard enabled else { declinedTap = nil; stop(); status = L10n.tr("Выключено"); return }
-        guard reverse || smooth else { declinedTap = nil; stop(); status = L10n.tr("Включите реверс или плавность"); return }
+        guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); status = L10n.tr("Выключено"); return }
+        guard reverse || smooth || applicationProfiles.values.contains(where: { $0 == .reverseOnly || $0.preset?.tuning.smooth == true }) else {
+            sessionDeclined = false; declinedTap = nil; stop(); status = L10n.tr("Включите реверс или плавность"); return
+        }
         let target: WheelInputTap.Target?
         if #available(macOS 27.3, *) {
+            let full = WheelInputTap.Target.hasFrameAccess(.read())
+            if !full { sessionDeclined = false }
+            if full && !sessionDeclined {
+                if activate(nil, session: WheelInputTap.Session()) { return }
+                // Do not retry a refused global tap on every health tick.
+                sessionDeclined = true
+            }
             guard let app = NSWorkspace.shared.frontmostApplication, let destination = PastePermission.Target(app) else {
                 stop()
                 // Preserve a denial while the user opens Lenta's settings.
@@ -126,7 +143,7 @@ import LentaCore
                 return
             }
             target = WheelInputTap.Target(application: app, pid: app.processIdentifier, bundleID: destination.bundleID,
-                                          canPostFrames: WheelInputTap.Target.hasFrameAccess(.read()))
+                                          canPostFrames: full)
             guard target != declinedTap else { return }
         } else {
             guard PastePermission.Snapshot.read().legacyAllowed else {
@@ -134,27 +151,32 @@ import LentaCore
             }
             target = nil
         }
+        _ = activate(target, session: nil)
+    }
+
+    private func activate(_ target: WheelInputTap.Target?, session: WheelInputTap.Session?) -> Bool {
         if inputTap?.target != target { stop() }
         let options = inputOptions(target: target)
         if let inputTap {
-            if !inputTap.update(options) { tapUnavailable(target) }
-            return
+            guard inputTap.update(options) else { tapUnavailable(target); return false }
+            return true
         }
-        let frames = target?.canPostFrames == false ? nil : prepareFrames(for: target)
+        let frames = target?.canPostFrames == false ? nil : prepareFrames(for: target, session: session)
         if frames != nil {
             selectScreen(NSScreen.main.flatMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value })
         }
-        let input = WheelInputTap(options: options, target: target, frames: frames, screenChanged: { [weak self] id in
+        let input = WheelInputTap(options: options, target: target, frames: frames, session: session, screenChanged: { [weak self] id in
             Task { @MainActor [weak self] in self?.selectScreen(id) }
         })
         guard input.start() else {
             input.shutdown()
             tapUnavailable(target)
-            return
+            return false
         }
         declinedTap = nil
         inputTap = input
         status = L10n.tr("Работает · только колесо мыши")
+        return true
     }
     private func tapUnavailable(_ target: WheelInputTap.Target?) {
         stop()
@@ -170,14 +192,19 @@ import LentaCore
         if let target {
             return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
                 frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, running: [target.pid],
-                excluded: excludedBundleIDs.contains(target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [])
+                excluded: excludedBundleIDs.contains(target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [],
+                profiles: [target.pid: effectiveWheelProfile(for: target.bundleID)])
         }
         let ids = excludedBundleIDs
-        let apps = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.processIdentifier > 0 && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }
+        let applications = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { _, latest in latest })
         return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
             frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { ids.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier)),
-            displays: displays)
+            displays: displays, applications: applications,
+            profiles: applications.mapValues { effectiveWheelProfile(for: $0.bundleIdentifier) })
     }
     private var displays: [WheelInputTap.Display] {
         NSScreen.screens.compactMap { screen in
@@ -203,6 +230,7 @@ import LentaCore
         d.set(enabled, forKey: "mouse.enabled"); d.set(reverse, forKey: "mouse.reverse")
         d.set(smooth, forKey: "mouse.smooth"); d.set(response, forKey: "mouse.response")
         d.set(speed, forKey: "mouse.speed"); d.set(minimumStep, forKey: "mouse.minimumStep")
+        d.set(acceleratesSeries, forKey: "mouse.acceleratesSeries")
         d.set(excludedApps, forKey: "mouse.excluded")
     }
     nonisolated static func reverseEvent(_ event: CGEvent) {

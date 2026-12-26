@@ -15,16 +15,16 @@ import Combine
         // Earlier releases can return a stale event preflight for a trusted AX client.
         var legacyAllowed: Bool { accessibility || eventPosting }
         static func read() -> Snapshot {
-            let accessibility: Bool
-            if #available(macOS 27.3, *) {
-                let options = [kAXTrustedCheckOptionTargetBundleIdentifier as String: kAXTrustedCheckTargetAllApplications]
-                accessibility = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            } else {
-                accessibility = AXIsProcessTrusted()
-            }
-            return Snapshot(accessibility: accessibility, eventPosting: CGPreflightPostEventAccess())
+            Snapshot(accessibility: PastePermission.checkAllApplications(), eventPosting: CGPreflightPostEventAccess())
         }
     }
+
+    nonisolated static func checkAllApplications() -> Bool {
+        guard #available(macOS 27.3, *) else { return AXIsProcessTrusted() }
+        let options = [kAXTrustedCheckOptionTargetBundleIdentifier as String: kAXTrustedCheckTargetAllApplications]
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
     struct Target: Equatable {
         let bundleID: String
         let name: String
@@ -54,6 +54,7 @@ import Combine
     private var lastFreshCheck = Date.distantPast
     private var recoveryGeneration = UUID()
     private var resetting = false
+    private let allApplications: () -> Bool
     private let accessibility: () -> Bool
     private let preflight: () -> Bool
     private let request: () -> Bool
@@ -62,6 +63,7 @@ import Combine
     private let resetPermission: () async -> Int32
     init(scoped: Bool = PastePermission.usesScopedAccess,
          authorize: @escaping (String, Bool) -> Bool = { PastePermission.isAuthorized(for: $0, prompt: $1) },
+         allApplications: @escaping () -> Bool = PastePermission.checkAllApplications,
          accessibility: @escaping () -> Bool = { AXIsProcessTrusted() },
          preflight: @escaping () -> Bool = { CGPreflightPostEventAccess() },
          request: @escaping () -> Bool = {
@@ -72,6 +74,7 @@ import Combine
          resetPermission: @escaping () async -> Int32 = PastePermission.resetSystemPermission) {
         self.scoped = scoped
         self.authorize = authorize
+        self.allApplications = allApplications
         self.accessibility = accessibility; self.preflight = preflight; self.request = request; self.showSettings = showSettings
         self.freshProbe = freshProbe; self.resetPermission = resetPermission
         refresh()
@@ -121,10 +124,10 @@ import Combine
     }
 
     @discardableResult func refresh() -> Bool {
-        let ax = scoped ? target.map { authorize($0.bundleID, false) } ?? false : accessibility()
+        let ax = scoped ? allApplications() : accessibility()
         let current = Snapshot(accessibility: ax, eventPosting: preflight())
         if current.accessibility != snapshot.accessibility || current.eventPosting != snapshot.eventPosting { snapshot = current }
-        let granted = scoped ? current.accessibility : current.legacyAllowed
+        let granted = scoped ? (target.map { authorize($0.bundleID, false) } ?? false) : current.legacyAllowed
         if allowed != granted { allowed = granted }
         return granted
     }

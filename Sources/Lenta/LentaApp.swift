@@ -58,6 +58,7 @@ final class ClipboardPanel: NSPanel {
     private let quickSearchHotKey = HotKey(id: 5)
     private lazy var quickSearch = QuickSearchPanel()
     private var recordingObservation: AnyCancellable?
+    private var wheelMenuObservation: AnyCancellable?
     private let sequenceHotKey = HotKey(id: 4)
     private var sequenceDeliveryInFlight = false
     private let previewController = QuickPreviewController()
@@ -231,6 +232,13 @@ final class ClipboardPanel: NSPanel {
         let durations = NSMenuItem(title: L10n.tr("Приостановить запись"), action: nil, keyEquivalent: "")
         durations.submenu = options
         menu.addItem(durations)
+        let preciseWheel = menu.addItem(withTitle: L10n.tr("Временно точная прокрутка"),
+                                         action: #selector(togglePreciseWheel), keyEquivalent: "")
+        preciseWheel.target = self
+        wheelMenuObservation = model.mouse.$enabled.combineLatest(model.mouse.$temporarilyPrecise).sink { enabled, precise in
+            preciseWheel.isHidden = !enabled
+            preciseWheel.state = precise ? .on : .off
+        }
         menu.addItem(.separator())
         for (title, selector, key) in [
             (L10n.tr("Настройки…"), #selector(settings), ","), (L10n.tr("Настройки Google Drive…"), #selector(googleDriveSettings), ""), (L10n.tr("Проверить обновления…"), #selector(checkUpdates), ""), (L10n.tr("Завершить Lenta"), #selector(quit), "q")] {
@@ -622,6 +630,7 @@ final class ClipboardPanel: NSPanel {
     @objc private func pauseTomorrow() { model.pauseRecording(until: RecordingPause.tomorrow()) }
     @objc private func pauseManually() { model.pauseRecording(until: nil) }
     @objc func pause() { model.toggleRecording() }
+    @objc private func togglePreciseWheel() { model.mouse.temporarilyPrecise.toggle() }
     func applicationWillTerminate(_ notification: Notification) {
         cornerMonitor.stop()
         model.mouse.stopForTermination()
@@ -754,13 +763,18 @@ final class ClipboardPanel: NSPanel {
                 self.model.recordPasted(clips.map(\.id))
                 if let sequenceEntryID { self.model.finishSequenceEntry(sequenceEntryID) }
                 self.model.status = L10n.tr("Вставлено в {0}", arguments: [String(describing: target?.localizedName ?? L10n.tr("приложение"))])
-            case .permissionRequired, .eventFailed:
+            case .permissionRequired, .eventFailed, .timedOut:
                 if result == .permissionRequired {
                     await self.model.pastePermission.checkAgain(force: true)
                 }
                 guard !Task.isCancelled else { return }
-                guard board.changeCount == expectedChangeCount else { return }
-                self.pasteNotice.show(restart: self.model.pastePermission.restartNeeded) { [weak self] in
+                guard board.changeCount == expectedChangeCount else {
+                    self.model.status = L10n.tr("Буфер изменился до вставки. Повторите команду.")
+                    return
+                }
+                let message = ManualPasteNotice.message(for: result, destination: target?.localizedName ?? L10n.tr("приложение"))
+                self.model.status = message
+                self.pasteNotice.show(message: message, restart: self.model.pastePermission.restartNeeded) { [weak self] in
                     self?.showSettings(.general, showPasteOptions: true)
                 }
             default:
@@ -1007,7 +1021,8 @@ struct ClipboardView: View {
                                     cardView(clip, index: index, width: 218, height: cardHeight,
                                              highlighted: model.marked.contains(clip.id) || singleFocus == clip.id)
                                 }
-                            }.padding(.horizontal, 20).padding(.top, 5).padding(.bottom, 18).background(ThinScrollbars(horizontalWheel:true))
+                            }.padding(.horizontal, 20).padding(.top, 5).padding(.bottom, 18)
+                                .background(ThinScrollbars(horizontalWheel: true, identifier: "lenta.history.shelf", mouse: model.mouse))
                         }.onChange(of: model.selected) { _, value in
                             guard let value, NSEvent.pressedMouseButtons & 1 == 0 else { return }
                             withAnimation(ShelfMotion.selection.animation(reduceMotion: reduceMotion)) {
@@ -1086,7 +1101,7 @@ struct ClipboardView: View {
                         .help(L10n.tr("Создать коллекцию")).accessibilityLabel(L10n.tr("Создать коллекцию"))
                         .popover(isPresented: $creatingCollection, arrowEdge: .trailing) { collectionEditor }
                 }.padding(.vertical, 4).padding(.horizontal, 8)
-                    .background(ThinScrollbars(identifier: "lenta.sidebar.navigation"))
+                    .background(ThinScrollbars(identifier: "lenta.sidebar.navigation", mouse: model.mouse))
             }.frame(maxHeight: .infinity).clipped()
             Divider().padding(.horizontal, 10)
             Button(action: settings) {
@@ -1134,7 +1149,7 @@ struct ClipboardView: View {
                         SmartDestinations(model: model)
                         ForEach(model.collections, id: \.self) { title in sidebar(title, icon: "folder.fill", color: model.collectionColor(title), count: model.records(in: title).count) }
                     }.padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(ThinScrollbars(identifier: "lenta.sidebar.navigation"))
+                        .background(ThinScrollbars(identifier: "lenta.sidebar.navigation", mouse: model.mouse))
                 }.frame(maxHeight: .infinity).clipped()
                 Divider().padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 6)
                 SidebarStatusView(model: model, updates: model.updates, compact: compact,

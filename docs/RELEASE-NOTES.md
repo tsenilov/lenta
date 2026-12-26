@@ -1,7 +1,8 @@
-Lenta 0.5.43 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.44 · macOS 14+ · Apple Silicon and Intel
 
-• On macOS 27.3 or later, automatic paste works with access to individual apps. For paste without repeated prompts, change Ask First to Always only for the destination app. If its Paste command is unavailable, press ⌘V.
-• The same per-app permission supports wheel reversal and smoothing of consecutive steps without added momentum. If macOS denies wheel control, system scrolling continues.
-• Background clipboard reading is checked independently. If macOS denies it, Lenta skips recording new copies and shows the permission status in Settings.
+• Auto-paste settings show whether macOS granted access to all apps. One button opens the system settings for that grant. Lenta explains when access is missing or a paste could not be confirmed.
+• With the all-app grant, wheel controls use the actual recipient of the scroll event. Lenta’s history and settings also handle wheel reversal within their own windows.
+• Four wheel presets include Precise mode for native wheel steps. New installations start with Balanced. Existing tuning is kept, and individual apps can use a different profile.
+• Lenta reapplies its scrollbar style when the system’s scroller preference changes.
 
 This build has no Apple Developer ID signature or notarization. macOS may ask you to confirm the first launch. Sparkle verifies in-app updates.

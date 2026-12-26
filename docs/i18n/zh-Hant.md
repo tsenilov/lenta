@@ -1,7 +1,7 @@
 <p align="center"><a href="https://tsenilov.github.io/lenta/"><img src="../../Sources/Lenta/Resources/LentaRibbon.png" width="72" alt=""></a></p>
 <h1 align="center">Lenta</h1>
 <p align="center" dir="ltr"><a href="../../README.md" lang="en">English</a> · <a href="../../README.ru.md" lang="ru">Русский</a> · <a href="zh-Hans.md" lang="zh-Hans">简体中文</a> · <a href="hi.md" lang="hi">हिन्दी</a> · <a href="es.md" lang="es">Español</a> · <a href="ar.md" lang="ar">العربية</a> · <a href="fr.md" lang="fr">Français</a> · <a href="../LANGUAGES.md">所有語言</a></p>
-<p align="center"><strong>隨時找回剪貼簿裡的內容</strong><br>macOS 14+ · 0.5.43 (63) · GPLv3</p>
+<p align="center"><strong>隨時找回剪貼簿裡的內容</strong><br>macOS 14+ · 0.5.44 (64) · GPLv3</p>
 
 昨天的連結、想引用的一句話、準備傳給朋友的照片。Lenta 會將拷貝過的文字、連結、圖片和 PDF 整理成一張張卡片，排列在螢幕下方。
 

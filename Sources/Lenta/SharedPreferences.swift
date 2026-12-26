@@ -17,6 +17,7 @@ struct SharedPreferences: Codable, Equatable {
     var mouseResponse: Double
     var mouseSpeed: Double
     var mouseMinimumStep: Double
+    var mouseAcceleratesSeries: Bool?
     var mouseExcluded: String
     var excludedApps: String
     var explicitExclusions: Bool? = true
@@ -39,6 +40,7 @@ struct SharedPreferences: Codable, Equatable {
         mouseResponse = model.mouse.response
         mouseSpeed = model.mouse.speed
         mouseMinimumStep = model.mouse.minimumStep
+        mouseAcceleratesSeries = model.mouse.acceleratesSeries ? true : nil
         mouseExcluded = model.mouse.excludedApps
         excludedApps = model.excludedApps
         shortcuts = model.shortcuts.custom
@@ -104,6 +106,7 @@ struct SharedPreferences: Codable, Equatable {
         merge(\.mouseResponse)
         merge(\.mouseSpeed)
         merge(\.mouseMinimumStep)
+        merge(\.mouseAcceleratesSeries)
         result.mouseExcluded = Self.mergeIDs(remote: mouseExcluded, local: local.mouseExcluded, base: base.mouseExcluded)
         result.excludedApps = Self.mergeIDs(remote: excludedApps, local: local.excludedApps, base: base.excludedApps)
         merge(\.shortcuts)
@@ -144,6 +147,7 @@ struct SharedPreferences: Codable, Equatable {
         if mouse.response != mouseResponse { mouse.response = mouseResponse }
         if mouse.speed != mouseSpeed { mouse.speed = mouseSpeed }
         if mouse.minimumStep != mouseMinimumStep { mouse.minimumStep = mouseMinimumStep }
+        if mouse.acceleratesSeries != (mouseAcceleratesSeries ?? false) { mouse.acceleratesSeries = mouseAcceleratesSeries ?? false }
         if mouse.excludedApps != mouseExcluded { mouse.excludedApps = mouseExcluded }
         if model.excludedApps != excludedApps {
             model.excludedApps = excludedApps

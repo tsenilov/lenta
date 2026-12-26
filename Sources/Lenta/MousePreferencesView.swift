@@ -2,9 +2,11 @@ import LentaCore
 import AppKit
 import SwiftUI
 import ApplicationServices
+import UniformTypeIdentifiers
 
 struct MousePreferencesView: View {
     @ObservedObject var mouse: MouseScrollController
+    @ObservedObject var permission: PastePermission
 
     var body: some View {
         let scrollingHelp = L10n.tr("Настройки не влияют на тачпад, жесты и прокрутку с Ctrl или ⌘. Если драйвер мыши передаёт непрерывную прокрутку, она тоже не меняется.")
@@ -29,10 +31,15 @@ struct MousePreferencesView: View {
                 .help(scrollingHelp).settingsRow(L10n.tr("Управление прокруткой мыши"))
 
                 if mouse.enabled && PastePermission.usesScopedAccess {
-                    AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { application in
-                        PastePermission.requestAppAccess(for: application)
-                        mouse.update()
-                    }.settingsRow(L10n.tr("Выбрать приложение…"))
+                    if !PasteEventPoster.canPostShortcut(permission.snapshot) {
+                        Button(L10n.tr("Разрешить для всех приложений…")) { permission.openSettings() }
+                            .settingsRow(L10n.tr("Разрешить для всех приложений…"))
+                        AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { application in
+                            permission.setTarget(application)
+                            permission.requestAccess()
+                            mouse.update()
+                        }.settingsRow(L10n.tr("Выбрать приложение…"))
+                    }
                 } else if mouse.enabled && !PastePermission.Snapshot.read().legacyAllowed {
                     Button {
                         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -50,6 +57,16 @@ struct MousePreferencesView: View {
                 L10n.tr("Плавность колеса") + ". " + L10n.tr("Меньше — быстрее останавливается. Больше — мягче начало и затухание движения.")
                     + (PastePermission.usesScopedAccess ? " " + L10n.tr("Без отправки событий Лента сглаживает только последовательные шаги колеса.") : "")
             ]) {
+                Picker(L10n.tr("Профиль прокрутки"), selection: Binding(
+                    get: { mouse.selectedPreset }, set: { if let preset = $0 { mouse.applyPreset(preset) } }
+                )) {
+                    if mouse.selectedPreset == nil { Text(L10n.tr("Свой")).tag(Optional<WheelPreset>.none) }
+                    ForEach(WheelPreset.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }.settingsRow(L10n.tr("Профиль прокрутки"))
+                if mouse.temporarilyPrecise {
+                    Button(L10n.tr("Вернуть профиль прокрутки")) { mouse.temporarilyPrecise = false }
+                        .settingsRow(L10n.tr("Вернуть профиль прокрутки"))
+                }
                 SettingsSwitch(title: reverseTitle, isOn: $mouse.reverse, hint: reverseHelp)
                 Divider()
                 SettingsSwitch(title: L10n.tr("Плавная прокрутка колесом"), isOn: $mouse.smooth, hint: scrollingHelp)
@@ -61,9 +78,53 @@ struct MousePreferencesView: View {
                 Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }.settingsRow(L10n.tr("По умолчанию"))
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            SettingsCard(L10n.tr("Профили приложений"), icon: "square.stack", help:
+                L10n.tr("Профили приложений действуют на этом Mac. Системная прокрутка сохраняет исходный ввод. Для точного масштабирования выберите «Точный».")) {
+                applicationProfiles
+            }
             SettingsCard(L10n.tr("Исключения для мыши"), icon: "app.badge", help: L10n.tr("В этих приложениях колесо остаётся системным. Выберите их по имени; изменения сохраняются сразу.")) {
                 ExcludedApplicationsView(value: $mouse.excludedApps)
             }
+        }
+        .onAppear { permission.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            permission.refresh()
+        }
+    }
+
+    private var applicationProfiles: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(mouse.applicationProfiles.keys.sorted(), id: \.self) { id in
+                HStack {
+                    let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                    let name = url.map { FileManager.default.displayName(atPath: $0.path) } ?? id
+                    Picker(name, selection: Binding(get: { mouse.applicationProfiles[id] ?? .inherit },
+                                                      set: { mouse.applicationProfiles[id] = $0 })) {
+                        ForEach(ApplicationWheelProfile.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Button { mouse.applicationProfiles.removeValue(forKey: id) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.plain).accessibilityLabel(L10n.tr("Удалить профиль: {0}", arguments: [name]))
+                }
+            }
+            Button { chooseApplications() } label: { Label(L10n.tr("Добавить профиль приложения…"), systemImage: "plus") }
+                .disabled(mouse.applicationProfiles.count >= 256).settingsRow(L10n.tr("Добавить профиль приложения…"))
+        }
+    }
+
+    private func chooseApplications() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.begin { result in
+            guard result == .OK else { return }
+            var profiles = mouse.applicationProfiles
+            for url in panel.urls where profiles.count < 256 {
+                guard let id = Bundle(url: url)?.bundleIdentifier, PastePermission.validBundleID(id), id.utf8.count <= 255 else { continue }
+                if profiles[id] == nil { profiles[id] = .inherit }
+            }
+            mouse.applicationProfiles = profiles
         }
     }
 

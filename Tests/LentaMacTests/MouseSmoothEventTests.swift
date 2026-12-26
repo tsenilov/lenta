@@ -4,22 +4,25 @@ import LentaCore
 @testable import Lenta
 
 final class MouseSmoothEventTests: XCTestCase {
-    @MainActor func testReferenceDefaultsUpgradeOnlyTheFormerDefaultTuple() throws {
+    @MainActor func testNewDefaultsPreserveExistingTuples() throws {
         let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         var mouse: MouseScrollController? = MouseScrollController(defaults: defaults)
-        XCTAssertEqual(mouse?.duration ?? 0, 4.35, accuracy: 0.006)
-        XCTAssertEqual(mouse?.speed, 2.7)
-        XCTAssertEqual(mouse?.minimumStep, 33.6)
+        XCTAssertEqual(mouse?.selectedPreset, .balanced)
+        XCTAssertEqual(mouse?.duration ?? 0, 2, accuracy: 0.006)
+        XCTAssertEqual(mouse?.speed, 1)
+        XCTAssertEqual(mouse?.minimumStep, 24)
+        XCTAssertFalse(mouse?.enabled ?? true)
         mouse = nil
         defaults.removePersistentDomain(forName: name)
         defaults.set(0.08, forKey: "mouse.response")
         defaults.set(1, forKey: "mouse.speed")
         defaults.set(32, forKey: "mouse.minimumStep")
         mouse = MouseScrollController(defaults: defaults)
-        XCTAssertEqual(mouse?.speed, 2.7)
-        XCTAssertEqual(mouse?.response, WheelTuning.response)
+        XCTAssertEqual(mouse?.speed, 1)
+        XCTAssertEqual(mouse?.response, 0.08)
+        XCTAssertEqual(mouse?.minimumStep, 32)
         mouse = nil
         defaults.removePersistentDomain(forName: name)
         defaults.set(0.12, forKey: "mouse.response")
@@ -31,7 +34,7 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertEqual(mouse?.minimumStep, 40)
     }
 
-    @MainActor func testPreviousProfileMigratesOnceAndResetKeepsExclusions() throws {
+    @MainActor func testPriorProfileSurvivesUpgradeAndResetKeepsExclusions() throws {
         let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -44,12 +47,11 @@ final class MouseSmoothEventTests: XCTestCase {
         defaults.set(false, forKey: "mouse.smooth")
         defaults.set("com.example.editor", forKey: "mouse.excluded")
         let mouse = MouseScrollController(defaults: defaults)
-        XCTAssertEqual(mouse.response, WheelTuning.response)
-        XCTAssertEqual(mouse.speed, 2.7)
-        XCTAssertEqual(mouse.minimumStep, 33.6)
+        XCTAssertEqual(mouse.response, previousResponse)
+        XCTAssertEqual(mouse.speed, 3)
+        XCTAssertEqual(mouse.minimumStep, 35)
         XCTAssertFalse(mouse.reverse)
         XCTAssertFalse(mouse.smooth)
-        XCTAssertEqual(defaults.integer(forKey: "mouse.tuningVersion"), 2)
 
         mouse.response = previousResponse
         mouse.speed = 3
@@ -67,9 +69,32 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertTrue(customized.smooth)
         XCTAssertFalse(customized.enabled)
         XCTAssertEqual(customized.excludedApps, "com.example.editor")
-        XCTAssertEqual(customized.response, WheelTuning.response)
-        XCTAssertEqual(customized.speed, 2.7)
-        XCTAssertEqual(customized.minimumStep, 33.6)
+        XCTAssertEqual(customized.selectedPreset, .balanced)
+    }
+
+    @MainActor func testPreciseAndApplicationProfilesRespectExistingSettings() throws {
+        let name = "Lenta.MouseProfiles.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        mouse.applyPreset(.fast)
+        mouse.applicationProfiles = ["com.example.canvas": .precise, "com.example.sheet": .system, "com.example.other": .reverseOnly]
+        XCTAssertTrue(mouse.effectiveWheelProfile(for: nil).acceleratesSeries)
+        let precise = mouse.effectiveWheelProfile(for: "com.example.canvas")
+        XCTAssertFalse(precise.smooth)
+        XCTAssertTrue(precise.reverse)
+        XCTAssertFalse(precise.acceleratesSeries)
+        XCTAssertFalse(mouse.effectiveWheelProfile(for: "com.example.sheet").reverse)
+        XCTAssertFalse(mouse.effectiveWheelProfile(for: "com.example.sheet").smooth)
+        XCTAssertFalse(mouse.effectiveWheelProfile(for: "com.example.other").smooth)
+        mouse.temporarilyPrecise = true
+        XCTAssertFalse(mouse.effectiveWheelProfile(for: nil).smooth)
+        XCTAssertFalse(mouse.effectiveWheelProfile(for: "com.example.sheet").reverse)
+        XCTAssertEqual(mouse.selectedPreset, .fast)
+        let reopened = MouseScrollController(defaults: defaults)
+        XCTAssertFalse(reopened.temporarilyPrecise)
+        XCTAssertEqual(reopened.selectedPreset, .fast)
+        XCTAssertEqual(reopened.applicationProfiles, mouse.applicationProfiles)
     }
 
     @MainActor func testSettingsBackupsAcceptEveryVisibleWheelDuration() throws {

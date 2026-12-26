@@ -44,10 +44,20 @@ struct PastePreferencesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             status
+            if PastePermission.usesScopedAccess, !permission.snapshot.accessibility {
+                Text(L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if PastePermission.usesScopedAccess, let target = permission.target {
+                Text(verbatim: permission.allowed
+                    ? L10n.tr("Доступ для {0} разрешён", arguments: [target.name])
+                    : L10n.tr("Доступ для {0} не выдан", arguments: [target.name]))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             PreferenceActions {
                 primaryAction
                 checkButton.settingsRow(L10n.tr("Проверить доступ"))
-                if PastePermission.usesScopedAccess || !permission.allowed {
+                if PastePermission.usesScopedAccess ? permission.snapshot.accessibility : !permission.allowed {
                     Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
                 }
             }
@@ -73,10 +83,14 @@ struct PastePreferencesView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await permission.checkAgain() } }
     }
 
+    private var ready: Bool {
+        PastePermission.usesScopedAccess ? PasteEventPoster.canPostShortcut(permission.snapshot) : permission.allowed
+    }
+
     private var status: some View {
         HStack(spacing: 6) {
-            Image(systemName: permission.allowed ? "checkmark.circle.fill" : "info.circle")
-                .foregroundStyle(permission.allowed ? Color.green : Color.secondary)
+            Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
+                .foregroundStyle(ready ? Color.green : Color.secondary)
                 .accessibilityHidden(true)
             Text(verbatim: statusText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -85,10 +99,12 @@ struct PastePreferencesView: View {
 
     private var statusText: String {
         if PastePermission.usesScopedAccess {
-            guard let target = permission.target else { return L10n.tr("Выберите приложение для автовставки.") }
-            return permission.allowed
-                ? L10n.tr("Доступ для {0} разрешён", arguments: [target.name])
-                : L10n.tr("Доступ для {0} не выдан", arguments: [target.name])
+            guard permission.snapshot.accessibility else {
+                return L10n.tr("Общий доступ для автовставки и мыши не выдан.")
+            }
+            return permission.snapshot.eventPosting
+                ? L10n.tr("Автовставка и мышь получили доступ ко всем приложениям.")
+                : L10n.tr("Доступ ко всем приложениям разрешён. Отправка событий недоступна.")
         }
         if permission.allowed { return L10n.tr("Универсальный доступ разрешён") }
         return permission.restartNeeded ? L10n.tr("Доступ выдан — перезапустите Lenta") :
@@ -97,10 +113,14 @@ struct PastePreferencesView: View {
 
     @ViewBuilder private var primaryAction: some View {
         if PastePermission.usesScopedAccess {
-            AppPermissionPicker(title: L10n.tr("Разрешить автовставку…")) { app in
+            if !permission.snapshot.accessibility {
+                Button(L10n.tr("Разрешить для всех приложений…")) { permission.openSettings() }
+                    .buttonStyle(.borderedProminent).settingsRow(L10n.tr("Разрешить для всех приложений…"))
+            }
+            AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { app in
                 permission.setTarget(app)
                 permission.requestAccess()
-            }.settingsRow(L10n.tr("Разрешить автовставку…"))
+            }.settingsRow(L10n.tr("Выбрать приложение…"))
         } else if permission.restartNeeded {
             Button(L10n.tr("Перезапустить Lenta")) { permission.restartApplication() }
                 .buttonStyle(.borderedProminent)

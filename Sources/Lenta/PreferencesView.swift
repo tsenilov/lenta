@@ -84,7 +84,7 @@ struct PreferencesView: View {
                     case .general: general
                     case .sync: synchronization
                     case .privacy: privacy
-                    case .mouse: MousePreferencesView(mouse: model.mouse)
+                    case .mouse: MousePreferencesView(mouse: model.mouse, permission: model.pastePermission)
                     case .keyboard: keyboard
                     case .data:
                         storage
@@ -93,7 +93,7 @@ struct PreferencesView: View {
                     case .updates: UpdatePreferencesView(updater: model.updates)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
-                    .background(ThinScrollbars(identifier: "lenta.settings.content"))
+                    .background(ThinScrollbars(identifier: "lenta.settings.content", mouse: model.mouse))
             }
             .onPreferenceChange(SettingsRowsKey.self) { availableRows = $0 }
             .environment(\.settingsHighlight, destination)
@@ -263,7 +263,7 @@ struct PreferencesView: View {
             SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: [
                 L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")
             ] + (PastePermission.usesScopedAccess ? [
-                L10n.tr("В разделе «Обход защиты системы и приложений» добавьте Lenta и выберите только нужные приложения."),
+                L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."),
                 L10n.tr("По умолчанию macOS предлагает «Только по запросу». Для автовставки без повторных запросов выберите «Всегда» только для нужного приложения.")
             ] : [])) {
                 PastePreferencesView(permission: model.pastePermission, inspected: showPasteOptions)

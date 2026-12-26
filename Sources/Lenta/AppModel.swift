@@ -1917,7 +1917,7 @@ import UniformTypeIdentifiers
             changes($hotCorner), changes($cornerDelay), changes($cornerOption), changes($excludedApps),
             changes($keepDuplicates), changes($orderCollectionsByName), changes(shortcuts.$custom), changes(updates.$automaticallyChecks),
             changes(mouse.$smooth), changes(mouse.$reverse), changes(mouse.$response), changes(mouse.$speed),
-            changes(mouse.$minimumStep), changes(mouse.$excludedApps),
+            changes(mouse.$minimumStep), changes(mouse.$acceleratesSeries), changes(mouse.$excludedApps),
             $collectionCatalog.map(\.theme).removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
         ]
         settingsObservation = Publishers.MergeMany(streams)
@@ -2855,6 +2855,8 @@ import UniformTypeIdentifiers
         mouse.enabled = false; mouse.reverse = value.mouseReverse; mouse.smooth = value.mouseSmooth
         mouse.response = value.mouseResponse; mouse.excludedApps = value.mouseExcluded
         mouse.speed = value.mouseSpeed ?? 1; mouse.minimumStep = value.mouseMinimumStep ?? 32
+        mouse.acceleratesSeries = value.mouseAcceleratesSeries ?? false
+        if let profiles = value.mouseApplicationProfiles { mouse.applicationProfiles = profiles }
         updates.automaticallyChecks = value.automaticUpdates; automaticSettingsBackups = value.automaticBackups
         orderCollectionsByName = value.collectionsByName
         // Retention can delete old data. Restore it without invoking immediate cleanup.

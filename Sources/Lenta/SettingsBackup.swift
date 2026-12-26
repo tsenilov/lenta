@@ -20,6 +20,8 @@ struct SettingsSnapshot: Codable {
     var mouseResponse: Double
     var mouseSpeed: Double?
     var mouseMinimumStep: Double?
+    var mouseAcceleratesSeries: Bool?
+    var mouseApplicationProfiles: [String: ApplicationWheelProfile]?
     var mouseExcluded: String
     var automaticUpdates: Bool
     var automaticBackups: Bool
@@ -34,6 +36,8 @@ struct SettingsSnapshot: Codable {
         mouseEnabled = model.mouse.enabled; mouseReverse = model.mouse.reverse; mouseSmooth = model.mouse.smooth
         mouseResponse = model.mouse.response; mouseExcluded = model.mouse.excludedApps
         mouseSpeed = model.mouse.speed; mouseMinimumStep = model.mouse.minimumStep
+        mouseAcceleratesSeries = model.mouse.acceleratesSeries ? true : nil
+        mouseApplicationProfiles = model.mouse.applicationProfiles
         automaticUpdates = model.updates.automaticallyChecks; automaticBackups = model.automaticSettingsBackups
         collectionsByName = model.orderCollectionsByName; shortcuts = model.shortcuts.custom
         cardOrders = model.sectionOrders; cardOrders["История"] = model.historyOrder
@@ -47,6 +51,11 @@ struct SettingsSnapshot: Codable {
               mouseResponse.isFinite, (0.005...1).contains(mouseResponse),
               mouseSpeed.map({ $0.isFinite && (0.25...4).contains($0) }) ?? true,
               mouseMinimumStep.map({ $0.isFinite && (0...120).contains($0) }) ?? true,
+              mouseApplicationProfiles.map({ profiles in
+                  profiles.count <= 256 && profiles.keys.allSatisfy {
+                      !$0.isEmpty && $0.utf8.count <= 255 && !$0.contains(where: { $0.isWhitespace || $0 == "/" })
+                  }
+              }) ?? true,
               excludedApps.utf8.count < 32768, mouseExcluded.utf8.count < 32768,
               shortcuts.count <= ShortcutAction.allCases.count, cardOrders.count <= 1002,
               cardOrders.keys.allSatisfy({ $0.utf8.count <= 512 && !$0.hasPrefix("device:") }),

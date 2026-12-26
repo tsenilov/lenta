@@ -4,6 +4,45 @@ import LentaCore
 @testable import Lenta
 
 final class PastePermissionTests: XCTestCase {
+    @MainActor func testGlobalAccessIsLiveWithoutTargetAndIndependentOfAppGrant() throws {
+        var global = false, posting = true, openings = 0
+        let permission = PastePermission(scoped: true, authorize: { _, prompt in
+            XCTAssertFalse(prompt)
+            return true
+        }, allApplications: { global }, preflight: { posting }, showSettings: { openings += 1 })
+        XCTAssertFalse(permission.snapshot.accessibility)
+        XCTAssertEqual(openings, 0)
+        permission.openSettings()
+        XCTAssertEqual(openings, 1)
+        XCTAssertFalse(permission.snapshot.accessibility)
+        global = true
+        permission.refresh()
+        XCTAssertNil(permission.target)
+        XCTAssertTrue(PasteEventPoster.canPostShortcut(permission.snapshot))
+        posting = false
+        permission.refresh()
+        XCTAssertTrue(permission.snapshot.accessibility)
+        XCTAssertFalse(PasteEventPoster.canPostShortcut(permission.snapshot))
+        permission.select(try XCTUnwrap(PastePermission.Target(bundleID: "test.editor", name: nil)))
+        global = false
+        posting = true
+        permission.refresh()
+        XCTAssertTrue(permission.allowed)
+        XCTAssertFalse(permission.snapshot.accessibility)
+        XCTAssertFalse(PasteEventPoster.canPostShortcut(permission.snapshot))
+        XCTAssertEqual(openings, 1)
+    }
+
+    @MainActor func testManualPasteNoticeDistinguishesDenialFocusTimeoutAndUnconfirmedAction() {
+        let denial = ManualPasteNotice.message(for: .permissionRequired, destination: "Editor")
+        let timeout = ManualPasteNotice.message(for: .timedOut, destination: "Editor")
+        let uncertain = ManualPasteNotice.message(for: .eventFailed, destination: "Editor")
+        XCTAssertTrue(denial.contains("Editor"))
+        XCTAssertNotEqual(denial, timeout)
+        XCTAssertNotEqual(uncertain, timeout)
+        XCTAssertFalse(uncertain.contains("⌘V"))
+    }
+
     @MainActor func testScopedGrantOnlyAppliesToItsTargetAndNeverAppearsInDiagnostics() throws {
         let editor = try XCTUnwrap(PastePermission.Target(bundleID: "test.authorized", name: "Private Editor"))
         let browser = try XCTUnwrap(PastePermission.Target(bundleID: "test.denied", name: "Private Browser"))

@@ -61,6 +61,29 @@ final class ShelfScrollTests: XCTestCase {
         XCTAssertEqual(scroll.identifier?.rawValue, "fixture.attached")
     }
 
+    @MainActor func testScrollerPreferenceChangeReappliesStyleOnAttachedViewport() async throws {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { throw XCTSkip("Requires an AppKit display") }
+        let frame = NSRect(x: 0, y: 0, width: 300, height: 120)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: true)
+        let scroll = CountingScrollView(frame: frame)
+        let document = NSView(frame: NSRect(x: 0, y: 0, width: 1800, height: 100))
+        let anchor = ScrollbarStyleAnchor()
+        scroll.documentView = document
+        document.addSubview(anchor)
+        window.contentView = scroll
+        await flushStyleUpdates()
+        let expected = scroll.scrollerStyle
+        scroll.scrollerStyle = expected == .overlay ? .legacy : .overlay
+        let before = scroll.styleAssignments
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        await flushStyleUpdates()
+        XCTAssertEqual(scroll.styleAssignments, before + 1)
+        XCTAssertEqual(scroll.scrollerStyle, expected)
+        XCTAssertFalse(scroll.drawsBackground)
+        XCTAssertFalse(scroll.contentView.drawsBackground)
+    }
+
     @MainActor private func flushStyleUpdates() async {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
@@ -96,5 +119,21 @@ final class ShelfScrollTests: XCTestCase {
         cg.setIntegerValueField(.eventSourceUserData,value:MouseScrollController.marker)
         XCTAssertTrue(ScrollbarStyleAnchor.scrollWheelHorizontally(try XCTUnwrap(NSEvent(cgEvent:cg)),in:scroll))
         XCTAssertGreaterThan(scroll.contentView.bounds.origin.x,0)
+    }
+
+    @MainActor func testLocalReverseChangesOnlyDiscreteWheelAndPreservesOriginal() throws {
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0))
+        let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+        let reversed = try XCTUnwrap(ScrollbarStyleAnchor.reversedWheel(event))
+        XCTAssertEqual(reversed.scrollingDeltaY, -event.scrollingDeltaY)
+        XCTAssertEqual(event.cgEvent?.getIntegerValueField(.scrollWheelEventDeltaAxis1), 3)
+        cg.flags = .maskAlternate
+        XCTAssertNil(ScrollbarStyleAnchor.reversedWheel(try XCTUnwrap(NSEvent(cgEvent: cg))))
+        cg.flags = []
+        cg.setIntegerValueField(.eventSourceUserData, value: MouseScrollController.marker)
+        XCTAssertNil(ScrollbarStyleAnchor.reversedWheel(try XCTUnwrap(NSEvent(cgEvent: cg))))
+        cg.setIntegerValueField(.eventSourceUserData, value: 0)
+        cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        XCTAssertNil(ScrollbarStyleAnchor.reversedWheel(try XCTUnwrap(NSEvent(cgEvent: cg))))
     }
 }

@@ -14,7 +14,21 @@ import LentaCore
         panel = nil
     }
 
-    func show(restart: Bool, configure: @escaping () -> Void) {
+    static func message(for result: PasteResult, destination: String) -> String {
+        switch result {
+        case .permissionRequired:
+            return L10n.tr("Нет доступа к {0}. Скопировано, нажмите ⌘V.", arguments: [destination])
+        case .eventFailed:
+            // AX may have performed the action before its reply timed out.
+            return L10n.tr("Не удалось подтвердить вставку. Проверьте результат перед повтором.")
+        case .timedOut:
+            return L10n.tr("Не удалось дождаться фокуса или отпускания клавиш. Скопировано, нажмите ⌘V.")
+        default:
+            return L10n.tr("Скопировано · нажмите ⌘V в нужном приложении.")
+        }
+    }
+
+    func show(message: String, restart: Bool, configure: @escaping () -> Void) {
         dismiss()
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         let notice = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -25,7 +39,7 @@ import LentaCore
         notice.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let view = NSHostingView(rootView: HStack(spacing: 14) {
             Image(systemName: "doc.on.clipboard")
-            Text(L10n.tr("Скопировано · нажмите ⌘V в нужном приложении."))
+            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
             Button(restart ? L10n.tr("Доступ выдан — перезапустите Lenta") : L10n.tr("Настроить…")) { [weak self] in
                 self?.dismiss()
                 configure()
