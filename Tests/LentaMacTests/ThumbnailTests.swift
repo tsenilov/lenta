@@ -35,6 +35,28 @@ final class ThumbnailTests: XCTestCase {
         let changed = try XCTUnwrap(changedImage)
         XCTAssertEqual(changed.size.width/changed.size.height,1.0/3.0,accuracy:0.02)
     }
+
+    @MainActor func testLargePreviewUsesItsOwnResolutionAndDoesNotEvictTheThumbnail() async throws {
+        let (_, png) = try fixture(width: 6144, height: 256)
+        let content = ClipContent(kind: .image, text: "Landscape", source: "Fixture", deviceName: "Test",
+                                  fingerprint: "large-preview", representations: ["public.png": png])
+        let queue = CountingQueue()
+        let decoder = ClipThumbnail(queue: queue)
+        let id = UUID()
+        let smallResult = await decoder.lookupImage(id: id, content: content)
+        let small = try XCTUnwrap(smallResult)
+        let previewResult = await decoder.lookupImage(id: id, content: content, resolution: .preview)
+        let preview = try XCTUnwrap(previewResult)
+        XCTAssertLessThanOrEqual(small.size.width, 600)
+        XCTAssertGreaterThan(preview.size.width, small.size.width)
+        XCTAssertLessThanOrEqual(preview.size.width, 4096)
+        XCTAssertEqual(preview.size.width / preview.size.height, 24, accuracy: 0.2)
+
+        let warmThumbnail = await decoder.lookupImage(id: id, content: content)
+        XCTAssertTrue(warmThumbnail === small)
+        _ = await decoder.lookupImage(id: id, content: content, resolution: .preview)
+        XCTAssertEqual(queue.submissions, 3, "The full preview must not remain in the cache after display")
+    }
     @MainActor func testLaterPDFProvidesThumbnailWhenNoBitmapExists() async throws {
         let (pageImage, _) = try fixture(width: 120, height: 40)
         let document = PDFDocument()

@@ -153,6 +153,10 @@ final class PresentationTests: XCTestCase {
     }
 
     @MainActor func testPreviewFitsAllFourCornersOfPortraitAndLandscapePhotos() async throws {
+        func hasRaster(_ view: NSView) -> Bool {
+            if let fitted = view as? FittedPreviewImageView { return fitted.imageView.image != nil }
+            return view.subviews.contains(where: hasRaster)
+        }
         for (name, size) in [("portrait", NSSize(width: 1000, height: 3000)), ("landscape", NSSize(width: 3200, height: 800))] {
             let image = NSImage(size: size); image.lockFocus()
             NSColor.gray.setFill(); NSRect(origin: .zero, size: size).fill()
@@ -168,7 +172,12 @@ final class PresentationTests: XCTestCase {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 420), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             window.contentView = host; window.appearance = NSAppearance(named: .aqua); window.orderFront(nil)
             defer { window.orderOut(nil) }
-            try await Task.sleep(nanoseconds: 120_000_000); host.layoutSubtreeIfNeeded()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while !hasRaster(host), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+                host.layoutSubtreeIfNeeded()
+            }
+            XCTAssertTrue(hasRaster(host), "The decoded preview must be available before capture")
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: bitmap)
             try save(bitmap, name: "quick-preview-" + name)
             var corners = [Int](repeating: 0, count: 4)
