@@ -104,8 +104,6 @@ struct ClipPreviewView: View {
     var paste: (() -> Void)? = nil
     @State private var liveText = false
     @State private var analysisStatus = ""
-    @State private var imageRequest = UUID()
-    @State private var raster: (fingerprint: String, image: NSImage?)?
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -146,11 +144,8 @@ struct ClipPreviewView: View {
                 RichPreview(content: content).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pdf = content.representations["com.adobe.pdf"] {
                 PreviewPDF(data: pdf)
-            } else if content.kind == .image, raster?.fingerprint != content.fingerprint {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if content.kind == .image, let image = raster?.image {
-                LiveTextPreviewImage(image: image, identity: content.fingerprint, enabled: liveText, status: $analysisStatus)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
+            } else if content.kind == .image, let bytes = RichClipboard.imageBytes(content).first, let image = NSImage(data: bytes) {
+                LiveTextPreviewImage(image: image, identity: content.fingerprint, enabled: liveText, status: $analysisStatus).frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
                     .background(Color(nsColor: .underPageBackgroundColor))
             } else {
                 ScrollView(content.kind == .code ? [.horizontal, .vertical] : [.vertical]) {
@@ -162,13 +157,6 @@ struct ClipPreviewView: View {
         }.frame(minWidth: 400, minHeight: 260).background(style.canvas)
             .tint(theme == .system ? nil : style.accent)
             .environment(\.locale, L10n.locale)
-            .task(id: content.fingerprint) {
-                raster = nil
-                guard content.kind == .image, !content.isComposite, content.representations["com.adobe.pdf"] == nil else { return }
-                let image = await ClipThumbnail.preview(id: imageRequest, content: content)
-                guard !Task.isCancelled else { return }
-                raster = (content.fingerprint, image)
-            }
             .onExitCommand {
                 if let find = draft?.find, find.visible { find.close() } else { close() }
             }
@@ -179,7 +167,6 @@ struct ClipPreviewView: View {
             }
     }
 }
-
 private struct PreviewPDF: NSViewRepresentable {
     let data: Data
     func makeNSView(context: Context) -> PDFView { let v = PDFView(); v.autoScales = true; v.displayMode = .singlePageContinuous; v.document = PDFDocument(data: data); return v }
