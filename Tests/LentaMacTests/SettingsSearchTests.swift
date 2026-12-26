@@ -118,10 +118,14 @@ final class SettingsSearchTests: XCTestCase {
             let name = dark ? "settings-row-slots" : "settings-row-paste"
             if previews { try captureSettingsPreview(host, name: name + "-search") }
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            try await Task.sleep(for: .milliseconds(380))
             func children(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(children) }
-            let buttons = children(host).compactMap { $0 as? RecorderButton }
             let expected = model.shortcuts.binding(dark ? .plainSlots : .plainPaste)
+            try await waitForSettingsLayout {
+                children(host).compactMap { $0 as? RecorderButton }.contains { button in
+                    button.value == expected && button.visibleRect.contains(NSPoint(x: button.bounds.midX, y: button.bounds.midY))
+                }
+            }
+            let buttons = children(host).compactMap { $0 as? RecorderButton }
             let button = try XCTUnwrap(buttons.first { $0.value == expected })
             XCTAssertTrue(button.visibleRect.contains(NSPoint(x: button.bounds.midX, y: button.bounds.midY)))
             XCTAssertFalse(buttons.contains(where: \.recording))
@@ -157,13 +161,24 @@ final class SettingsSearchTests: XCTestCase {
             try captureSettingsPreview(host, name: "settings-search")
         }
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await Task.sleep(for: .milliseconds(380))
         func children(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(children) }
+        try await waitForSettingsLayout {
+            children(host).compactMap { $0 as? NSScrollView }.contains {
+                $0.identifier?.rawValue == "lenta.settings.content" && $0.contentView.bounds.origin.y > 100
+            }
+        }
         let scroll = try XCTUnwrap(children(host).compactMap { $0 as? NSScrollView }
             .first { $0.identifier?.rawValue == "lenta.settings.content" })
         XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, 100)
         if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
             try captureSettingsPreview(host, name: "settings-jump")
+        }
+    }
+
+    @MainActor private func waitForSettingsLayout(_ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !ready() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(30))
         }
     }
 }

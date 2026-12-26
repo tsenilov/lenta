@@ -338,7 +338,7 @@ extension EncryptedHistoryStartupTests {
 }
 
 extension EncryptedHistoryStartupTests {
-    @MainActor func testBackupReadBeforeFirstSyncUsesOnlyCloudSeed() async throws {
+    @MainActor func testBackupReadBeforeFirstSyncUsesOnlyCloudSeedWithoutPublishing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
@@ -353,9 +353,9 @@ extension EncryptedHistoryStartupTests {
         model.auth.connected = true
         let restored = try await model.downloadCloudSettingsBackup(record)
         XCTAssertEqual(try SettingsSnapshot.decode(restored).deviceName, snapshot.deviceName)
-        let bytes = try XCTUnwrap(provider.cloud.keys.values.first)
-        let posted = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        XCTAssertEqual(posted["keyIDs"] as? [String], [seedID])
+        XCTAssertTrue(provider.cloud.keys.isEmpty, "A backup read must never publish a key envelope.")
+        let journalCipher = try Vault(rawKey: keys.journalKey)
+        XCTAssertThrowsError(try CloudSettingsBackup.open(provider.bytes, name: record.name, cipher: journalCipher))
         model.auth.connected = false
         await model.prepareForTermination()
     }

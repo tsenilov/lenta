@@ -94,6 +94,59 @@ public struct CollectionCatalog: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
+    /// Archive stamps predate the current signing identity. Rebind the imported
+    /// writer before merging, without granting the backup any receive receipts.
+    /// The caller supplies a stable, reserved alias outside real device IDs.
+    public mutating func detachRestoredAuthorship(of device: String, alias: String,
+                                                 preserving local: Self = Self()) throws {
+        guard device != alias, (1...128).contains(device.utf8.count), (1...128).contains(alias.utf8.count)
+        else { throw HistoryError.invalidOperation }
+        // Detect malformed registers and conflicting immutable stamps before
+        // changing their identities. An error must leave the archive untouched.
+        var check = local
+        try check.mergeArchivedCollections(self)
+        var next = self
+        next.receivedSourceClocks = nil
+        // A backup made after an earlier restore can already contain the alias.
+        // Pick the first free suffix deterministically, using only archive data.
+        var occupied = Set(colors.values.map { $0.stamp.device })
+        occupied.formUnion(displayNames.values.map { $0.stamp.device })
+        occupied.formUnion(removed.values.map { $0.stamp.device })
+        if let ordering { occupied.insert(ordering.stamp.device) }
+        if let appearance { occupied.insert(appearance.stamp.device) }
+        if let organization { occupied.formUnion(organization.archiveIdentities) }
+        guard occupied.contains(device) else { self = next; return }
+        var replacement = alias
+        var suffix = 0
+        while occupied.contains(replacement) || replacement == device {
+            suffix += 1
+            replacement = alias + "-" + String(suffix)
+            guard replacement.utf8.count <= 128 else { throw HistoryError.identityCollision }
+        }
+        func detached<T>(_ input: Register<T>) -> Register<T> {
+            guard input.stamp.device == device else { return input }
+            return Register(value: input.value, stamp: Stamp(counter: input.stamp.counter, device: replacement))
+        }
+        // Do not turn a duplicate of a live local register into a competing
+        // author under a different tie-break order.
+        for id in colors.keys {
+            if local.colors[id]?.stamp.device == device {
+                next.colors[id] = nil
+                next.displayNames[id] = nil
+            }
+        }
+        next.colors = next.colors.mapValues(detached)
+        next.displayNames = next.displayNames.filter { local.displayNames[$0.key]?.stamp.device != device }.mapValues(detached)
+        next.removed = next.removed.filter { local.removed[$0.key]?.stamp.device != device }.mapValues(detached)
+        next.ordering = local.ordering?.stamp.device == device ? nil : ordering.map(detached)
+        next.appearance = appearance.map(detached)
+        try next.organization?.detachRestoredAuthorship(of: device, alias: replacement,
+                                                        preserving: local.organization, clock: clock)
+        check = local
+        try check.mergeArchivedCollections(next)
+        self = next
+    }
+
     public mutating func mergeSource(_ incoming: Self, from device: String, includeAppearance: Bool = true) throws {
         try incoming.validateSource(device)
         guard incoming.clock > 0, incoming.clock >= (receivedSourceClocks?[device] ?? 0) else { return }

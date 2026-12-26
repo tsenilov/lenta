@@ -59,7 +59,7 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
   upgrade, Lenta verifies the journal under a new local key before switching
   to it. The original encrypted journal remains on the Mac for recovery.
   The existing cloud seed continues to read and write the current Drive data.
-- Google Drive receives encrypted clipboard payloads. In both hidden and selected
+- In legacy mode, Google Drive receives encrypted clipboard payloads. In both hidden and selected
   folders, approve only matching device codes on both Macs. Approvals are local
   to the account, storage location and this Mac’s pairing key. Previously observed
   devices are not automatically approved. Upgrade all clients before sharing.
@@ -67,7 +67,12 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
   An older client can still enroll peers automatically. Previously distributed
   keys cannot be withdrawn by changing a permission.
 - Hiding a Mac in the sidebar does not revoke the keys or data it already has.
-  Cryptographic revocation needs key rotation and support from every participant.
+  In a protected Drive group, each Mac confirms when it has stopped sending to
+  the removed device. An offline peer may still be pending. Confirmation covers
+  the checked participants and cannot erase previously received data.
+- Once this Mac joins a protected group, it stops writing through the legacy
+  Drive path. Legacy history remains local. The group publishes new operations
+  authored by this Mac, and protects archive uploads using the same peer rules.
 - Separate Google-account profiles are not implemented. A different account is
   blocked before the bound clipboard archive can be sent to it.
 - Deletion does not erase copies in other apps, old backups, SSD snapshots or

@@ -869,7 +869,7 @@ struct SettingsSyncKey: Comparable {
             let gate = guarded ? try auth.publicationGate() : nil
             let ticket: CloudPublicationGate.Ticket?
             if let protectedPublication {
-                ticket = try gate?.beginWrite(protectedPublication.intent)
+                ticket = try gate?.beginWrite(protectedPublication.intent, continuingPartial: request.httpMethod == "PUT")
                 protectedPublication.rejected = false
                 protectedPublication.dispatched = true
             } else {
@@ -1014,9 +1014,14 @@ extension GoogleDriveProvider {
             metadata = try await request(path: "files/\(intent.id)", query: ["fields": Self.protectedFields],
                                          retryTransient: false, isEnabled: enabled)
         } catch let failure as GoogleDriveFailure where recovering && failure.statusCode == 404 {
-            // Only a missing metadata record can release an unsubmitted reservation.
-            // A missing media response is ambiguous even after a matching listing.
-            guard enabled(), try !auth.publicationGate().hasPendingWrite() else { throw failure }
+            // Never infer failure of a submitted object from absence. A
+            // confirmed partial upload has not submitted a complete file.
+            guard enabled() else { throw CancellationError() }
+            let gate = try auth.publicationGate()
+            if try gate.hasPendingWrite() {
+                do { try gate.abandonConfirmedPartial(intent) }
+                catch CloudPublicationGate.Failure.unknownOutcome { throw failure }
+            }
             return false
         }
         let file = try JSONDecoder().decode(DriveFile.self, from: metadata)

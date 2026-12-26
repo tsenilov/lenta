@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import LentaCore
 
@@ -5,6 +6,7 @@ import LentaCore
 /// retains the locally confirmed identity and the write gate survives restarts.
 @MainActor final class ProtectedCloudSync {
     static let restoredHistoryKey = "protected-history-archive-imports"
+    static let activatedHistoryKey = "protected-history-activated"
     struct Peer: Identifiable {
         let device: CloudTrustV2.Device
         let fingerprint: String?
@@ -18,6 +20,77 @@ import LentaCore
         let candidates: [Peer]
         let pending: Int
         let confirmed: Int
+        let waitingFor: [CloudTrustV2.Device]
+    }
+
+    /// Bind the initial snapshot to the explicit group selection before
+    /// fencing v1. A restart must not move this cutoff past offline edits.
+    private struct Activation: Codable, Equatable {
+        let location: String
+        let group: UUID
+        let device: String
+        let clock: UInt64
+        let preferences: SharedPreferences
+    }
+
+    static func activationPending(trust: CloudTrustV2, store: any SecretStore) throws -> Bool {
+        try store.get("activating-" + trust.name) != nil
+    }
+
+    static func activate(trust: CloudTrustV2, gate: CloudPublicationGate, store: any SecretStore,
+                         group: UUID?, device: String, clock: UInt64, preferences: SharedPreferences) throws {
+        let key = "activating-" + trust.name
+        let current = try trust.currentStatus()
+        let plan: Activation
+        if let bytes = try store.get(key) {
+            plan = try JSONDecoder().decode(Activation.self, from: bytes)
+            guard plan.location == trust.name, plan.device == device, group == nil || group == plan.group,
+                  current == nil || (current?.group == plan.group && current?.own.historyDeviceID == device)
+            else { throw CloudTrustV2.Failure.stale }
+        } else {
+            guard let group, current == nil else { throw CloudTrustV2.Failure.stale }
+            guard try !gate.hasPendingWrite() else { throw CloudPublicationGate.Failure.unknownOutcome }
+            try preferences.validate()
+            plan = Activation(location: trust.name, group: group, device: device, clock: clock, preferences: preferences)
+            try store.set(try encode(plan), account: key)
+        }
+        try flush(key, in: store)
+        try gate.acknowledge(gate.blockLegacyWrites())
+        let status = try current ?? trust.switchGroup(to: plan.group, replacing: nil, historyDeviceID: device)
+        try flush(trust.name, in: store)
+        let history = "protected-history-start-" + status.scope
+        let settings = "protected-preferences-" + status.scope
+        let baseline = try encode(plan.clock)
+        if let bytes = try store.get(history) {
+            guard bytes == baseline else { throw CloudTrustV2.Failure.stale }
+        } else { try store.set(baseline, account: history) }
+        try flush(history, in: store)
+        let initial = try ProtectedPreferenceState(author: author(for: status.own), initial: plan.preferences)
+        if let bytes = try store.get(settings) {
+            guard try JSONDecoder().decode(ProtectedPreferenceState.self, from: bytes) == initial
+            else { throw CloudTrustV2.Failure.stale }
+        } else { try store.set(try encode(initial), account: settings) }
+        try flush(settings, in: store)
+        if try store.get(activatedHistoryKey) == nil { try store.set(Data([1]), account: activatedHistoryKey) }
+        try flush(activatedHistoryKey, in: store)
+        try store.remove(key)
+        try flush(settings, in: store) // Persist the directory entry removal before new edits.
+    }
+
+    // Only the production disk store needs a durability barrier. Test stores
+    // inject interruption at each atomic replacement.
+    private static func flush(_ record: String, in store: any SecretStore) throws {
+        guard let local = store as? LocalSecretStore else { return }
+        let root = Darwin.open(local.directory.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        guard root >= 0 else { throw PrivateFile.failure }
+        defer { close(root) }
+        let fd = openat(root, record + ".secret", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw PrivateFile.failure }
+        defer { close(fd) }
+        try PrivateFile.secure(fd)
+        for descriptor in [fd, root] {
+            while fsync(descriptor) != 0 { if errno != EINTR { throw PrivateFile.failure } }
+        }
     }
 
     private struct Transition: Codable {
@@ -159,6 +232,7 @@ import LentaCore
         let current = try trust.status()
         let removals = try trust.issuedRemovals()
         var pending = 0, confirmed = 0
+        var waitingFor: [Data: CloudTrustV2.Device] = [:]
         for removal in removals {
             try check()
             if !incoming.contains(where: {
@@ -166,16 +240,20 @@ import LentaCore
             }) {
                 try await transport.write(try removal.encoded, id: removal.operation, kind: .removal)
             }
-            var receipts: [CloudTrustV2.Receipt] = []
+            let key = "protected-receipts-" + current.scope + "-" + removal.operation.uuidString
+            let saved = try store.get(key).map { try JSONDecoder().decode([CloudTrustV2.Receipt].self, from: $0) } ?? []
+            var receipts = saved
             for entry in existingReceipts where entry.id == removal.operation {
                 guard let bytes = try await addressed(entry) else { continue }
                 let receipt = try JSONDecoder().decode(CloudTrustV2.Receipt.self, from: bytes)
                 guard receipt.sender == entry.sender else { throw HistoryError.identityCollision }
-                receipts.append(receipt)
+                if !receipts.contains(where: { $0.sender == receipt.sender }) { receipts.append(receipt) }
             }
             let coverage = try trust.coverage(of: removal, receipts: receipts)
+            if receipts.count != saved.count { try store.set(try Self.encode(receipts), account: key) }
             pending += coverage.pending.count
             confirmed += coverage.confirmed.count
+            for device in coverage.pending { waitingFor[device.id] = device }
         }
 
         var candidates: [Data: Peer] = [:]
@@ -199,7 +277,8 @@ import LentaCore
         }
         return ViewState(group: current.group, trusted: current.trusted,
                          candidates: candidates.values.sorted { $0.id.lexicographicallyPrecedes($1.id) },
-                         pending: pending, confirmed: confirmed)
+                         pending: pending, confirmed: confirmed,
+                         waitingFor: waitingFor.values.sorted { $0.id.lexicographicallyPrecedes($1.id) })
     }
 
     func prove(to peer: Peer) async throws {
@@ -207,6 +286,39 @@ import LentaCore
         try await transport.reconcile()
         try resumeTransition()
         _ = try await transport.prove(to: peer.device)
+    }
+
+    /// Reading an authenticated snapshot never acknowledges a write.
+    func listSettingsBackups() async throws -> [SettingsBackupRecord] {
+        try await ProtectedCloudBackups(transport: transport).listSettings()
+    }
+
+    func readSettingsBackup(_ record: SettingsBackupRecord) async throws -> ProtectedCloudBackups.SettingsCopy {
+        try await ProtectedCloudBackups(transport: transport).readSettings(record)
+    }
+
+    func listArchives() async throws -> [CloudArchiveCopy] {
+        try await ProtectedCloudBackups(transport: transport).listArchives()
+    }
+
+    func downloadArchive(_ copy: CloudArchiveCopy, to file: URL) async throws {
+        try await ProtectedCloudBackups(transport: transport).downloadArchive(copy, to: file)
+    }
+
+    static func availableCopies<T>(_ legacy: [T], stillActive: () -> Bool, warning: (String) -> Void,
+                                   protectedCopies: () async throws -> [T]) async throws -> [T] {
+        guard stillActive(), !Task.isCancelled else { throw CancellationError() }
+        do {
+            let copies = try await protectedCopies()
+            guard stillActive(), !Task.isCancelled else { throw CancellationError() }
+            return legacy + copies
+        } catch {
+            guard stillActive(), !Task.isCancelled, !(error is CancellationError) else { throw CancellationError() }
+            guard !legacy.isEmpty else { throw error }
+            warning(L10n.tr("Не удалось прочитать «{0}»: {1}", arguments: [
+                L10n.tr("Защищённая синхронизация"), error.localizedDescription]))
+            return legacy
+        }
     }
 
     func backups() throws -> ProtectedCloudBackups {
@@ -228,7 +340,13 @@ import LentaCore
     }
 
     func ownedPreferences(model: AppModel) throws -> ProtectedPreferenceState.Payload? {
-        try savedPreferences(model: model).payload
+        var state = try savedPreferences(model: model)
+        let current = SharedPreferences(model: model)
+        if try store.get("protected-settings-import-pending") != nil {
+            try state.rebase(from: current, replacingStagedImport: true)
+        }
+        if state.pendingApply == nil { try state.capture(from: current) }
+        return state.payload
     }
 
     private func savedPreferences(model: AppModel) throws -> ProtectedPreferenceState {
@@ -241,7 +359,7 @@ import LentaCore
         return state
     }
 
-    func synchronizeHistory(_ session: HistorySession) async throws -> SyncReport {
+    func synchronizeHistory(_ session: HistorySession, sharedCollections: Set<String> = []) async throws -> SyncReport {
         try check()
         let objects = try await transport.list(.history)
         let current = try trust.status()
@@ -263,7 +381,7 @@ import LentaCore
         }.map(\.id))
         // A receiving Mac must never re-encrypt an operation from another
         // source for a recipient that the original source may have removed.
-        let pending = try ownedHistory(session).filter {
+        let pending = try ownedHistory(session, sharedCollections: sharedCollections).filter {
             !uploadedIDs.contains($0.id)
         }.sorted {
             $0.stamp == $1.stamp ? $0.id < $1.id : $0.stamp < $1.stamp
@@ -283,9 +401,10 @@ import LentaCore
     func seedHistory(at clock: UInt64) throws {
         let key = "protected-history-start-" + (try trust.status().scope)
         if try store.get(key) == nil { try store.set(try Self.encode(clock), account: key) }
+        if try store.get(Self.activatedHistoryKey) == nil { try store.set(Data([1]), account: Self.activatedHistoryKey) }
     }
 
-    func ownedHistory(_ session: HistorySession) throws -> [HistoryOperation] {
+    func ownedHistory(_ session: HistorySession, sharedCollections: Set<String>) throws -> [HistoryOperation] {
         let current = try trust.status()
         guard let writer = current.own.historyDeviceID, writer == session.replica.device,
               let marker = try store.get("protected-history-start-" + current.scope)
@@ -293,7 +412,9 @@ import LentaCore
         let baseline = try JSONDecoder().decode(UInt64.self, from: marker)
         let excluded = try Self.restoredHistory(in: store)
         return session.replica.operations.values.filter {
-            $0.stamp.device == writer && $0.stamp.counter > baseline && !excluded.contains($0.id)
+            guard $0.stamp.device == writer && $0.stamp.counter > baseline && !excluded.contains($0.id) else { return false }
+            if case .collection(let id) = $0.change { return id.isEmpty || sharedCollections.contains(id) }
+            return true
         }
     }
 

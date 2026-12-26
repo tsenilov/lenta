@@ -92,7 +92,7 @@ import CryptoKit
 
     private let store: any SecretStore
     private let location: Data
-    private let name: String
+    let name: String
     private let suite = HPKE.Ciphersuite.Curve25519_SHA256_ChachaPoly
     private let maximumPayload = 139_900_000
 

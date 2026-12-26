@@ -2520,6 +2520,9 @@ import UniformTypeIdentifiers
     private func configuredProtectedConnection() throws -> ProtectedCloudSync? {
         guard let drive = provider as? GoogleDriveProvider else { return nil }
         let trust = try protectedTrust(for: drive)
+        guard try !ProtectedCloudSync.activationPending(trust: trust, store: secrets) else {
+            throw CloudTrustV2.Failure.pending
+        }
         guard try trust.currentStatus() != nil else { return nil }
         return try protectedConnection(drive: drive, trust: trust)
     }
@@ -2554,18 +2557,13 @@ import UniformTypeIdentifiers
             }
             try await verifyFolderTrust()
             let trust = try protectedTrust(for: drive)
-            if let initialGroup {
-                guard try trust.currentStatus() == nil else { throw CloudTrustV2.Failure.stale }
-                let gate = try auth.publicationGate()
-                guard try !gate.hasPendingWrite() else { throw CloudPublicationGate.Failure.unknownOutcome }
-                try gate.acknowledge(gate.blockLegacyWrites())
-                _ = try trust.switchGroup(to: initialGroup, replacing: nil, historyDeviceID: deviceID)
+            if try initialGroup != nil || ProtectedCloudSync.activationPending(trust: trust, store: secrets) {
+                guard let session else { throw HistoryError.invalidOperation }
+                try ProtectedCloudSync.activate(trust: trust, gate: auth.publicationGate(), store: secrets,
+                    group: initialGroup, device: deviceID, clock: session.replica.clock,
+                    preferences: SharedPreferences(model: self))
             }
             let connection = try protectedConnection(drive: drive, trust: trust)
-            if initialGroup != nil {
-                try connection.seedHistory(at: replica.clock)
-                try connection.seedPreferences(model: self)
-            }
             try await change(connection)
             protectedSyncState = try await connection.synchronizeControls()
             pairingReview = nil
@@ -2706,12 +2704,17 @@ import UniformTypeIdentifiers
                     throw LentaError.message(L10n.tr("Для синхронизации выбрано хранилище «{0}». Подключите эту папку в настройках синхронизации на этом Mac.", arguments: [String(describing: route.name)]))
                 }
                 let trust = try protectedTrust(for: drive)
-                if try trust.currentStatus() != nil {
+                let activating = try ProtectedCloudSync.activationPending(trust: trust, store: secrets)
+                if try activating || trust.currentStatus() != nil {
                     try await verifyFolderTrust()
+                    if activating {
+                        guard let account = auth.revisionScope, trust.matches(account: account, folder: driveLocation.folderID),
+                              (provider as? GoogleDriveProvider) === drive else { throw CancellationError() }
+                        try ProtectedCloudSync.activate(trust: trust, gate: auth.publicationGate(), store: secrets,
+                            group: nil, device: deviceID, clock: session.replica.clock,
+                            preferences: SharedPreferences(model: self))
+                    }
                     let connection = try protectedConnection(drive: drive, trust: trust)
-                    // A crash during activation must never turn old v1
-                    // records with unverified attribution into v2 publications.
-                    try connection.seedHistory(at: session.replica.clock)
                     protectedSyncState = try await connection.synchronizeControls()
                     pairingReview = nil
                     deviceTrustNotice = nil
@@ -2735,7 +2738,8 @@ import UniformTypeIdentifiers
                             try self.saveCatalog(catalog)
                         }
                     try await clearRemovedCollectionAssignments(in: session)
-                    let report = try await connection.synchronizeHistory(session)
+                    let sharedCollections = Set(try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false).colors.keys)
+                    let report = try await connection.synchronizeHistory(session, sharedCollections: sharedCollections)
                     lastSyncedAt = Date()
                     status = L10n.tr("Защищённая синхронизация")
                     syncSummary = L10n.tr("Google Drive · получено {0}, отправлено {1}",
@@ -2947,7 +2951,10 @@ import UniformTypeIdentifiers
                         && now.timeIntervalSince(lastBackupAttempt) >= 3600) else { return }
         lastBackupAttempt = now
         do {
-            guard let payload = try connection.ownedPreferences(model: self) else { return }
+            guard let payload = try connection.ownedPreferences(model: self) else {
+                if force { backupStatus = L10n.tr("Локальных изменений для копии пока нет.") }
+                return
+            }
             try await connection.backups().saveSettings(.init(payload: payload, date: now))
             lastSettingsBackup = now
             UserDefaults.standard.set(now, forKey: "settings.backup.last")
@@ -2972,12 +2979,16 @@ import UniformTypeIdentifiers
             try await auth.ensureAccountBinding()
             try await verifyFolderTrust()
         }
+        let generation = auth.generation
+        let location = driveLocation
         let legacy = try await transport.settingsBackups()
-        if let protected = try configuredProtectedConnection() {
-            let copies = try await protected.backups().listSettings()
-            return (legacy + copies).sorted { $0.date > $1.date }
+        backupStatus = ""
+        let copies = try await ProtectedCloudSync.availableCopies(legacy, stillActive: {
+            self.auth.generation == generation && self.driveLocation == location && self.canUseGoogleDrive
+        }, warning: { self.backupStatus = $0 }) {
+            try await self.configuredProtectedConnection()?.listSettingsBackups() ?? []
         }
-        return legacy
+        return copies.sorted { $0.date > $1.date }
     }
     func downloadCloudSettingsBackup(_ record: SettingsBackupRecord) async throws -> Data {
         guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy,
@@ -2992,7 +3003,7 @@ import UniformTypeIdentifiers
         }
         if ProtectedCloudBackups.contains(record.id) {
             guard let protected = try configuredProtectedConnection() else { throw HistoryError.invalidOperation }
-            let copy = try await protected.backups().readSettings(record)
+            let copy = try await protected.readSettingsBackup(record)
             var state = try ProtectedPreferenceState(author: UUID(), initial: SharedPreferences(model: self))
             try state.merge(copy.payload, from: copy.payload.author)
             var current = SettingsSnapshot(model: self)
@@ -3021,11 +3032,15 @@ import UniformTypeIdentifiers
             try await verifyFolderTrust()
         }
         var skipped = 0
-        var copies = try await ArchiveCloud.copies(on: transport) { _ in skipped += 1 }
-        if let protected = try configuredProtectedConnection() {
-            copies += try await protected.backups().listArchives()
-        }
+        let generation = auth.generation
+        let location = driveLocation
+        let legacy = try await ArchiveCloud.copies(on: transport) { _ in skipped += 1 }
         archiveStatus = skipped == 0 ? "" : L10n.tr("Не удалось прочитать описания копий: {0}. Остальные копии доступны.", arguments: [String(skipped)])
+        let copies = try await ProtectedCloudSync.availableCopies(legacy, stillActive: {
+            self.auth.generation == generation && self.driveLocation == location && self.canUseGoogleDrive
+        }, warning: { self.archiveStatus += (self.archiveStatus.isEmpty ? "" : " ") + $0 }) {
+            try await self.configuredProtectedConnection()?.listArchives() ?? []
+        }
         return copies.sorted { $0.index.createdAt > $1.index.createdAt }
     }
     func saveArchiveToDrive(password: String? = nil) async throws {
@@ -3072,7 +3087,7 @@ import UniformTypeIdentifiers
         let file = directory.appendingPathComponent("history.lentabackup")
         if ProtectedCloudBackups.contains(copy.id) {
             guard let protected = try configuredProtectedConnection() else { throw HistoryError.invalidOperation }
-            try await protected.backups().downloadArchive(copy, to: file)
+            try await protected.downloadArchive(copy, to: file)
         } else {
             try await ArchiveCloud.download(copy,to:file,from:transport)
         }
@@ -3100,8 +3115,8 @@ import UniformTypeIdentifiers
         let manifest: ArchiveManifest
         if let protected {
             guard let session else { throw HistoryError.invalidOperation }
-            operations = try protected.ownedHistory(session)
             let slice = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
+            operations = try protected.ownedHistory(session, sharedCollections: Set(slice.colors.keys))
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try slice.canonicalSourceData(for: deviceID),
                                        settings: try protected.settingsProjection(model: self).data(),
                                        devices: try JSONEncoder().encode([SyncDevice(id: deviceID, name: deviceName)]))
@@ -3132,7 +3147,11 @@ import UniformTypeIdentifiers
             }
             try Task.checkCancellation()
             guard before == revision else { throw LentaError.message(L10n.tr("История изменилась во время подготовки. Рабочие записи сохранены; повторите восстановление после паузы записи.")) }
-            let remote = try CollectionCatalog.decodeLegacyOrdering(from: prepared.manifest.catalog)
+            var remote = try CollectionCatalog.decodeLegacyOrdering(from: prepared.manifest.catalog)
+            if try secrets.get(ProtectedCloudSync.activatedHistoryKey) != nil {
+                let alias = "!restore-" + CloudVault.identity(Data(deviceID.utf8))
+                try remote.detachRestoredAuthorship(of: deviceID, alias: alias, preserving: collectionCatalog)
+            }
             var catalog = collectionCatalog; try catalog.mergeArchivedCollections(remote)
             _ = try SettingsSnapshot.decode(prepared.manifest.settings)
             let devices = try JSONDecoder().decode([SyncDevice].self,from:prepared.manifest.devices)
@@ -3214,6 +3233,9 @@ import UniformTypeIdentifiers
     }
 
     func restoreSettings(_ value: SettingsSnapshot) throws {
+        guard !syncing, !settingsCloudBusy else {
+            throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем."))
+        }
         try value.validate()
         try secrets.set(Data([1]), account: "protected-settings-import-pending")
         var catalog = collectionCatalog

@@ -42,7 +42,7 @@ import LentaCore
               let next = try? acknowledged(response), let range = request.value(forHTTPHeaderField: "Content-Range"),
               range.hasPrefix("bytes ") else { return false }
         let parts = range.dropFirst(6).split(separator: "/")
-        guard parts.count == 2, let total = Int(parts[1]), total > 0, next <= total else { return false }
+        guard parts.count == 2, let total = Int(parts[1]), total > 0, next < total else { return false }
         if parts[0] == "*" { return true }
         let sent = parts[0].split(separator: "-")
         guard sent.count == 2, let start = Int(sent[0]), let end = Int(sent[1]),

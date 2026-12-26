@@ -145,6 +145,10 @@ struct FullArchivePreferencesView: View {
 
     @ViewBuilder private var creation: some View {
         description(L10n.tr("Создать копию"), L10n.tr("История, изображения, избранное, коллекции и настройки в одном зашифрованном файле. Пароль восстановления независим от ключа этого Mac; сохраните его отдельно. Токены Google и приватные ключи в файл не попадают."))
+        if model.protectedSyncState != nil {
+            Text(L10n.tr("В защищённой группе Google Drive хранит только новые записи, созданные на этом Mac. Полную историю можно сохранить на диск."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         newPasswordFields
         PreferenceActions {
             Button(L10n.tr("На этом Mac…")) { chooseExport() }.disabled(!canCreate)
@@ -163,7 +167,10 @@ struct FullArchivePreferencesView: View {
     }
 
     private var scheduleDetails: String {
-        L10n.tr("После включения пароль хранится зашифрованным только на этом Mac. Сохраните его отдельно: он не восстанавливается из Google. Копия создаётся раз в сутки при работающей Lenta; храним последние три полные копии каждого Mac.")
+        if model.protectedSyncState != nil {
+            return L10n.tr("Пароль хранится зашифрованным на этом Mac. Защищённые копии создаются раз в сутки и остаются на Google Drive.")
+        }
+        return L10n.tr("После включения пароль хранится зашифрованным только на этом Mac. Сохраните его отдельно: он не восстанавливается из Google. Копия создаётся раз в сутки при работающей Lenta; храним последние три полные копии каждого Mac.")
     }
 
     @ViewBuilder private var scheduleForm: some View {

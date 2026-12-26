@@ -108,7 +108,7 @@ struct PreferencesView: View {
             }
             .onPreferenceChange(SettingsRowsKey.self) { availableRows[renderedPage] = $0 }
             .environment(\.settingsHighlight, destination)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped().id(page)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
             .onAppear { if page == .general { model.refreshClipboardAccess() } }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 if page == .general { model.refreshClipboardAccess() }
@@ -117,17 +117,22 @@ struct PreferencesView: View {
             // Repeat the scroll if the destination resolves from heading to row.
             .task(id: request) {
                 guard let request, request.jump.target.page == page else { return }
-                await Task.yield()
-                guard !Task.isCancelled, jump == request.jump, destination?.rowID == request.row else { return }
-                if let row = request.row {
-                    reader.scrollTo(row, anchor: .center)
-                } else {
-                    reader.scrollTo(request.jump.target.heading, anchor: .top)
+                // A row preference may arrive before AppKit lays out a new
+                // scroll document. Retry once on the same request after layout.
+                for delay in [Duration.zero, .milliseconds(80)] {
+                    if delay == .zero { await Task.yield() }
+                    else { try? await Task.sleep(for: delay) }
+                    guard !Task.isCancelled, jump == request.jump, destination?.rowID == request.row else { return }
+                    if let row = request.row {
+                        reader.scrollTo(row, anchor: .center)
+                    } else {
+                        reader.scrollTo(request.jump.target.heading, anchor: .top)
+                    }
                 }
                 try? await Task.sleep(for: .seconds(2))
                 if !Task.isCancelled, jump == request.jump { jump = nil }
             }
-        }
+        }.id(renderedPage)
     }
 
     private func reveal(_ target: SettingsDestination) {
@@ -622,7 +627,8 @@ struct PreferencesView: View {
                     }
                 }
                 if state.pending > 0 {
-                    caption(L10n.tr("Ожидают подтверждения: {0}", arguments: [String(state.pending)]))
+                    caption(L10n.tr("Ожидают подтверждения: {0}",
+                                    arguments: [state.waitingFor.map(protectedDeviceLabel).joined(separator: ", ")]))
                 } else if state.confirmed > 0 {
                     caption(L10n.tr("Все известные устройства подтвердили отзыв."))
                 }

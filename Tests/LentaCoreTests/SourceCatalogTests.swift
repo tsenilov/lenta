@@ -2,6 +2,83 @@ import XCTest
 @testable import LentaCore
 
 final class SourceCatalogTests: XCTestCase {
+    func testRestoredArchiveRebindsOnlyThisWriterAndSurvivesReopening() throws {
+        let old = "local", other = "remote", alias = "!archive-local", clip = UUID()
+        var archive = CollectionCatalog()
+        let rule = SmartCollection(name: "Restored", query: "private-rule", filter: ClipFilter())
+        try archive.create("Private", device: old)
+        try archive.create("Another", device: old)
+        archive.move("Private", onto: "Another", device: old)
+        try archive.rename("Private", to: "Archive only", device: old)
+        try archive.remove("Another", device: old)
+        try archive.setTheme(.eleven, device: old)
+        try archive.organize(.save(rule), device: old)
+        try archive.organize(.pin(clip, true), device: old)
+        try archive.organize(.send(clip, other), device: old)
+        try archive.create("Other", device: other)
+        let foreign = try archive.sourceSnapshot(for: other)
+        try archive.detachRestoredAuthorship(of: old, alias: alias)
+        archive = try roundTrip(archive)
+        XCTAssertEqual(try archive.sourceSnapshot(for: old), CollectionCatalog())
+        XCTAssertEqual(try archive.sourceSnapshot(for: other), foreign)
+        XCTAssertEqual(archive.ordering?.stamp.device, alias)
+        XCTAssertEqual(archive.appearance?.stamp.device, alias)
+        XCTAssertEqual(archive.resolvedNames()["Private"], "Archive only")
+        XCTAssertTrue(archive.isRemoved("Another"))
+        XCTAssertEqual(archive.organization?.smartCollectionStamp(id: rule.id)?.device, alias)
+        XCTAssertTrue(archive.organization?.isPinned(clip) == true)
+        XCTAssertEqual(archive.organization?.deliveries(to: other).map(\.clip), [clip])
+        try archive.create("local-new", device: old)
+        let own = try archive.sourceSnapshot(for: old)
+        XCTAssertEqual(own.names(), ["local-new"])
+        XCTAssertNil(own.organization)
+    }
+
+    func testStaleRestoredCatalogPreservesLiveOrderAndDeletionProgress() throws {
+        let writer = "a", pin = UUID()
+        let rule = SmartCollection(name: "Old rule", query: "query", filter: ClipFilter())
+        var live = CollectionCatalog()
+        try live.create("One", device: writer)
+        try live.create("Two", device: writer)
+        live.move("One", onto: "Two", device: writer)
+        try live.organize(.pin(pin, true), device: writer)
+        try live.organize(.save(rule), device: writer)
+        try live.organize(.send(pin, "recipient"), device: writer)
+        var old = live
+        live.move("Two", onto: "One", device: writer)
+        try live.organize(.remove(rule.id), device: writer)
+        try live.organize(.pin(pin, false), device: writer)
+        let before = try live.sourceSnapshot(for: writer)
+        try old.detachRestoredAuthorship(of: writer, alias: "zzz", preserving: live)
+        try live.mergeArchivedCollections(old)
+        XCTAssertEqual(try live.sourceSnapshot(for: writer), before)
+        XCTAssertEqual(live.organization?.smartCollections, [])
+        XCTAssertEqual(live.organization?.pinnedIDs, [])
+        XCTAssertEqual(live.organization?.deliveries(to: "recipient").count, 1)
+    }
+
+    func testRestoredAliasCollisionIsStableAndInvalidArchiveIsAtomic() throws {
+        var archive = CollectionCatalog()
+        try archive.create("First", device: "a")
+        try archive.organize(.send(UUID(), "!restore"), device: "a")
+        try archive.organize(.pin(UUID(), true), device: "!restore-1")
+        var second = try roundTrip(archive)
+        try archive.detachRestoredAuthorship(of: "a", alias: "!restore")
+        try second.detachRestoredAuthorship(of: "a", alias: "!restore")
+        XCTAssertEqual(archive, second)
+        XCTAssertEqual(archive.colors["First"]?.stamp.device, "!restore-2")
+        XCTAssertEqual(archive.organization?.deliveries(to: "!restore").count, 1)
+        XCTAssertEqual(try archive.sourceSnapshot(for: "a"), CollectionCatalog())
+        XCTAssertThrowsError(try archive.detachRestoredAuthorship(of: "a", alias: "a"))
+        XCTAssertEqual(archive, second)
+        var live = CollectionCatalog()
+        try live.create("First", device: "a")
+        var conflict = live
+        conflict.colors["First"]?.value = 7
+        let original = conflict
+        XCTAssertThrowsError(try conflict.detachRestoredAuthorship(of: "a", alias: "!restore", preserving: live))
+        XCTAssertEqual(conflict, original)
+    }
     func testCanonicalBytesSurviveReopenAndUnrelatedRemoteEdits() throws {
         var a = CollectionCatalog(), b = CollectionCatalog()
         for _ in 0..<12 {

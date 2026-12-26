@@ -248,7 +248,9 @@ struct BackupPreferencesView: View {
                     Button(L10n.tr("Выгрузить в файл…")) {
                         beginLocal(.create)
                     }.settingsRow(L10n.tr("Выгрузить в файл…"))
-                    Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }.settingsRow(L10n.tr("Восстановить из файла…"))
+                    Button(L10n.tr("Восстановить из файла…")) { chooseRestore() }
+                        .disabled(model.syncing || model.settingsCloudBusy)
+                        .settingsRow(L10n.tr("Восстановить из файла…"))
                 }.disabled(loading)
             }
             Text(L10n.tr("Не отправляйте файл настроек другим людям. Он содержит имя Mac и список исключений."))

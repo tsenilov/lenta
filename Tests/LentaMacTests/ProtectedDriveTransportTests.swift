@@ -52,6 +52,7 @@ final class ProtectedDriveTransportTests: XCTestCase {
         var session: Item?
         var partRequests = 0
         var failPart = false
+        var fullRangeWithoutCommit = false
 
         func handle(_ request: URLRequest) throws -> (Int, Data) {
             let url = try XCTUnwrap(request.url)
@@ -85,6 +86,7 @@ final class ProtectedDriveTransportTests: XCTestCase {
                 session = item
                 if item.bytes.count < total { return (308, Data()) }
                 XCTAssertEqual(item.bytes.count, total)
+                if fullRangeWithoutCommit { return (308, Data()) }
                 files[item.id] = item
                 return try success(["id": item.id])
             case ("GET", "/drive/v3/files/generateIds"):
@@ -413,6 +415,160 @@ final class ProtectedDriveTransportTests: XCTestCase {
         XCTAssertEqual(posts, 2)
     }
 
+    private func baseline() throws -> SharedPreferences {
+        let json = """
+        {"theme":"system","interfaceLanguage":"system","panelPercent":35,"sidebarWidth":200,
+        "sidebarCollapsed":false,"hotCorner":"off","cornerDelay":200,"cornerOption":false,
+        "mouseReverse":false,"mouseSmooth":true,"mouseResponse":0.1,"mouseSpeed":1,
+        "mouseMinimumStep":0,"mouseExcluded":"legacy.mouse","excludedApps":"legacy.app",
+        "shortcuts":{},"keepDuplicates":false,"collectionsByName":false,"automaticUpdates":true}
+        """
+        return try JSONDecoder().decode(SharedPreferences.self, from: Data(json.utf8))
+    }
+
+    @MainActor private final class ActivationStore: SecretStore {
+        enum Stop: Error { case intent, profile, history, settings, cleanup }
+        let storage: LocalSecretStore
+        let stop: Stop
+        init(_ storage: LocalSecretStore, stop: Stop) {
+            self.storage = storage
+            self.stop = stop
+        }
+        func get(_ account: String) throws -> Data? { try storage.get(account) }
+        func set(_ bytes: Data, account: String) throws {
+            try storage.set(bytes, account: account)
+            if (stop == .intent && account.hasPrefix("activating-")) ||
+                (stop == .profile && account.hasPrefix("cloud-trust-v2-")) ||
+                (stop == .history && account.hasPrefix("protected-history-start-")) ||
+                (stop == .settings && account.hasPrefix("protected-preferences-")) { throw stop }
+        }
+        func remove(_ account: String) throws {
+            if stop == .cleanup && account.hasPrefix("activating-") { throw stop }
+            try storage.remove(account)
+        }
+    }
+
+    @MainActor func testActivationRestartsWithOriginalHistoryAndPreferencesAtEveryBoundary() async throws {
+        for stop in [ActivationStore.Stop.intent, .profile, .history, .settings, .cleanup] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let local = try LocalSecretStore(directory: root)
+            let interrupted = ActivationStore(local, stop: stop)
+            let group = UUID()
+            let trust = try CloudTrustV2(account: "test", folder: nil, store: interrupted)
+            let gate = try CloudPublicationGate(store: local, account: "test")
+            let initial = try baseline()
+            XCTAssertThrowsError(try ProtectedCloudSync.activate(trust: trust, gate: gate, store: interrupted,
+                group: group, device: "mac", clock: 10, preferences: initial)) {
+                XCTAssertEqual($0 as? ActivationStore.Stop, stop)
+            }
+            let disk = try LocalSecretStore(directory: root)
+            let next = try CloudTrustV2(account: "test", folder: nil, store: disk)
+            let previous = try next.currentStatus()
+            let recovered = try CloudPublicationGate(store: disk, account: "test")
+            var edited = initial
+            edited.sidebarWidth += 10
+            XCTAssertTrue(try ProtectedCloudSync.activationPending(trust: next, store: disk))
+            XCTAssertThrowsError(try ProtectedCloudSync.activate(trust: next, gate: recovered, store: disk,
+                group: UUID(), device: "mac", clock: 17, preferences: edited))
+            XCTAssertThrowsError(try ProtectedCloudSync.activate(trust: next, gate: recovered, store: disk,
+                group: nil, device: "other", clock: 17, preferences: edited))
+            try ProtectedCloudSync.activate(trust: next, gate: recovered, store: disk,
+                group: nil, device: "mac", clock: 17, preferences: edited)
+            XCTAssertFalse(try ProtectedCloudSync.activationPending(trust: next, store: disk))
+            XCTAssertThrowsError(try gate.beginLegacyWrite())
+            let status = try next.status()
+            XCTAssertEqual(status.group, group)
+            if let previous { XCTAssertEqual(previous.own, status.own) }
+            let clock = try XCTUnwrap(disk.get("protected-history-start-" + status.scope))
+            XCTAssertEqual(try JSONDecoder().decode(UInt64.self, from: clock), 10)
+            let settings = try XCTUnwrap(disk.get("protected-preferences-" + status.scope))
+            var state = try JSONDecoder().decode(ProtectedPreferenceState.self, from: settings)
+            XCTAssertNil(state.payload)
+            try state.capture(from: edited)
+            XCTAssertNotNil(state.payload)
+        }
+    }
+
+    @MainActor func testActivationRefusesUnconfirmedLegacyWithoutCreatingIntent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = try LocalSecretStore(directory: root)
+        let trust = try CloudTrustV2(account: "test", folder: nil, store: disk)
+        let gate = try CloudPublicationGate(store: disk, account: "test")
+        try gate.markUnknown(gate.beginLegacyWrite())
+        XCTAssertThrowsError(try ProtectedCloudSync.activate(trust: trust, gate: gate, store: disk,
+            group: UUID(), device: "mac", clock: 10, preferences: baseline()))
+        XCTAssertNil(try trust.currentStatus())
+        XCTAssertFalse(try ProtectedCloudSync.activationPending(trust: trust, store: disk))
+        try gate.finish(gate.beginLegacyWrite(), statusCode: 201)
+        XCTAssertTrue(try gate.hasPendingWrite())
+    }
+
+    @MainActor func testReadOnlyBackupsStayAvailableDuringPendingWrite() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let client = try Client(group: UUID(), device: "sender")
+        let coordinator = try connection(client)
+        let source = try client.trust.status().own
+        let initial = try baseline()
+        var edited = initial
+        edited.sidebarWidth += 10
+        var state = try ProtectedPreferenceState(author: ProtectedCloudSync.author(for: source), initial: initial)
+        try state.capture(from: edited)
+        let copy = ProtectedCloudBackups.SettingsCopy(payload: try XCTUnwrap(state.payload), date: Date())
+        try await coordinator.backups().saveSettings(copy)
+        let file = client.root.appendingPathComponent("source")
+        let bytes = Data("synthetic archive".utf8)
+        try bytes.write(to: file)
+        try await coordinator.backups().uploadArchive(file: file, deviceID: "sender", deviceName: "sender") { _ in }
+        server.uploadStatus = 503
+        do {
+            try await client.transport().write(Data("fixture".utf8), id: UUID(), kind: .settings)
+            XCTFail("Accepted an ambiguous response")
+        } catch ProtectedDriveTransport.Failure.unconfirmed {}
+        XCTAssertThrowsError(try coordinator.backups())
+        ProtectedDriveHTTP.reply = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            return try server.handle(request)
+        }
+        let copies = try await coordinator.listSettingsBackups()
+        let settings = try await coordinator.readSettingsBackup(XCTUnwrap(copies.first))
+        XCTAssertEqual(settings.payload, copy.payload)
+        let archives = try await coordinator.listArchives()
+        let output = client.root.appendingPathComponent("restored")
+        try await coordinator.downloadArchive(XCTUnwrap(archives.first), to: output)
+        XCTAssertEqual(try Data(contentsOf: output), bytes)
+        XCTAssertTrue(try client.gate.hasPendingWrite())
+    }
+
+    @MainActor func testPartialResultsShowWarningButNeverCrossAccountsOrSuppressCancellation() async throws {
+        var warnings: [String] = []
+        let partial = try await ProtectedCloudSync.availableCopies(["legacy"], stillActive: { true },
+            warning: { warnings.append($0) }) { throw HistoryError.corruptRecord }
+        XCTAssertEqual(partial, ["legacy"])
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertFalse(warnings[0].isEmpty)
+        var active = true
+        do {
+            _ = try await ProtectedCloudSync.availableCopies(["legacy"], stillActive: { active },
+                warning: { warnings.append($0) }) { active = false; throw HistoryError.corruptRecord }
+            XCTFail("Mixed accounts")
+        } catch is CancellationError {}
+        do {
+            _ = try await ProtectedCloudSync.availableCopies(["legacy"], stillActive: { true },
+                warning: { warnings.append($0) }) { throw CancellationError() }
+            XCTFail("Ignored cancellation")
+        } catch is CancellationError {}
+        do {
+            _ = try await ProtectedCloudSync.availableCopies([String](), stillActive: { true },
+                warning: { warnings.append($0) }) { throw HistoryError.corruptRecord }
+            XCTFail("Reported empty results on failure")
+        } catch HistoryError.corruptRecord {}
+        XCTAssertEqual(warnings.count, 1)
+    }
+
     @MainActor private final class InterruptedStore: SecretStore {
         enum Stop: Error { case beforeKeyCommit, afterKeyCommit, beforeDispatch }
         private let storage: LocalSecretStore
@@ -584,5 +740,74 @@ final class ProtectedDriveTransportTests: XCTestCase {
         XCTAssertNil(revoked.replica.clips[reply])
         XCTAssertNil(revoked.replica.clips[legacy])
         XCTAssertNil(revoked.replica.clips[imported])
+
+        // The signed receipt remains evidence after its sender is removed
+        // from the active roster and drops out of subsequent Drive listings.
+        try await one.remove(b.trust.status().own)
+        let bothRemoved = try await connection(a).synchronizeControls()
+        XCTAssertEqual(bothRemoved.pending, 0)
+        XCTAssertEqual(bothRemoved.confirmed, 3)
+    }
+
+    @MainActor func testInterruptedResumableSessionClearsOnlyAfterScopedMetadata404() async throws {
+        for stopBefore in [3, 4] {
+            let server = Server()
+            ProtectedDriveHTTP.reply = server.handle
+            defer { ProtectedDriveHTTP.reply = nil }
+            let client = try Client(group: UUID(), device: "a")
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [ProtectedDriveHTTP.self]
+            var authorizations = 0
+            let drive = GoogleDriveProvider(auth: client.auth, session: URLSession(configuration: config)) {
+                authorizations += 1
+                // GET id, POST session, then PUT one and PUT two.
+                if authorizations == stopBefore { throw CancellationError() }
+                return "fixture"
+            }
+            let transport = try ProtectedDriveTransport(drive: drive, trust: client.trust, store: client.store, isEnabled: { true })
+            do {
+                try await transport.write(Data(repeating: 3, count: 5_000_001), id: UUID(), kind: .archivePart)
+                XCTFail("Did not interrupt between resumable requests")
+            } catch is CancellationError {}
+            let intent = try XCTUnwrap(client.gate.pendingIntent())
+            XCTAssertEqual(server.posts, 1)
+            XCTAssertEqual(server.partRequests, stopBefore - 3)
+            let reopened = try client.transport()
+            ProtectedDriveHTTP.reply = { _ in (403, Data()) }
+            do { try await reopened.reconcile(); XCTFail("Ignored access failure") } catch is GoogleDriveFailure {}
+            XCTAssertEqual(try client.gate.pendingIntent(), intent)
+            ProtectedDriveHTTP.reply = { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.lastPathComponent, intent.id)
+                return (404, Data())
+            }
+            try await reopened.reconcile()
+            XCTAssertTrue(reopened.writersQuiesced)
+            XCTAssertFalse(try client.gate.hasPendingWrite())
+            XCTAssertEqual(server.posts, 1)
+        }
+    }
+
+    @MainActor func testFullRange308AndFailedPutRemainUnconfirmedOn404() async throws {
+        for fullRange in [true, false] {
+            let server = Server()
+            server.fullRangeWithoutCommit = fullRange
+            server.failPart = !fullRange
+            ProtectedDriveHTTP.reply = server.handle
+            defer { ProtectedDriveHTTP.reply = nil }
+            let client = try Client(group: UUID(), device: "a")
+            do {
+                try await client.transport().write(Data(repeating: 7, count: 5_000_001), id: UUID(), kind: .archivePart)
+                XCTFail("Mistook an unconfirmed response for a committed upload")
+            } catch ProtectedDriveTransport.Failure.unconfirmed {}
+            let intent = try XCTUnwrap(client.gate.pendingIntent())
+            let reopened = try client.transport()
+            do { try await reopened.reconcile(); XCTFail("Forgot an unknown outcome") }
+            catch let failure as GoogleDriveFailure { XCTAssertEqual(failure.statusCode, 404) }
+            XCTAssertFalse(reopened.writersQuiesced)
+            XCTAssertEqual(try client.gate.pendingIntent(), intent)
+            XCTAssertEqual(server.posts, 1)
+            XCTAssertEqual(server.partRequests, fullRange ? 2 : 1)
+        }
     }
 }

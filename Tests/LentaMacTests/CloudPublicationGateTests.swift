@@ -224,4 +224,41 @@ import XCTest
             XCTAssertThrowsError(try self.reopened(store).beginLegacyWrite())
         }
     }
+
+    func testAbandonmentRequiresAnExactPartialAndInvalidatesTheNextQueuedChunk() async throws {
+        for code in [200, 308] {
+            let store = try profile(), intent = prepared()
+            let gate = try reopened(store)
+            try gate.acknowledge(gate.blockLegacyWrites())
+            let ticket = try gate.beginWrite(intent)
+            XCTAssertThrowsError(try gate.abandonConfirmedPartial(intent))
+            try gate.finish(ticket, statusCode: code, resumableIncomplete: true)
+            let recovered = try reopened(store)
+            for mismatch in [prepared(0), prepared(2), prepared(scope: otherFolder), prepared(id: "other"),
+                             prepared(name: "other"), prepared(digit: "2")] {
+                XCTAssertThrowsError(try recovered.abandonConfirmedPartial(mismatch))
+            }
+            XCTAssertEqual(try recovered.pendingIntent(), intent)
+            try recovered.abandonConfirmedPartial(intent)
+            XCTAssertFalse(try gate.hasPendingWrite())
+            XCTAssertThrowsError(try gate.beginWrite(intent, continuingPartial: true))
+            XCTAssertThrowsError(try gate.abandonConfirmedPartial(intent))
+        }
+    }
+
+    func testFullOrUnknownFinalPutCannotBeAbandonedAfterRestart() async throws {
+        for code in [nil, 200, 201, 308, 409, 503] as [Int?] {
+            let store = try profile(), intent = prepared()
+            let gate = try reopened(store)
+            try gate.acknowledge(gate.blockLegacyWrites())
+            try gate.finish(gate.beginWrite(intent), statusCode: 200, resumableIncomplete: true)
+            let ticket = try gate.beginWrite(intent, continuingPartial: true)
+            if let code { try gate.finish(ticket, statusCode: code) }
+            else { try gate.markUnknown(ticket) }
+            let restarted = try reopened(store)
+            XCTAssertThrowsError(try restarted.abandonConfirmedPartial(intent))
+            XCTAssertEqual(try restarted.pendingIntent(), intent)
+            XCTAssertThrowsError(try restarted.acknowledge(restarted.blockWrites(through: 1, scope: folder)))
+        }
+    }
 }

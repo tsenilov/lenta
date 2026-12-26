@@ -90,12 +90,12 @@ import LentaCore
         return try begin(intent)
     }
 
-    func beginWrite(_ intent: Intent) throws -> Ticket {
+    func beginWrite(_ intent: Intent, continuingPartial: Bool = false) throws -> Ticket {
         guard intent.generation > 0 else { throw Failure.wrongGeneration }
-        return try begin(intent)
+        return try begin(intent, continuingPartial: continuingPartial)
     }
 
-    private func begin(_ intent: Intent?) throws -> Ticket {
+    private func begin(_ intent: Intent?, continuingPartial: Bool = false) throws -> Ticket {
         try Task.checkCancellation()
         if let intent { try validate(intent) }
         return try update { state, root in
@@ -107,6 +107,9 @@ import LentaCore
                 }
             } else if state.acknowledged[Self.legacy] != nil { throw Failure.blocked }
             let lock = try writer(root)
+            // A sleeping upload must not send another PUT after a different
+            // process has retired its abandoned, incomplete session.
+            if continuingPartial && state.publication == nil { throw Failure.unknownOutcome }
             if let previous = state.publication {
                 if previous.intent == nil, (intent?.generation ?? 0) == 0 {
                     // The lock proves the previous sender is gone, never the
@@ -154,6 +157,23 @@ import LentaCore
         try update { state, _ in state.legacyUnknown || state.publication != nil }
     }
     func pendingIntent() throws -> Intent? { try update { state, _ in state.publication?.intent } }
+
+    /// Only after a scoped metadata GET returns 404. The last acknowledged
+    /// request must have opened the session or confirmed a strict prefix.
+    /// Each dispatch replaces that marker before starting any I/O.
+    func abandonConfirmedPartial(_ intent: Intent) throws {
+        try validate(intent)
+        try update { state, root in
+            guard intent.generation > 0, state.acknowledged[Self.legacy] != nil,
+                  intent.generation - 1 == (state.acknowledged[intent.scope]?.through ?? 0)
+            else { throw Failure.wrongGeneration }
+            guard !state.legacyUnknown, let request = state.publication,
+                  request.intent == intent, request.resumable else { throw Failure.unknownOutcome }
+            let lock = try writer(root)
+            defer { try? lock.close() }
+            state.publication = nil
+        }
+    }
 
     /// The caller obtains this exact receipt from a fresh read of the
     /// preallocated object ID, checking namespace, name and downloaded bytes.

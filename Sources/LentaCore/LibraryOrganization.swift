@@ -89,6 +89,47 @@ public struct LibraryOrganization: Codable, Equatable, Sendable {
         pins = pins.filter { existing.pins[$0.key].map { $0.stamp.device == device } ?? true }
     }
 
+    var archiveIdentities: Set<String> {
+        var result = Set(seen.keys)
+        // A sender cannot target itself after rebinding.
+        for list in outgoing.values { result.formUnion(list.value.map(\.target)) }
+        return result
+    }
+
+    mutating func detachRestoredAuthorship(of device: String, alias: String,
+                                          preserving local: Self?, clock: UInt64) throws {
+        guard let progress = seen.removeValue(forKey: device) else { return }
+        guard seen[alias] == nil else { throw HistoryError.identityCollision }
+        seen[alias] = progress
+        let known = local?.seen[device] ?? 0
+        func detached<T>(_ input: [UUID: Register<T>], existing: [UUID: Register<T>]) -> [UUID: Register<T>] {
+            var result = input
+            for (id, value) in input {
+                if existing[id]?.stamp.device == device {
+                    result[id] = nil
+                } else if value.stamp.device == device {
+                    // The old author's progress may already represent a local
+                    // deletion. Rebinding must not resurrect stale rules or pins.
+                    if existing[id] == nil && value.stamp.counter <= known {
+                        result[id] = nil
+                    } else {
+                        result[id]?.stamp = Stamp(counter: value.stamp.counter, device: alias)
+                    }
+                }
+            }
+            return result
+        }
+        rules = detached(rules, existing: local?.rules ?? [:])
+        pins = detached(pins, existing: local?.pins ?? [:])
+        if var list = outgoing.removeValue(forKey: device), list.stamp.counter > known {
+            let existing = Set(local?.outgoing[device]?.value.map(\.id) ?? [])
+            list.value.removeAll { existing.contains($0.id) }
+            list.stamp = Stamp(counter: list.stamp.counter, device: alias)
+            if !list.value.isEmpty { outgoing[alias] = list }
+        }
+        try validate(clock: clock)
+    }
+
     public func smartCollection(id: UUID) -> SmartCollection? { rules[id]?.value }
     public func smartCollectionStamp(id: UUID) -> Stamp? { rules[id]?.stamp }
     public var smartCollections: [SmartCollection] {
