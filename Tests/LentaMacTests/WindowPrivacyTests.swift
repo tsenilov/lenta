@@ -4,6 +4,26 @@ import LentaCore
 @testable import Lenta
 
 final class WindowPrivacyTests: XCTestCase {
+    @MainActor func testPrivacyHideInvalidatesDragEvenWhenPanelWasAlreadyConcealed() {
+        _ = NSApplication.shared
+        let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let search = QuickSearchPanel(), preview = QuickPreviewController()
+        let source = DragPanelSource(panel)
+        var drag = DragPanelVisibility(controlHeld: true)
+        XCTAssertTrue(drag.shouldHide(pointerY: 110, panelTop: 100))
+        panel.orderOut(nil)
+        XCTAssertTrue(source.current === panel, "An ordinary cancellation can still restore the panel")
+        AppDelegate.hideClipboardWindows(panel: panel, search: search, preview: preview)
+        XCTAssertTrue(drag.shouldRestore(after: []))
+        XCTAssertNil(source.current, "Late drag completion must not bring private content back")
+        let next = DragPanelSource(panel)
+        XCTAssertTrue(next.current === panel)
+        AppDelegate.hideClipboardWindows(panel: panel, search: search, preview: preview)
+        XCTAssertNil(next.current)
+        XCTAssertNil(source.current)
+    }
+
     @MainActor func testPrivacyHideCancelsAutomaticReturnWithoutClosing() {
         let preview = QuickPreviewController()
         var returned = false
@@ -33,7 +53,7 @@ final class WindowPrivacyTests: XCTestCase {
         defer { window.close() }
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.insertText("Draft", replacementRange: NSRange(location: 0, length: 8))
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+        let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         let search = QuickSearchPanel()
         let target = UUID()

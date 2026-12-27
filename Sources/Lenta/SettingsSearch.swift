@@ -38,6 +38,7 @@ struct SettingsDestination: Identifiable, Equatable {
         "Тема": ["оформление", "цвет", "theme"],
         "Язык интерфейса": ["language"],
         "Общие настройки на всех Mac": ["синхронизация настроек", "shared settings"],
+        "Синхронизировать сейчас": ["Повторить", L10n.tr("Повторить"), "retry"],
         "Выйти из Google": ["отключить Google", "выйти из аккаунта", "sign out", "disconnect google", L10n.tr("Отключить") + " Google"],
         "Код группы": ["group code"],
         "Создать защищённую группу": ["create group"],

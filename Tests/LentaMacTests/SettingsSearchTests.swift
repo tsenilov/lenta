@@ -73,6 +73,9 @@ final class SettingsSearchTests: XCTestCase {
                 XCTAssertEqual(SettingsDestination.results(query).first?.row, L10n.tr(label), query)
             }
         }
+        XCTAssertTrue(SettingsDestination.results(L10n.tr("Повторить")).contains {
+            $0.page == .sync && $0.row == L10n.tr("Синхронизировать сейчас")
+        })
         XCTAssertEqual(SettingsDestination.results(L10n.tr("облако")).first?.page, .sync)
         XCTAssertEqual(SettingsDestination.results(L10n.tr("не копировать из приложения")).first?.page, .privacy)
         XCTAssertEqual(SettingsDestination.results(L10n.tr("Хранилище устройств")).first?.page, .data)

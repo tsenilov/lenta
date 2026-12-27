@@ -45,6 +45,14 @@ import ServiceManagement
 
 final class ClipboardPanel: NSPanel {
     var searchFocused = false
+    private(set) var privacyGeneration: UInt64 = 0
+
+    func hideForPrivacy() {
+        // A drag cancellation can arrive after the panel has already been hidden.
+        privacyGeneration &+= 1
+        orderOut(nil)
+    }
+
     private var restoringSelection: Task<Void, Never>?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -690,8 +698,8 @@ final class ClipboardPanel: NSPanel {
         Self.hideClipboardWindows(panel: panel, search: quickSearch, preview: previewController)
     }
 
-    static func hideClipboardWindows(panel: NSPanel, search: QuickSearchPanel, preview: QuickPreviewController) {
-        panel.orderOut(nil)
+    static func hideClipboardWindows(panel: ClipboardPanel, search: QuickSearchPanel, preview: QuickPreviewController) {
+        panel.hideForPrivacy()
         preview.hideForPrivacy()
         // Keep a suspended search only while its target is needed to validate
         // a manual paste from the unfinished draft.

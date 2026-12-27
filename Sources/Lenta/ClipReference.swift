@@ -304,6 +304,22 @@ enum DragPanelVisibility {
     }
 }
 
+/// Only the drag that hid a panel may restore it, and only in the same privacy session.
+@MainActor struct DragPanelSource {
+    private weak var window: NSWindow?
+    private let generation: UInt64?
+
+    init(_ window: NSWindow) {
+        self.window = window
+        generation = (window as? ClipboardPanel)?.privacyGeneration
+    }
+
+    var current: NSWindow? {
+        guard (window as? ClipboardPanel)?.privacyGeneration == generation else { return nil }
+        return window
+    }
+}
+
 final class CardReorderContainer<Content: View>: ClipDropView {
     let host: NSHostingView<Content>
     var preview: () -> Void = {}
@@ -311,7 +327,7 @@ final class CardReorderContainer<Content: View>: ClipDropView {
     var groupedDrag: () -> Bool = { false }
     var click: () -> Void = {}
     private var panelVisibility = DragPanelVisibility.visible
-    private weak var dragWindow: NSWindow?
+    private var dragSource: DragPanelSource?
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point,from:superview)
         if bounds.contains(local), let event = NSApp.currentEvent, externalDrag != nil {
@@ -331,7 +347,9 @@ final class CardReorderContainer<Content: View>: ClipDropView {
         Self.dragTrace?("card source down type=\(event.type.rawValue) control=\(event.modifierFlags.contains(.control))")
         guard event.modifierFlags.contains(.control) || groupedDrag(), let window, let externalDrag else { super.mouseDown(with: event); return }
         cancelPress()
+        let source = DragPanelSource(window)
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp, .rightMouseDragged, .rightMouseUp]) {
+            guard source.current != nil else { return }
             if next.type == .leftMouseUp || next.type == .rightMouseUp {
                 if event.modifierFlags.contains(.control) { host.rightMouseDown(with:event) } else { click() }; return
             }
@@ -356,7 +374,7 @@ final class CardReorderContainer<Content: View>: ClipDropView {
                 return value
             }
             Self.dragTrace?("native card drag began items=\(items.count)")
-            dragWindow = window
+            dragSource = source
             panelVisibility = DragPanelVisibility(controlHeld: event.modifierFlags.contains(.control))
             sourceMask = .copy; ignoreSourceModifiers = true
             let session = beginDraggingSession(with:dragging,event:next,source:self)
@@ -365,14 +383,14 @@ final class CardReorderContainer<Content: View>: ClipDropView {
         }
     }
     private func sourceMovedTo(_ screenPoint: NSPoint) {
-        guard let dragWindow, panelVisibility.shouldHide(pointerY: NSEvent.mouseLocation.y, panelTop: dragWindow.frame.maxY) else { return }
+        guard let dragWindow = dragSource?.current, panelVisibility.shouldHide(pointerY: NSEvent.mouseLocation.y, panelTop: dragWindow.frame.maxY) else { return }
         Self.dragTrace?("native control drag concealed")
         dragWindow.orderOut(nil)
     }
     private func sourceEndedAt(_ screenPoint: NSPoint, operation: NSDragOperation) {
         Self.dragTrace?("native control drag ended op=\(operation.rawValue)")
-        if panelVisibility.shouldRestore(after: operation) { dragWindow?.makeKeyAndOrderFront(nil) }
-        dragWindow = nil; ClipReference.localDragIDs = []
+        if panelVisibility.shouldRestore(after: operation) { dragSource?.current?.makeKeyAndOrderFront(nil) }
+        dragSource = nil; ClipReference.localDragIDs = []
     }
     private var pressMonitor: Any?
     private var pressTimer: Timer?
