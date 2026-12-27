@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.52 · build 72**
+**Lenta 0.5.53 · build 73**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -301,7 +301,7 @@ Right-click Pause on the shelf or use the menu bar to pause until local midnight
 The pause menu offers 5/15/60 minutes and automatic resume; the timer survives sleep
 and restart. Copies made while paused are not imported afterwards.
 
-Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. The rule applies to future copies. Optionally select **Also permanently delete this card** to remove just this entry without using Trash. The box starts unchecked. The deletion reaches other Macs when they sync. Existing archives remain unchanged. Shared settings apply the rule to other participating devices after sync.
+Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. The rule applies to future copies. Optionally select **Also permanently delete this card** to remove just this entry without using Trash. The box starts unchecked. If deletion fails, check History and Trash. A changed card is preserved. The deletion reaches other Macs when they sync. Existing archives remain unchanged. Shared settings apply the rule to other participating devices after sync.
 
 No apps are excluded on a fresh install. Existing exclusions are preserved during updates. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
 The shelf and Privacy show when recording resumes. Shortening retention previews
