@@ -56,6 +56,8 @@ def core_objects(products):
 def compile_probe(products, work, source_root=ROOT):
     sources = ["Diagnostic", "AppUpdateService", "InlineUpdateDriver", "UpdateExercise", "ExerciseArchive",
                "LocalSecretStore", "ArchiveRestoreTransaction", "JournalMigration", "UpdateFeedServer", "Vault"]
+    if (source_root / "Sources/Lenta/ReceiptReader.swift").is_file():
+        sources.append("ReceiptReader")
     binary = work / "Probe"
     objects = core_objects(products)
     run("xcrun", "swiftc", "-target", "arm64-apple-macosx14.0", "-parse-as-library",
@@ -169,6 +171,8 @@ def seed_migrated_history(case, checkout, env):
     products = checkout / ".build/release"
     helper = case / "SparkleHistoryFixture"
     sources = ["LocalSecretStore", "ArchiveRestoreTransaction", "JournalMigration", "Vault"]
+    if (checkout / "Sources/Lenta/ReceiptReader.swift").is_file():
+        sources.append("ReceiptReader")
     run("xcrun", "swiftc", "-target", "arm64-apple-macosx14.0", "-parse-as-library",
         "-I", products, "-I", products / "Modules", *core_objects(products),
         *(checkout / "Sources/Lenta" / (name + ".swift") for name in sources),

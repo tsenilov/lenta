@@ -811,7 +811,7 @@ struct PreferencesView: View {
         Task {
             do {
                 try await model.reconnectGoogleDrive()
-                guard model.googleRecoveryRequired == nil else { return }
+                guard model.googleRecoveryRequired == nil, !model.syncWaitingForNetwork, !model.simpleDeviceDisconnected else { return }
                 if model.syncFailed {
                     if let error = model.error { feedback(error, error: true) }
                 } else { feedback(L10n.tr("Доступ к Google Drive восстановлен.")) }
@@ -857,7 +857,7 @@ struct PreferencesView: View {
                 } else {
                     try await auth.signIn()
                     await model.finishGoogleSignIn()
-                    if !model.syncFailed && !model.simpleDeviceDisconnected && model.error == nil {
+                    if !model.syncFailed && !model.syncWaitingForNetwork && !model.simpleDeviceDisconnected && model.error == nil {
                         feedback(L10n.tr("Google Drive подключён."))
                     }
                 }
