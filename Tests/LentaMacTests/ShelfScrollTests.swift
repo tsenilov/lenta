@@ -153,14 +153,19 @@ final class ShelfScrollTests: XCTestCase {
         window.contentView = scroll
         await flushStyleUpdates()
         let expected = scroll.scrollerStyle
-        scroll.scrollerStyle = expected == .overlay ? .legacy : .overlay
-        let before = scroll.styleAssignments
-        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
-        await flushStyleUpdates()
-        XCTAssertEqual(scroll.styleAssignments, before + 1)
-        XCTAssertEqual(scroll.scrollerStyle, expected)
-        XCTAssertFalse(scroll.drawsBackground)
-        XCTAssertFalse(scroll.contentView.drawsBackground)
+        for name in [NSScroller.preferredScrollerStyleDidChangeNotification, NSWindow.didResizeNotification,
+                     NSWindow.didChangeOcclusionStateNotification] {
+            scroll.scrollerStyle = expected == .overlay ? .legacy : .overlay
+            scroll.contentView.drawsBackground = true
+            let before = scroll.styleAssignments
+            let source = name == NSScroller.preferredScrollerStyleDidChangeNotification ? nil : window
+            NotificationCenter.default.post(name: name, object: source)
+            await flushStyleUpdates()
+            XCTAssertEqual(scroll.styleAssignments, before + 1)
+            XCTAssertEqual(scroll.scrollerStyle, expected)
+            XCTAssertFalse(scroll.drawsBackground)
+            XCTAssertFalse(scroll.contentView.drawsBackground)
+        }
     }
 
     @MainActor private func flushStyleUpdates() async {

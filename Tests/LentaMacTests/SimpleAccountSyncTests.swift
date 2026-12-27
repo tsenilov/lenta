@@ -179,6 +179,14 @@ final class SimpleAccountSyncTests: XCTestCase {
         let currentNames = fixture.names.sorted()
         await work.synchronize()
         XCTAssertTrue(work.simpleDeviceDisconnected)
+        XCTAssertEqual(SidebarSyncBadge(model: work), .disconnected)
+        var settingsOpened = false
+        let panel = ClipboardView(model: work, paste: { _, _ in }, settings: {},
+                                  connectMac: { settingsOpened = true }, synchronize: { XCTFail("Disconnected Mac") })
+        XCTAssertEqual(panel.driveActionTitle, SidebarSyncBadge.disconnected.help)
+        panel.performDriveAction()
+        XCTAssertTrue(settingsOpened)
+        XCTAssertFalse(work.auth.signingIn)
         XCTAssertEqual(work.replica.clips[queued.clipID]?.content?.value.text, "Work card before disconnect")
         XCTAssertEqual(fixture.names.sorted(), currentNames)
     }

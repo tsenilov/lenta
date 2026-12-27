@@ -49,6 +49,7 @@ final class ProtectedDriveTransportTests: XCTestCase {
         var uploadStatus = 200
         var incomplete = false
         var generated = 0
+        var reservationCounts: [Int] = []
         var session: Item?
         var partRequests = 0
         var failPart = false
@@ -90,8 +91,12 @@ final class ProtectedDriveTransportTests: XCTestCase {
                 files[item.id] = item
                 return try success(["id": item.id])
             case ("GET", "/drive/v3/files/generateIds"):
-                generated += 1
-                return try success(["space": try XCTUnwrap(field("space")), "ids": ["item-\(generated)"]])
+                let count = try XCTUnwrap(field("count").flatMap(Int.init))
+                guard (1...20).contains(count) else { return (400, Data()) }
+                reservationCounts.append(count)
+                let ids = (1...count).map { "item-\(generated + $0)" }
+                generated += count
+                return try success(["space": try XCTUnwrap(field("space")), "ids": ids])
             case ("GET", "/drive/v3/files"):
                 let filter = try XCTUnwrap(field("q"))
                 let prefix = try XCTUnwrap(filter.split(separator: "'").dropFirst().first)
@@ -1111,6 +1116,77 @@ final class ProtectedDriveTransportTests: XCTestCase {
         XCTAssertEqual(drained.pending, 0)
     }
 
+    @MainActor func testHistoryRejectsPartialDuplicateInvalidAndWrongSpaceReservations() async throws {
+        defer { ProtectedDriveHTTP.reply = nil }
+        let a = try Client(group: UUID(), device: "a")
+        let writer = try a.transport(), generation = try a.trust.status().generation
+        for (space, ids) in [("drive", ["one", "two"]), ("appDataFolder", ["one"]),
+                             ("appDataFolder", ["one", "one"]), ("appDataFolder", ["one", "bad/id"])] {
+            ProtectedDriveHTTP.reply = { request in
+                XCTAssertEqual(request.url?.lastPathComponent, "generateIds")
+                return (200, try JSONSerialization.data(withJSONObject: ["space": space, "ids": ids]))
+            }
+            do {
+                _ = try await writer.reserveHistory([UUID(), UUID()], generation: generation)
+                XCTFail("Accepted invalid Drive IDs")
+            } catch HistoryError.corruptRecord {}
+            XCTAssertTrue(writer.writersQuiesced)
+        }
+    }
+
+    @MainActor func testHistoryReservationCannotMoveBetweenWritersOrTrustGenerations() async throws {
+        let server = Server(), group = UUID()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let a = try Client(group: group, device: "a"), b = try Client(group: group, device: "b")
+        let writer = try a.transport()
+        let op = HistoryOperation(clipID: UUID(), stamp: Stamp(counter: 1, device: "a"), change: .delete)
+        let bytes = try JSONEncoder().encode(op)
+        let reservation = try await writer.reserveHistory([op.id], generation: a.trust.status().generation)
+        do {
+            try await a.transport().write(bytes, id: op.id, kind: .history, reservation: reservation)
+            XCTFail("Accepted another writer's reservation")
+        } catch HistoryError.invalidOperation {}
+        try pair(a, b)
+        do {
+            try await writer.write(bytes, id: op.id, kind: .history, reservation: reservation)
+            XCTFail("Accepted an earlier generation's reservation")
+        } catch HistoryError.invalidOperation {}
+        XCTAssertEqual(server.posts, 0)
+        XCTAssertEqual(server.reservationCounts, [1])
+    }
+
+    @MainActor func testHistoryStopsOnLostResponseAndReconcilesBeforeReservingAgain() async throws {
+        let server = Server(), group = UUID()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let a = try Client(group: group, device: "a"), b = try Client(group: group, device: "b")
+        try pair(a, b)
+        let coordinator = try connection(a), session = try history(a)
+        try coordinator.seedHistory(at: 0)
+        for i in 1...3 { try session.change(.title(String(i)), clipID: UUID()) }
+        server.uploadStatus = 503
+        do {
+            _ = try await coordinator.synchronizeHistory(session)
+            XCTFail("Ambiguous POST")
+        } catch ProtectedDriveTransport.Failure.unconfirmed {}
+        XCTAssertEqual(server.posts, 1)
+        XCTAssertEqual(server.reservationCounts, [3])
+        let restarted = try a.transport()
+        do {
+            _ = try await restarted.reserveHistory([UUID()], generation: a.trust.status().generation)
+            XCTFail("Reserved before reconciling")
+        } catch ProtectedDriveTransport.Failure.unconfirmed {}
+        try await restarted.reconcile()
+        server.uploadStatus = 200
+        let report = try await coordinator.synchronizeHistory(session)
+        XCTAssertEqual(report.uploaded, 2)
+        XCTAssertEqual(report.pending, 0)
+        XCTAssertEqual(server.reservationCounts, [3, 2])
+        XCTAssertEqual(server.posts, 3)
+        XCTAssertEqual(Set(server.files.keys), ["item-1", "item-4", "item-5"])
+    }
+
     @MainActor func testProtectedHistoryReportsOnlyEligibleChangesAcrossPairingAndBatches() async throws {
         let server = Server()
         ProtectedDriveHTTP.reply = server.handle
@@ -1135,6 +1211,9 @@ final class ProtectedDriveTransportTests: XCTestCase {
             XCTAssertEqual(report.uploaded, uploaded)
             XCTAssertEqual(report.pending, remaining)
         }
+        XCTAssertEqual(server.reservationCounts, [20, 20, 1])
+        XCTAssertEqual(server.posts, 41)
+        XCTAssertEqual(server.files.count, 41)
         let receiver = try connection(b)
         try receiver.seedHistory(at: 0)
         let received = try await receiver.synchronizeHistory(history(b))

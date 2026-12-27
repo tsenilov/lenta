@@ -348,6 +348,8 @@ separate histories and favorites are shared.
 when it next checks Drive. Its saved history stays on that Mac. Signing in again
 explicitly can register it again. Google account access is managed in Google.
 
+If you see “Mac disconnected”, click the sync icon and choose the reconnect action. Opening settings alone will not start sign-in. While waiting for the network, local history remains available and Lenta retries automatically.
+
 ### Shared settings across all Macs
 
 This switch under **Settings → Sync** is on by default. Connect the Mac with your preferred settings first and let it sync. When you sign in on another Mac, Lenta applies the shared profile after connecting to the selected sync mode. The first Mac creates the profile if none exists. Older settings backups remain available for manual restore.
@@ -407,7 +409,7 @@ Upgrade all Macs before pairing. Older Lenta versions can issue keys automatical
 The polling interval grows from 20 seconds to five minutes while idle.
 Waking the Mac or requesting sync triggers an immediate check.
 
-If migration stops because another Mac changed the Drive folder, finish syncing on the other Mac and retry. Lenta keeps the previous storage active until verification succeeds.
+If a folder move is interrupted, let the other Mac finish syncing, then retry sync. Lenta checks the selected folder with Drive. If it cannot confirm the location, sync stays paused. Select the folder again in Settings. The original files are preserved.
 
 ### Accessibility and error details
 

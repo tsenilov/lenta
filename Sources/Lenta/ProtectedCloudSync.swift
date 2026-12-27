@@ -430,12 +430,14 @@ import LentaCore
             guard try trust.status().generation == current.generation else { throw CloudTrustV2.Failure.stale }
             return SyncReport(downloaded: downloaded, uploaded: 0, pending: 0, journalCount: objects.count)
         }
-        for operation in pending.prefix(20) {
+        let batch = pending.prefix(20)
+        let reservation = try await transport.reserveHistory(batch.map(\.id), generation: current.generation)
+        for operation in batch {
             try check()
             guard try trust.status().generation == current.generation else { throw CloudTrustV2.Failure.stale }
             // A purge arriving during an upload may remove the captured snapshot.
             guard session.replica.operations[operation.id] == operation else { continue }
-            try await transport.write(try Self.encode(operation), id: operation.id, kind: .history)
+            try await transport.write(try Self.encode(operation), id: operation.id, kind: .history, reservation: reservation)
             uploadedIDs.insert(operation.id)
             uploaded += 1
         }

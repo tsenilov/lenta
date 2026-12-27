@@ -181,7 +181,8 @@ final class HistoryRetentionSyncTests: XCTestCase {
         for cancelled in [false, true] {
             left.provider = InterruptedRetentionProvider(cancelled: cancelled)
             await left.synchronize()
-            XCTAssertTrue(left.syncFailed)
+            XCTAssertEqual(left.syncFailed, cancelled)
+            XCTAssertEqual(left.syncWaitingForNetwork, !cancelled)
             XCTAssertEqual(Set(left.replica.visible.map(\.id)), [saved, expired])
         }
 

@@ -27,7 +27,16 @@ struct CloudVault: RevisionScopedCipher {
     private let keys: [String: Vault]
     private let primary: String
     private let needsPeerApproval: Bool
-    static func identity(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    static func identity(_ data: Data) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: data) {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
     static func name(_ publicKey: Data) -> String { prefix + identity(publicKey) + ".json" }
     static func validName(_ name: String) -> Bool {
         guard name.hasPrefix(prefix), name.hasSuffix(".json") else { return false }

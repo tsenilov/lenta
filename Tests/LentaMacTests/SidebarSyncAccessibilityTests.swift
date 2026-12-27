@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class SidebarSyncAccessibilityTests: XCTestCase {
     func testSyncSymbolsDistinguishStatesWithoutColor() {
-        let states: [SidebarSyncBadge] = [.local, .signingIn, .recovery, .failed, .syncing, .waiting, .pending(21), .awaitingPeer(41), .completed(Date())]
+        let states: [SidebarSyncBadge] = [.local, .signingIn, .disconnected, .offline, .recovery, .failed, .syncing, .waiting, .pending(21), .awaitingPeer(41), .completed(Date())]
         XCTAssertEqual(Set(states.map(\.symbol)).count, states.count)
         for state in states {
             XCTAssertNotNil(NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil), state.symbol)
@@ -95,6 +95,28 @@ final class SidebarSyncAccessibilityTests: XCTestCase {
         model.provider = nil
         XCTAssertNil(model.pendingSummary)
         XCTAssertEqual(SidebarSyncBadge(model: model), .waiting)
+    }
+
+    func testNetworkWaitOverridesLastExchangeUntilSuccessfulRetry() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "sidebar-network")
+        model.auth.connected = true
+        let transport = AttachmentRetryTransport(rejecting: "unused")
+        transport.offline = true
+        model.provider = transport
+        model.lastSyncedAt = Date()
+        await model.synchronize()
+        XCTAssertEqual(SidebarSyncBadge(model: model), .offline)
+        checkButton(model, label: "Google Drive", value: L10n.tr("Ждём сеть"), compact: true)
+        transport.offline = false
+        await model.synchronize()
+        XCTAssertFalse(model.syncWaitingForNetwork)
+        XCTAssertFalse(model.syncFailed)
     }
 
     func testAttachmentUploadRefusalAndRetryUpdateTheSidebarStatus() async throws {
@@ -207,13 +229,15 @@ final class SidebarSyncAccessibilityTests: XCTestCase {
     let displayName = "Fixture"
     let failure = GoogleDriveFailure(statusCode: 413, body: Data())
     var rejectedName: String?
+    var offline = false
     private(set) var attempts: [String] = []
     private(set) var uploaded: [String: Data] = [:]
 
     init(rejecting name: String) { rejectedName = name }
 
     func list() async throws -> [RemoteObject] {
-        uploaded.keys.sorted().map { RemoteObject(id: $0, name: $0) }
+        if offline { throw URLError(.notConnectedToInternet) }
+        return uploaded.keys.sorted().map { RemoteObject(id: $0, name: $0) }
     }
 
     func download(_ object: RemoteObject) async throws -> Data {

@@ -15,6 +15,41 @@ final class ExternalWheelTests: XCTestCase {
         return event
     }
 
+    func testOpenSaveHelperClosingOrSwitchingToPreciseCancelsItsTail() throws {
+        // Model a separate recipient, without opening a panel or posting any input.
+        let host = ProcessInfo.processInfo.processIdentifier + 1
+        let helper = host + 1
+        var options = WheelInputTap.Options(reverse: false, smooth: false, response: 0.1, speed: 1,
+            minimumStep: 0, frontPID: host, running: [host, helper], excluded: [],
+            profiles: [helper: WheelPreset.smooth.tuning])
+        let pump = WheelFramePump(post: { _, _ in true })
+        let tap = WheelInputTap(options: options, frames: pump, screenChanged: { _ in XCTFail() })
+        defer { tap.shutdown(); pump.shutdown() }
+        func startTail() throws {
+            let input = try wheel(pid: helper)
+            XCTAssertNil(tap.handle(type: .scrollWheel, event: input))
+            XCTAssertTrue(pump.active)
+            tap.update(options)
+            XCTAssertTrue(pump.active)
+        }
+        try startTail()
+        options.running.remove(helper)
+        tap.update(options)
+        XCTAssertFalse(pump.active)
+        let stale = try wheel(pid: helper)
+        XCTAssertTrue(tap.handle(type: .scrollWheel, event: stale)?.takeUnretainedValue() === stale)
+        options.running.insert(helper)
+        tap.update(options)
+        try startTail()
+        options.profiles[helper] = WheelPreset.precise.tuning
+        tap.update(options)
+        XCTAssertFalse(pump.active)
+        let zoom = try wheel(pid: helper)
+        XCTAssertTrue(tap.handle(type: .scrollWheel, event: zoom)?.takeUnretainedValue() === zoom)
+        XCTAssertFalse(pump.active)
+        XCTAssertEqual(zoom.getIntegerValueField(.scrollWheelEventDeltaAxis1), 2)
+    }
+
     func testSessionRequiresExplicitExternalRecipientAndUsesItsProfile() throws {
         let own = ProcessInfo.processInfo.processIdentifier
         let front = own + 1, background = own + 2, excluded = own + 3

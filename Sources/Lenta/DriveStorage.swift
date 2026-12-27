@@ -76,3 +76,47 @@ struct StorageObject: Hashable {
         }
     }
 }
+
+/// Written after copy verification, before changing either pointer. Only a
+/// locally confirmed destination may be adopted on a later launch.
+struct DriveRouteChange: Codable, Equatable {
+    static let key = "drive-route-pending"
+    let account: String
+    let source: DriveLocation
+    let destination: DriveLocation
+    let approvedShared: Bool
+
+    static var interrupted: LentaError {
+        .message(L10n.tr("Перенос не завершён. Проверьте подключение к Google Drive и повторите синхронизацию."))
+    }
+
+    @MainActor static func pending(in store: any SecretStore) throws -> Self? {
+        guard let data = try store.get(key) else { return nil }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+
+    @MainActor func prepare(in store: any SecretStore, replacing previous: Self? = nil) throws {
+        guard try Self.pending(in: store) == previous, previous == nil || previous?.account == account, !account.isEmpty, source.valid, destination.valid,
+              destination.folderID != nil else { throw Self.interrupted }
+        try store.set(JSONEncoder().encode(self), account: Self.key)
+    }
+
+    @MainActor func finish(in store: any SecretStore, account current: String?, remote: DriveLocation?) throws -> DriveLocation {
+        guard let remote, current == account, !account.isEmpty, source.valid, destination.valid, remote.valid,
+              let id = destination.folderID, try Self.pending(in: store) == self else { throw Self.interrupted }
+        let selected: DriveLocation
+        if remote.folderID == id {
+            selected = destination
+            if approvedShared {
+                try store.set(Data(id.utf8), account: "trusted-drive-folder")
+            } else if try store.get("trusted-drive-folder") == Data(id.utf8) {
+                try store.remove("trusted-drive-folder")
+            }
+        } else if remote.folderID == source.folderID {
+            selected = source
+        } else { throw Self.interrupted }
+        try store.set(JSONEncoder().encode(selected), account: "drive-location")
+        try store.remove(Self.key)
+        return selected
+    }
+}

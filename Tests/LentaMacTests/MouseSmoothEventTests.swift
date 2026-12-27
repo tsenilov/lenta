@@ -4,6 +4,25 @@ import LentaCore
 @testable import Lenta
 
 final class MouseSmoothEventTests: XCTestCase {
+    @MainActor func testLocalWheelRespectsProfileAndExclusionsWithoutStartingATap() throws {
+        let suite = "org.lenta.qa.local." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = "org.example.lenta"
+        defaults.set(true, forKey: "mouse.enabled")
+        for reverse in [true, false] {
+            defaults.set(reverse, forKey: "mouse.reverse")
+            for profile in ApplicationWheelProfile.allCases {
+                defaults.set([app: profile.rawValue], forKey: "mouse.applicationProfiles")
+                let mouse = MouseScrollController(defaults: defaults)
+                XCTAssertEqual(mouse.reversesLocalWheel(for: app), profile == .reverseOnly || (reverse && profile != .system))
+            }
+        }
+        defaults.set([app: ApplicationWheelProfile.reverseOnly.rawValue], forKey: "mouse.applicationProfiles")
+        defaults.set(app, forKey: "mouse.excluded")
+        XCTAssertFalse(MouseScrollController(defaults: defaults).reversesLocalWheel(for: app))
+    }
+
     @MainActor func testHealthTimerStaysOffWithoutWheelEffects() throws {
         let name = "Lenta.MouseTimer.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

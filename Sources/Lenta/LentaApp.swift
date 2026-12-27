@@ -257,12 +257,9 @@ final class ClipboardPanel: NSPanel {
         panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
         panel.contentView = NSHostingView(rootView: ClipboardView(model: model,
             paste: { [weak self] in self?.paste($0, plain: $1) }, settings: { [weak self] in self?.settings() },
-            connectMac: { [weak self] in self?.openGoogleConnection() },
-            synchronize: { [weak self] in
-                guard let self else { return }
-                if self.model.canUseGoogleDrive { Task { await self.model.synchronize() } }
-                else { self.openGoogleConnection() }
-            }, showUpdates: { [weak self] in self?.showSettings(.updates) }, sequencePaste: { [weak self] in self?.pasteNextInHistory() },
+            connectMac: { [weak self] in self?.googleDriveSettings() },
+            synchronize: { [weak self] in Task { await self?.model.synchronize() } },
+            showUpdates: { [weak self] in self?.showSettings(.updates) }, sequencePaste: { [weak self] in self?.pasteNextInHistory() },
             pasteSeparated: { [weak self] ids, separator in
                 guard let self else { return }
                 let cards = self.model.markedClips
@@ -667,13 +664,7 @@ final class ClipboardPanel: NSPanel {
     @objc func settings() { showSettings(.general) }
     @objc func googleDriveSettings() { showSettings(.sync) }
 
-    private func openGoogleConnection() {
-        let start = model.auth.configured && !model.auth.connected && !model.auth.signingIn
-        showSettings(.sync, startGoogleSignIn: start)
-    }
-
-    private func showSettings(_ page: PreferencesView.Page, showPasteOptions: Bool = false,
-                              startGoogleSignIn: Bool = false) {
+    private func showSettings(_ page: PreferencesView.Page, showPasteOptions: Bool = false) {
         pasteNotice.dismiss()
         pasteTask?.cancel(); panel.orderOut(nil)
         if settingsWindow == nil {
@@ -683,7 +674,7 @@ final class ClipboardPanel: NSPanel {
             window.minSize = NSSize(width: 600, height: 540)
             window.center(); settingsWindow = window
         }
-        let hosting = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page, showPasteOptions: showPasteOptions, startGoogleSignIn: startGoogleSignIn))
+        let hosting = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page, showPasteOptions: showPasteOptions))
         hosting.sizingOptions = []
         settingsWindow?.contentView = hosting
         NSApp.activate(ignoringOtherApps: true)
@@ -901,11 +892,17 @@ struct ClipboardView: View {
     @State private var collectionError = ""
     @FocusState private var collectionFocused: Bool
     @FocusState private var searchFocused: Bool
-    private var driveActionTitle: String {
+    func performDriveAction() {
+        if model.simpleDeviceDisconnected || !model.canUseGoogleDrive { connectMac() }
+        else { synchronize() }
+    }
+
+    var driveActionTitle: String {
+        if model.simpleDeviceDisconnected { return SidebarSyncBadge.disconnected.help }
         if model.reconnectingGoogleDrive || model.auth.signingIn { return L10n.tr("Настройки Google Drive…") }
         if model.googleRecoveryRequired != nil { return L10n.tr("Восстановить доступ к Google Drive…") }
         if model.auth.connected { return L10n.tr("Синхронизировать") }
-        return model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Настройки Google Drive…")
+        return L10n.tr("Настройки Google Drive…")
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -983,10 +980,11 @@ struct ClipboardView: View {
                                     Button(model.paused ? L10n.tr("Начать через {0} мин", arguments: [String(describing: minutes)]) : L10n.tr("Пауза на {0} мин", arguments: [String(describing: minutes)])) { model.pauseFor(minutes: minutes) }
                                 }
                             }
-                        Button(action: synchronize) {
-                            Image(systemName: model.googleRecoveryRequired == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.circle.fill")
+                        Button(action: performDriveAction) {
+                            let needsAttention = model.simpleDeviceDisconnected || model.googleRecoveryRequired != nil
+                            Image(systemName: needsAttention ? "exclamationmark.circle.fill" : "arrow.triangle.2.circlepath")
                                 .font(.system(size: 15))
-                                .foregroundStyle(model.googleRecoveryRequired == nil ? Color.primary : Color.orange)
+                                .foregroundStyle(needsAttention ? Color.orange : Color.primary)
                                 .frame(width: 30, height: 30).contentShape(Rectangle())
                         }.buttonStyle(.borderless).disabled(model.syncing)
                             .help(driveActionTitle)
@@ -1377,9 +1375,9 @@ struct ClipboardView: View {
                 }
             } else if model.section == "История" {
                 if model.paused { Button(L10n.tr("Начать запись")) { model.toggleRecording() }.buttonStyle(.borderedProminent) }
-                if !model.auth.connected || model.googleRecoveryRequired != nil { Button(driveActionTitle, action: connectMac) }
+                if model.simpleDeviceDisconnected || !model.auth.connected || model.googleRecoveryRequired != nil { Button(driveActionTitle, action: connectMac) }
             } else if model.section.hasPrefix("device:"), model.section != AppModel.frequent {
-                Button(driveActionTitle, action: synchronize).disabled(model.syncing)
+                Button(driveActionTitle, action: performDriveAction).disabled(model.syncing)
             } else { Button(L10n.tr("Открыть историю")) { model.section = "История"; model.selected = model.clips.first?.id } }
         }
     }

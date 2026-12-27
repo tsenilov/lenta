@@ -71,8 +71,8 @@ import LentaCore
     private var inputTap: WheelInputTap?
     private var declinedTap: WheelInputTap.Target?
     private var sessionDeclined = false
-    var handlesLocalWheel: Bool {
-        enabled && (smooth || reverse) && !excludesWheel(for: Bundle.main.bundleIdentifier)
+    func reversesLocalWheel(for bundleID: String? = Bundle.main.bundleIdentifier) -> Bool {
+        enabled && !excludesWheel(for: bundleID) && effectiveWheelProfile(for: bundleID).reverse
     }
     private var framePump: WheelFramePump?
     private func prepareFrames(for target: WheelInputTap.Target?, session: WheelInputTap.Session?) -> WheelFramePump {

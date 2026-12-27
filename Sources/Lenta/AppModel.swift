@@ -423,6 +423,7 @@ import UniformTypeIdentifiers
     @Published private(set) var clipboardAccessDenied = false
     @Published var status = L10n.tr("Локально · синхронизация отключена")
     @Published var syncSummary = L10n.tr("Ожидаем обмена")
+    @Published private(set) var syncWaitingForNetwork = false
     @Published var syncFailed = false {
         didSet { if syncFailed { historyUploadState = .idle } }
     }
@@ -1270,6 +1271,7 @@ import UniformTypeIdentifiers
         settingsGeneration = UUID()
         captureSource.applicationActivated()
         wakeAndClockObservation = nil
+        screenObservation = nil
         syncTimer?.invalidate(); syncTimer = nil
         maintenanceTimer?.invalidate(); maintenanceTimer = nil
     }
@@ -1440,6 +1442,26 @@ import UniformTypeIdentifiers
     private var capturePhase = CapturePhase.stopped
     private var captureWakeup: CaptureWakeup?
     private var captureTimer: Timer?
+    private var screenObservation: AnyCancellable?
+    private var screenAsleep = false
+    private var quickPollsRemaining = 0
+
+    static func pollInterval(screenAsleep: Bool, quick: Bool, manualQueue: Bool) -> TimeInterval {
+        if screenAsleep && !manualQueue { return 2 }
+        return quick && !screenAsleep ? 0.225 : 0.45
+    }
+
+    private func setPollInterval() {
+        guard captureWakeup == .poll else { return }
+        let interval = Self.pollInterval(screenAsleep: screenAsleep, quick: quickPollsRemaining > 0,
+                                         manualQueue: sequenceSelectionID != nil)
+        guard captureTimer?.timeInterval != interval else { return }
+        captureTimer?.invalidate()
+        captureTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollClipboard() }
+        }
+        captureTimer?.tolerance = interval / 9
+    }
     private weak var initialSession: HistorySession?
     private var startupWriter: Task<Void, Never>?
     private var captureGeneration = UUID()
@@ -1475,6 +1497,7 @@ import UniformTypeIdentifiers
         else if !paused || sequenceSelectionID != nil { next = .poll }
         else { next = fatalError == nil ? pauseUntil.map(CaptureWakeup.resume) : nil }
         if next == captureWakeup {
+            if next == .poll { setPollInterval() }
             guard rescheduleTimedPause, case .resume? = next else { return }
         }
         captureTimer?.invalidate()
@@ -1482,10 +1505,8 @@ import UniformTypeIdentifiers
         captureWakeup = next
         switch next {
         case .poll:
-            captureTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pollClipboard() }
-            }
-            captureTimer?.tolerance = 0.05
+            quickPollsRemaining = 0
+            setPollInterval()
         case .resume(let deadline):
             let timer = Timer(fire: deadline, interval: 0, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -1505,12 +1526,19 @@ import UniformTypeIdentifiers
 
     private func pollClipboard() {
         guard captureWakeup == .poll else { return }
-        // Exclusions still sample the foreground on idle ticks. Without
-        // rules, version and queue state are enough to skip the work.
-        if excludedApps.isEmpty, pauseUntil == nil {
-            let version = pasteboard.changeCount
-            if version == lastChange,
-               sequenceSelectionID == nil || version == selectionPasteboardVersion { return }
+        if quickPollsRemaining > 0 {
+            quickPollsRemaining -= 1
+            if quickPollsRemaining == 0 { setPollInterval() }
+        }
+        let version = pasteboard.changeCount
+        if version == lastChange, pauseUntil == nil,
+           sequenceSelectionID == nil || version == selectionPasteboardVersion {
+            // Keep the foreground sample required by exclusions, without
+            // creating a capture task or reading clipboard contents.
+            if !excludedApps.isEmpty, !captureInProgress, !archiveBusy {
+                captureSource.sample(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+            }
+            return
         }
         Task { @MainActor [weak self] in
             guard let self, self.captureWakeup == .poll else { return }
@@ -2040,6 +2068,19 @@ import UniformTypeIdentifiers
         updates.start()
         capturePhase = .running
         updateCaptureTimer()
+        let workspace = NSWorkspace.shared.notificationCenter
+        screenObservation = workspace.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.screensDidWakeNotification))
+            .sink { [weak self] note in
+                let asleep = note.name == NSWorkspace.screensDidSleepNotification
+                Task { @MainActor in
+                    guard let self, self.capturePhase == .running else { return }
+                    self.screenAsleep = asleep
+                    self.quickPollsRemaining = 0
+                    self.setPollInterval()
+                    if !asleep { self.pollClipboard() }
+                }
+            }
         wakeAndClockObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .merge(with: NotificationCenter.default.publisher(for: .NSSystemClockDidChange))
             .sink { [weak self] notice in
@@ -2298,6 +2339,10 @@ import UniformTypeIdentifiers
             } else if ClipboardSecretFilter.shouldSkip(capture.items) { return }
         }
         guard canFinishCapture(valid) else { return }
+        if polling, !screenAsleep, !ProcessInfo.processInfo.isLowPowerModeEnabled {
+            quickPollsRemaining = 6
+            setPollInterval()
+        }
         let cost = capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
         let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt, cost: cost)
         guard let session else {
@@ -2408,6 +2453,7 @@ import UniformTypeIdentifiers
     }
 
     private func resetHistoryProgress() {
+        syncWaitingForNetwork = false
         historyUploadState = .idle
         lastSyncedAt = nil
         syncSummary = L10n.tr("Ожидаем обмена")
@@ -2615,7 +2661,33 @@ import UniformTypeIdentifiers
         return account
     }
 
+    private func installRoute(_ location: DriveLocation) {
+        driveLocation = location
+        provider = GoogleDriveProvider(auth: auth, location: location)
+        pendingDriveLocation = nil
+        resetSyncEnrollment()
+        pairingReview = nil
+        sharedFolderNeedsConsent = false
+        deviceTrustNotice = nil
+        migrationStatus = ""
+    }
+
+    private func recoverRouteIfNeeded(_ drive: GoogleDriveProvider) async throws {
+        guard let change = try DriveRouteChange.pending(in: secrets) else { return }
+        let generation = auth.generation
+        try await auth.ensureAccountBinding()
+        let route = try await GoogleDriveProvider(auth: auth).recordedRoute()
+        try Task.checkCancellation()
+        guard generation == auth.generation, canUseGoogleDrive, (provider as? GoogleDriveProvider) === drive
+        else { throw CancellationError() }
+        if let route, route.folderID != change.source.folderID, route.folderID != change.destination.folderID {
+            pendingDriveLocation = route
+        }
+        installRoute(try change.finish(in: secrets, account: auth.revisionScope, remote: route))
+    }
+
     private func checkDriveRoute(_ drive: GoogleDriveProvider) async throws {
+        guard try DriveRouteChange.pending(in: secrets) == nil else { throw DriveRouteChange.interrupted }
         try await auth.ensureAccountBinding()
         let enabled = enrollmentEnabled(for: drive)
         let routing = drive.location.folderID == nil ? drive : GoogleDriveProvider(auth: auth)
@@ -2921,6 +2993,7 @@ import UniformTypeIdentifiers
         defer { syncing = false; scheduleSync(after: 20) }
         do {
             try await auth.ensureAccountBinding()
+            guard try DriveRouteChange.pending(in: secrets) == nil else { throw DriveRouteChange.interrupted }
             let route = try await GoogleDriveProvider(auth: auth).routing()
             guard route.folderID == driveLocation.folderID, (provider as? GoogleDriveProvider) === drive else {
                 throw HistoryError.invalidOperation
@@ -3099,7 +3172,8 @@ import UniformTypeIdentifiers
         guard canUseGoogleDrive else { recordGoogleRecoveryState(); return }
         guard !simpleDeviceDisconnected || explicitSimpleReconnect else { return }
         guard !temporaryStorage else { error = storageWarning; return }
-        guard !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil, let provider, let session else { return }
+        guard !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil, provider != nil, let session else { return }
+        syncWaitingForNetwork = false
         syncing = true; status = L10n.tr("Google Drive · обмен изменениями…"); syncSummary = L10n.tr("Синхронизация…"); syncFailed = false
         var nextDelay: TimeInterval = 20
         var synchronizedRevision: Int?
@@ -3111,6 +3185,8 @@ import UniformTypeIdentifiers
             scheduleSync(after: preferencesChanged ? 2 : nextDelay)
         }
         do {
+            if let drive = provider as? GoogleDriveProvider { try await recoverRouteIfNeeded(drive) }
+            guard let provider else { throw HistoryError.invalidOperation }
             var exchangeProvider = provider
             var simpleAccount: SimpleAccountSync?
             var conversion: SimpleAccountSync.Conversion?
@@ -3314,6 +3390,13 @@ import UniformTypeIdentifiers
         } catch {
             guard !Task.isCancelled else { return }
             if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
+            if (error as? URLError)?.code == .notConnectedToInternet, googleRecoveryRequired == nil {
+                syncWaitingForNetwork = true
+                syncSummary = L10n.tr("Ждём сеть")
+                status = "Google Drive · " + syncSummary
+                if showingSyncError { self.error = nil }
+                return
+            }
             status = L10n.tr("Google Drive · требуется внимание"); syncSummary = L10n.tr("Ошибка обмена"); syncFailed = true
             if googleRecoveryRequired != nil { recordGoogleRecoveryState() }
             else {
@@ -3365,12 +3448,18 @@ import UniformTypeIdentifiers
             if try configuredProtectedConnection() != nil {
                 throw LentaError.message(L10n.tr("Папка этой защищённой группы закреплена."))
             }
+            let previous = try DriveRouteChange.pending(in: secrets)
+            guard let account = auth.revisionScope, previous == nil || previous?.account == account else {
+                throw DriveRouteChange.interrupted
+            }
             let hidden = GoogleDriveProvider(auth: auth), route = try await hidden.routing()
+            // Only a new explicit picker confirmation may replace a conflicted transition.
+            if let previous, route.folderID == nil, previous.source.folderID != nil { throw DriveRouteChange.interrupted }
             if !join, route.folderID == nil, let drive = provider as? GoogleDriveProvider, drive.location.folderID == nil,
                try await accountSync(for: drive).ordinaryStorageExists() {
                 throw LentaError.message(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
             }
-            let id = try await auth.chooseFolder(expectedID: join ? route.folderID : nil)
+            let id = try await auth.chooseFolder(expectedID: previous == nil ? (join ? route.folderID : nil) : (route.folderID ?? previous?.destination.folderID))
             let candidate = GoogleDriveProvider(auth: auth, location: DriveLocation(folderID: id, name: "Google Drive"))
             let next = try await candidate.describeSelectedFolder()
             if candidate.sharedFolder {
@@ -3390,20 +3479,27 @@ import UniformTypeIdentifiers
                     self.migrationStatus = copied == total ? L10n.tr("Проверяем перенесённые файлы ({0}). Исходная папка сохранена.", arguments: [String(describing: total)]) : L10n.tr("Перенос: {0} из {1}. Исходная папка сохранена.", arguments: [String(describing: copied), String(describing: total)])
                 }
                 if migrationCancelled { throw CancellationError() }
-                committingDriveLocation = true; migrationStatus = L10n.tr("Завершаем перенос…")
-                try secrets.set(JSONEncoder().encode(next), account: "drive-location")
-                do { try await hidden.saveRouting(next) }
-                catch { try? secrets.set(JSONEncoder().encode(driveLocation), account: "drive-location"); throw error }
-            } else { try secrets.set(JSONEncoder().encode(next), account: "drive-location") }
-            driveLocation = next; provider = destination; pendingDriveLocation = nil
-            resetSyncEnrollment()
-            pairingReview = nil
-            if candidate.sharedFolder { try secrets.set(Data(id.utf8), account: "trusted-drive-folder") }
-            sharedFolderNeedsConsent = false
-            deviceTrustNotice = nil
+            }
+            committingDriveLocation = true
+            migrationStatus = L10n.tr("Завершаем перенос…")
+            let change = DriveRouteChange(account: account, source: driveLocation, destination: next,
+                                          approvedShared: candidate.sharedFolder)
+            let current = try await hidden.routing()
+            guard current.folderID == route.folderID, auth.revisionScope == account, canUseGoogleDrive
+            else { throw DriveRouteChange.interrupted }
+            try Task.checkCancellation()
+            try change.prepare(in: secrets, replacing: previous)
+            if route.folderID != id { try await hidden.saveRouting(next, expected: route) }
+            let confirmed = try await hidden.routing()
+            guard confirmed.folderID == id, canUseGoogleDrive else { throw DriveRouteChange.interrupted }
+            installRoute(try change.finish(in: secrets, account: auth.revisionScope, remote: confirmed))
             migrationStatus = L10n.tr("Подключена папка «{0}». На остальных Mac выберите её же. Исходные данные сохранены.", arguments: [String(describing: next.name)])
             changingDriveLocation = false
             await synchronize(); return .selected
+        } catch where committingDriveLocation {
+            migrationStatus = DriveRouteChange.interrupted.localizedDescription
+            recordGoogleRecoveryState()
+            return .failed(migrationStatus)
         } catch is CancellationError {
             migrationStatus = L10n.tr("Перенос отменён. Исходное хранилище остаётся активным; проверенные копии могут остаться в выбранной папке.")
             return .cancelled
@@ -3807,6 +3903,8 @@ struct ClipboardSourceGate {
     }
 
     private var previousForeground: String?
+
+    mutating func sample(_ foreground: String?) { previousForeground = foreground }
 
     mutating func applicationActivated() {
         previousForeground = nil

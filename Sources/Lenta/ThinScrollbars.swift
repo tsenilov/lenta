@@ -32,15 +32,22 @@ final class ScrollbarStyleAnchor: NSView {
         super.viewDidMoveToWindow()
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        let viewportChanges = [NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification]
+        for name in viewportChanges {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(refreshScrollStyle), name: name, object: window)
+            }
+        }
         if window != nil {
-            center.addObserver(self, selector: #selector(scrollerPreferenceChanged),
+            center.addObserver(self, selector: #selector(refreshScrollStyle),
                                name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
         }
         applyStyle()
     }
     override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); applyStyle() }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyStyle() }
-    @objc private func scrollerPreferenceChanged() { applyStyle() }
+    @objc private func refreshScrollStyle() { applyStyle() }
     deinit { if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) } }
 
     private func configureWheelMonitor() {
@@ -58,14 +65,14 @@ final class ScrollbarStyleAnchor: NSView {
     // Keep observing while attached so a preference change takes effect on
     // the next event, even without a SwiftUI refresh of the scroll view.
     var needsLocalWheelRouting: Bool {
-        horizontalWheel || (mouse?.reverse == true && mouse?.handlesLocalWheel == true)
+        horizontalWheel || mouse?.reversesLocalWheel() == true
     }
 
     private func routeWheel(_ event: NSEvent, in scroll: NSScrollView) -> NSEvent? {
         guard let root = event.window?.contentView else { return event }
         let point = root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
         guard let hit = root.hitTest(point), ((hit as? NSScrollView) ?? hit.enclosingScrollView) === scroll else { return event }
-        let reversed = mouse?.handlesLocalWheel == true && mouse?.reverse == true ? Self.reversedWheel(event) : nil
+        let reversed = mouse?.reversesLocalWheel() == true ? Self.reversedWheel(event) : nil
         if horizontalWheel, Self.scrollWheelHorizontally(reversed ?? event, in: scroll) { return nil }
         guard let reversed else { return event }
         // The reconstructed event has Quartz deltas but no AppKit window. The

@@ -829,17 +829,23 @@ struct SettingsSyncKey: Comparable {
     }
 
     func routing() async throws -> DriveLocation {
-        guard let object = try await routingFile() else { return .hidden }
+        try await recordedRoute() ?? .hidden
+    }
+
+    func recordedRoute() async throws -> DriveLocation? {
+        guard let object = try await routingFile() else { return nil }
         return try await readRouting(object)
     }
-    func saveRouting(_ value: DriveLocation) async throws {
+    func saveRouting(_ value: DriveLocation, expected: DriveLocation? = nil) async throws {
         guard location.folderID == nil, value.valid else { throw HistoryError.invalidOperation }
         let bytes = try JSONEncoder().encode(value)
         guard bytes.count <= 4096 else { throw HistoryError.oversizedRecord }
         if let file = try await routingFile() {
+            if let expected, try await readRouting(file).folderID != expected.folderID { throw DriveRouteChange.interrupted }
             _ = try await request(path: "files/\(file.id)", query: ["uploadType": "media"], method: "PATCH", body: bytes, contentType: "application/json", upload: true)
             return
         }
+        guard expected?.folderID == nil else { throw DriveRouteChange.interrupted }
         // Drive does not enforce unique names. A lost response may already have
         // committed the POST; never replay it or PATCH a newly discovered pointer.
         do {
@@ -994,15 +1000,21 @@ extension GoogleDriveProvider {
     func protectedGate() throws -> CloudPublicationGate { try auth.publicationGate() }
 
     func reserveProtectedID(enabled: @escaping @MainActor () -> Bool) async throws -> String {
+        try await reserveProtectedIDs(count: 1, enabled: enabled)[0]
+    }
+
+    func reserveProtectedIDs(count: Int, enabled: @escaping @MainActor () -> Bool) async throws -> [String] {
+        guard (1...20).contains(count) else { throw HistoryError.invalidOperation }
         struct Generated: Decodable { let ids: [String]; let space: String }
         let space = location.folderID == nil ? "appDataFolder" : "drive"
-        let bytes = try await request(path: "files/generateIds", query: ["count": "1", "space": space,
+        let bytes = try await request(path: "files/generateIds", query: ["count": String(count), "space": space,
                                       "type": "files", "fields": "ids,space"], retryTransient: false, isEnabled: enabled)
         let result = try JSONDecoder().decode(Generated.self, from: bytes)
-        guard result.space == space, result.ids.count == 1, let id = result.ids.first, Self.validDriveID(id) else {
+        guard result.space == space, result.ids.count == count,
+              result.ids.allSatisfy({ Self.validDriveID($0) }), Set(result.ids).count == count else {
             throw HistoryError.corruptRecord
         }
-        return id
+        return result.ids
     }
 
     private static let protectedFields = "id,name,trashed,parents,spaces,version,sha256Checksum,size"

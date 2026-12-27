@@ -82,14 +82,15 @@ enum QuickSearch {
                              filter: SmartFilter?) -> (rows: [Clip], variant: String?) {
         let now = Date()
         var result: [Clip] = [], fallback: [Clip] = []
-        // For word searches, only require a term the final predicate actually checks.
-        let primary = HistorySearchIndex.CandidateFilter(query: search.words.first ?? search.query,
+        // The delimiter resets the trigram window so words may match different fields.
+        let required = search.words.isEmpty ? search.query : search.words.joined(separator: " ")
+        let primary = HistorySearchIndex.CandidateFilter(query: required,
                                                         rule: search.ruleQuery)
         var secondary = alternate.flatMap {
             HistorySearchIndex.CandidateFilter(query: $0.query, rule: $0.ruleQuery)
         }
-        for clip in records {
-            if Task.isCancelled { return ([], nil) }
+        for (index, clip) in records.enumerated() {
+            if index.isMultiple(of: 32), Task.isCancelled { return ([], nil) }
             guard scope.contains(clip, filter: filter, now: now) else { continue }
             let allowed = HistorySearchIndex.CandidateFilter.permits(clip, primary: primary, alternate: secondary,
                                                                      recognized: search.recognizedText)

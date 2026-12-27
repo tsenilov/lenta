@@ -114,7 +114,7 @@ import LentaCore
         return "\(prefix)\(kind.rawValue)-\(senderID)-\(generation)-\(id.uuidString).bin"
     }
 
-    private static func parse(_ remote: RemoteObject, prefix: String, kind: Kind) throws
+    nonisolated private static func parse(_ remote: RemoteObject, prefix: String, kind: Kind) throws
         -> (sender: String, generation: UInt64, id: UUID) {
         let base = prefix + kind.rawValue + "-"
         guard remote.name.hasPrefix(base), remote.name.hasSuffix(".bin"), remote.name.utf8.count <= 250 else {
@@ -139,30 +139,56 @@ import LentaCore
     // One history operation remains one operation after re-encryption for a
     // newly paired recipient. Keep that identity across all sending generations.
     private func appliedName(_ kind: Kind, _ sender: Device, _ id: UUID) -> String {
-        "protected-applied-" + CloudVault.identity(Data(name(kind, sender, 0, id).utf8))
+        Self.appliedKey(prefix, kind, sender.id.map { String(format: "%02x", $0) }.joined(), id)
+    }
+
+    nonisolated private static func appliedKey(_ prefix: String, _ kind: Kind, _ sender: String, _ id: UUID) -> String {
+        "protected-applied-" + CloudVault.identity(Data("\(prefix)\(kind.rawValue)-\(sender)-0-\(id.uuidString).bin".utf8))
     }
 
     func list(_ kind: Kind) async throws -> [Object] {
         guard kind != .pairing else { throw HistoryError.invalidOperation }
         let status = try current()
         let rows = try await inventory(kind, generation: status.generation)
-        let sources = [status.own] + status.trusted
+        let objects: [Object]
+        if let local = store as? LocalSecretStore {
+            let prefix = self.prefix
+            objects = try await local.receiptReader.withReceipts { read in
+                try Self.checkedObjects(rows, kind: kind, prefix: prefix, status: status, read: read)
+            }
+        } else {
+            objects = try Self.checkedObjects(rows, kind: kind, prefix: prefix, status: status, read: store.get)
+        }
+        let latest = try current()
+        guard latest.generation == status.generation, latest.own == status.own, latest.trusted == status.trusted
+        else { throw CloudTrustV2.Failure.stale }
+        return objects
+    }
+
+    nonisolated private static func checkedObjects(_ rows: [RemoteObject], kind: Kind, prefix: String,
+        status: CloudTrustV2.Status, read: (String) throws -> Data?) throws -> [Object] {
         var devices: [String: Device] = [:]
-        for device in sources { devices[device.id.map { String(format: "%02x", $0) }.joined()] = device }
+        for device in [status.own] + status.trusted {
+            devices[device.id.map { String(format: "%02x", $0) }.joined()] = device
+        }
+        let decoder = JSONDecoder()
         return try rows.compactMap { row in
+            try Task.checkCancellation()
             let key = try Self.parse(row, prefix: prefix, kind: kind)
             guard let sender = devices[key.sender] else { return nil }
-            // The coordinator counts our own rows as delivered without
-            // downloading their contents. Require the exact receipt issued
-            // after a verified read-back, never a filename alone.
             let applied: Bool
             if sender == status.own {
-                guard let receipt = try sentReceipt(row.name), receipt.kind == kind,
-                      receipt.intent.generation == key.generation, receipt.intent.id == row.id,
-                      receipt.intent.sha256 == row.sha256 else { throw HistoryError.identityCollision }
+                guard let bytes = try read(Self.sentKey(row.name)) else { throw HistoryError.identityCollision }
+                let receipt = try decoder.decode(Outgoing.self, from: bytes)
+                guard receipt.intent.name == row.name, receipt.intent.scope == status.scope,
+                      receipt.kind == kind, receipt.intent.generation == key.generation,
+                      receipt.intent.id == row.id, receipt.intent.sha256 == row.sha256 else {
+                    throw HistoryError.identityCollision
+                }
                 applied = false
             } else {
-                applied = try store.get(appliedName(kind, sender, key.id)) != nil
+                let name = Self.appliedKey(prefix, kind, key.sender, key.id)
+                applied = try read(name) != nil
             }
             return Object(sender: sender, id: key.id, kind: kind, generation: key.generation, applied: applied, remote: row)
         }
@@ -218,7 +244,37 @@ import LentaCore
         }
     }
 
-    func write(_ data: Data, id: UUID, kind: Kind) async throws {
+    /// One sync pass owns these IDs. The full remote name binds each slot to
+    /// its sender, trust generation and operation. Never recycle skipped slots.
+    final class HistoryReservation {
+        fileprivate let owner: ProtectedDriveTransport
+        fileprivate var ids: [String: String]
+
+        fileprivate init(owner: ProtectedDriveTransport, ids: [String: String]) {
+            self.owner = owner
+            self.ids = ids
+        }
+    }
+
+    func reserveHistory(_ operations: [UUID], generation: UInt64) async throws -> HistoryReservation {
+        guard (1...20).contains(operations.count), Set(operations).count == operations.count else {
+            throw HistoryError.invalidOperation
+        }
+        let status = try current()
+        guard status.generation == generation else { throw CloudTrustV2.Failure.stale }
+        guard writersQuiesced else { throw Failure.unconfirmed }
+        writing = true
+        defer { writing = false }
+        let files = try operations.map { name(.history, status.own, generation, $0) }
+            .filter { try sentReceipt($0) == nil }
+        if files.isEmpty { return HistoryReservation(owner: self, ids: [:]) }
+        let ids = try await drive.reserveProtectedIDs(count: files.count, enabled: active(generation))
+        let latest = try current()
+        guard latest.generation == generation, latest.own == status.own else { throw CloudTrustV2.Failure.stale }
+        return HistoryReservation(owner: self, ids: Dictionary(uniqueKeysWithValues: zip(files, ids)))
+    }
+
+    func write(_ data: Data, id: UUID, kind: Kind, reservation: HistoryReservation? = nil) async throws {
         guard let purpose = CloudTrustV2.Purpose(rawValue: kind.rawValue) else { throw HistoryError.invalidOperation }
         guard data.count <= kind.limit else { throw HistoryError.oversizedRecord }
         let status = try current()
@@ -226,10 +282,12 @@ import LentaCore
         let draft = try trust.prepare(data, objectID: id, purpose: purpose)
         var wire = Data()
         try trust.commit(draft) { wire = $0 }
-        try await upload(wire, id: id, kind: kind, status: status, digest: CloudVault.identity(data))
+        try await upload(wire, id: id, kind: kind, status: status, digest: CloudVault.identity(data),
+                         history: reservation)
     }
 
-    private func sentName(_ name: String) -> String { "protected-sent-" + CloudVault.identity(Data(name.utf8)) }
+    private func sentName(_ name: String) -> String { Self.sentKey(name) }
+    nonisolated private static func sentKey(_ name: String) -> String { "protected-sent-" + CloudVault.identity(Data(name.utf8)) }
 
     private func sentReceipt(_ name: String) throws -> Outgoing? {
         guard let bytes = try store.get(sentName(name)) else { return nil }
@@ -238,7 +296,8 @@ import LentaCore
         return receipt
     }
 
-    private func upload(_ wire: Data, id: UUID, kind: Kind, status: CloudTrustV2.Status, digest: String) async throws {
+    private func upload(_ wire: Data, id: UUID, kind: Kind, status: CloudTrustV2.Status,
+                        digest: String, history: HistoryReservation? = nil) async throws {
         guard wire.count <= kind.limit else { throw HistoryError.oversizedRecord }
         guard !writing, try store.get(pendingName) == nil else { throw Failure.unconfirmed }
         writing = true
@@ -249,7 +308,14 @@ import LentaCore
             return
         }
         let allowed = active(status.generation)
-        let driveID = try await drive.reserveProtectedID(enabled: allowed)
+        let driveID: String
+        if let history {
+            guard history.owner === self, kind == .history, let reserved = history.ids.removeValue(forKey: file)
+            else { throw HistoryError.invalidOperation }
+            driveID = reserved
+        } else {
+            driveID = try await drive.reserveProtectedID(enabled: allowed)
+        }
         guard allowed(), try store.get(pendingName) == nil, try store.get(sentName(file)) == nil else {
             throw Failure.unconfirmed
         }

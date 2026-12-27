@@ -58,6 +58,7 @@ struct HistoryKeys: Sendable {
     private static let maximumEnvelopeBytes = 64_000_000
     let directory: URL
     private let cipher: Vault
+    let receiptReader: ReceiptReader
     init(directory: URL) throws {
         self.directory = directory
         let manager = FileManager.default
@@ -88,6 +89,7 @@ struct HistoryKeys: Sendable {
             try PrivateFile.write(key, to: keyURL, createOnly: true)
         }
         cipher = try Vault(rawKey: key)
+        receiptReader = ReceiptReader(directory: directory, cipher: cipher)
         PrivateFile.clearAbandonedOCR(in: directory, root: root)
     }
     func historyKeys() throws -> HistoryKeys {

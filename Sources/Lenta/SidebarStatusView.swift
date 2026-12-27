@@ -39,7 +39,7 @@ struct SidebarStatusView: View {
             }.buttonStyle(.plain).foregroundStyle(.secondary)
                 .accessibilityLabel(syncLabel)
                 .accessibilityValue(sync.accessibilityValue)
-                .help(sync == .local && model.auth.configured ? syncLabel : sync.help)
+                .help(sync.help)
             if !updates.channelEnabled {
                 Label("Lenta " + updates.currentVersion, systemImage: "desktopcomputer")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -102,21 +102,24 @@ struct SidebarStatusView: View {
 
     private var badge: SidebarUpdateBadge { SidebarUpdateBadge(updates: updates) }
     private var syncLabel: String {
+        if model.simpleDeviceDisconnected { return L10n.tr("Этот Mac отключён от синхронизации.") }
         if let scope = model.googleRecoveryRequired {
             return scope == .account ? L10n.tr("Требуется повторный вход") : L10n.tr("Требуется доступ к папке")
         }
         if model.auth.connected || model.auth.signingIn { return "Google Drive" }
-        return model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Локально")
+        return model.auth.configured ? L10n.tr("Синхронизация") : L10n.tr("Локально")
     }
 }
 
 enum SidebarSyncBadge: Equatable {
-    case local, signingIn, recovery, failed, syncing, waiting, pending(Int), awaitingPeer(Int), completed(Date)
+    case local, signingIn, disconnected, offline, recovery, failed, syncing, waiting, pending(Int), awaitingPeer(Int), completed(Date)
 
     @MainActor init(model: AppModel) {
         if model.reconnectingGoogleDrive || model.auth.signingIn { self = .signingIn }
+        else if model.simpleDeviceDisconnected { self = .disconnected }
         else if !model.auth.connected { self = .local }
         else if model.googleRecoveryRequired != nil { self = .recovery }
+        else if model.syncWaitingForNetwork { self = .offline }
         else if model.syncFailed { self = .failed }
         else if case .pending(let count) = model.historyUploadState { self = .pending(count) }
         else if case .awaitingPeer(let count) = model.historyUploadState { self = .awaitingPeer(count) }
@@ -127,6 +130,8 @@ enum SidebarSyncBadge: Equatable {
 
     var symbol: String {
         switch self {
+        case .disconnected: return "icloud.slash"
+        case .offline: return "wifi.slash"
         case .local: return "desktopcomputer"
         case .signingIn: return "person.crop.circle"
         case .recovery: return "lock.fill"
@@ -141,19 +146,23 @@ enum SidebarSyncBadge: Equatable {
 
     var color: Color {
         switch self {
-        case .local, .waiting: return .secondary
-        case .signingIn, .recovery, .failed, .syncing, .pending, .awaitingPeer: return .orange
+        case .local, .waiting, .offline: return .secondary
+        case .signingIn, .disconnected, .recovery, .failed, .syncing, .pending, .awaitingPeer: return .orange
         case .completed: return .green
         }
     }
 
     @MainActor var shortLabel: String? {
+        if self == .disconnected { return L10n.tr("Mac отключён") }
+        if self == .offline { return accessibilityValue }
         if case .awaitingPeer = self { return L10n.tr("Ждём второй Mac") }
         return nil
     }
 
     @MainActor var accessibilityValue: String {
         switch self {
+        case .disconnected: return L10n.tr("Подключиться снова")
+        case .offline: return L10n.tr("Ждём сеть")
         case .signingIn: return L10n.tr("Вход уже выполняется.")
         case .local: return L10n.tr("История хранится на этом Mac")
         case .recovery: return L10n.tr("Восстановить доступ к Google Drive…")
@@ -172,12 +181,13 @@ enum SidebarSyncBadge: Equatable {
 
     @MainActor var help: String {
         switch self {
+        case .disconnected: return L10n.tr("Этот Mac отключён от синхронизации.") + " " + accessibilityValue
         case .signingIn: return L10n.tr("Ожидаем подтверждение в браузере")
         case .local: return L10n.tr("История хранится на этом Mac. Настроить синхронизацию")
         case .recovery: return L10n.tr("Восстановить доступ к Google Drive…")
         case .failed: return L10n.tr("Ошибка синхронизации. Открыть настройки Google Drive")
         case .syncing: return L10n.tr("Синхронизация с Google Drive…")
-        case .pending, .awaitingPeer: return "Google Drive · " + accessibilityValue
+        case .offline, .pending, .awaitingPeer: return "Google Drive · " + accessibilityValue
         case .waiting: return "Google Drive · " + L10n.tr("Ожидаем первого обмена")
         case .completed(let date):
             return "Google Drive · " + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))

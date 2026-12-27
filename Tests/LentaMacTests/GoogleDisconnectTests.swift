@@ -47,7 +47,28 @@ private final class GoogleDisconnectNoNetwork: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class GoogleReconnectHTTP: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body: String
+        if request.url?.path == "/token" {
+            body = #"{"access_token":"verified","expires_in":3600}"#
+        } else {
+            XCTAssertEqual(request.url?.path, "/drive/v3/about")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer verified")
+            body = #"{"user":{"permissionId":"test-account"}}"#
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 final class GoogleDisconnectTests: XCTestCase {
+    private let pending = "google-sign-out-pending"
     private let marker = "google-signed-out"
     private let account = "google-tokens"
     private let folder = "google-folder-tokens"
@@ -200,7 +221,7 @@ final class GoogleDisconnectTests: XCTestCase {
         XCTAssertFalse(GoogleOAuth(secrets: store, session: offlineSession()).configured)
     }
 
-    @MainActor func testFailedSignOutPreservesUnboundHistoryAcrossRestart() throws {
+    @MainActor func testFailedSignOutPreservesUnboundHistoryAcrossRestart() async throws {
         for missingAtLaunch in [true, false] {
             let (store, _) = try fixture()
             if missingAtLaunch { store.records[binding] = nil }
@@ -215,14 +236,47 @@ final class GoogleDisconnectTests: XCTestCase {
             XCTAssertFalse(auth.connected)
             XCTAssertFalse(auth.hasFolderAccess)
             XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
-            XCTAssertEqual(store.records, original)
+            XCTAssertNil(store.records[binding])
+            let isolated = try JSONDecoder().decode(GoogleTokens.self, from: XCTUnwrap(store.records[pending]))
+            XCTAssertEqual(isolated.accessToken, "account")
+            XCTAssertEqual(store.records[unrelated], original[unrelated])
+            XCTAssertNil(store.records[account])
+            XCTAssertNil(store.records[folder])
 
             let reopened = GoogleOAuth(secrets: store, session: offlineSession())
-            XCTAssertTrue(reopened.connected)
-            XCTAssertTrue(reopened.hasFolderAccess)
+            XCTAssertFalse(reopened.connected)
+            XCTAssertFalse(reopened.hasFolderAccess)
+            do { _ = try await reopened.accessToken(); XCTFail("No account access") } catch {}
+            do { _ = try await reopened.folderAccessToken(); XCTFail("No folder access") } catch {}
             XCTAssertThrowsError(try reopened.completeAccountAuthorization(tokens("new"), accountID: "different"))
-            XCTAssertEqual(store.records, original)
+            XCTAssertNil(store.records[binding])
+
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [GoogleReconnectHTTP.self]
+            let reconnect = GoogleOAuth(secrets: store, session: URLSession(configuration: config))
+            try await reconnect.verifyOriginalAccountBeforeReconnect()
+            XCTAssertFalse(reconnect.connected)
+            XCTAssertNil(reconnect.revisionScope)
+            XCTAssertThrowsError(try reconnect.completeAccountAuthorization(tokens("new"), accountID: "different"))
+            assertPreservedSettings(store)
+            try reconnect.completeAccountAuthorization(tokens("new"), accountID: originalID)
+            XCTAssertNil(store.records[pending])
+            XCTAssertTrue(GoogleOAuth(secrets: store, session: offlineSession()).connected)
         }
+    }
+
+    @MainActor func testUnboundSignOutWithoutWritableMarkersPreservesIdentityProof() throws {
+        let (store, _) = try fixture()
+        store.records[binding] = nil
+        let auth = GoogleOAuth(secrets: store, session: offlineSession())
+        let original = store.records
+        store.failures = [.set(marker), .set(pending)]
+        XCTAssertThrowsError(try auth.disconnect())
+        XCTAssertFalse(auth.connected)
+        XCTAssertFalse(auth.hasFolderAccess)
+        XCTAssertFalse(auth.configured)
+        XCTAssertThrowsError(try auth.completeAccountAuthorization(tokens("new"), accountID: "different"))
+        XCTAssertEqual(store.records, original)
     }
 
     @MainActor func testBadFolderGrantOnlyPausesFolderAccess() throws {
@@ -355,7 +409,14 @@ final class GoogleDisconnectTests: XCTestCase {
         XCTAssertThrowsError(try oauth.disconnect()) {
             XCTAssertEqual($0 as? GoogleDisconnectStore.Failure, .init(operation: .set(marker)))
         }
-        XCTAssertEqual(Array(store.operations.suffix(3)), [.set(marker), .remove(account), .remove(folder)])
+        XCTAssertEqual(Array(store.operations.suffix(4)), [.set(marker), .remove(account), .remove(folder), .set(pending)])
+        let reopened = GoogleOAuth(secrets: store, session: offlineSession())
+        XCTAssertFalse(reopened.connected)
+        XCTAssertFalse(reopened.hasFolderAccess)
+        XCTAssertThrowsError(try reopened.completeAccountAuthorization(tokens("new"), accountID: "different"))
+        store.failures = [.remove(pending)]
+        XCTAssertThrowsError(try reopened.completeAccountAuthorization(tokens("new"), accountID: originalID))
+        XCTAssertFalse(GoogleOAuth(secrets: store, session: offlineSession()).connected)
         XCTAssertFalse(oauth.connected)
         XCTAssertFalse(oauth.hasFolderAccess)
         XCTAssertNil(store.records[folder])

@@ -12,7 +12,6 @@ struct PreferencesView: View {
     @ObservedObject var auth: GoogleOAuth
     @State var page: Page = .general
     var showPasteOptions = false
-    @State var startGoogleSignIn = false
     @State private var deviceNameDraft = ""
     @State private var message = ""
     @State private var isError = false
@@ -58,9 +57,6 @@ struct PreferencesView: View {
             if showPasteOptions {
                 reveal(SettingsDestination(page: .general, heading: L10n.tr("Автовставка"), label: L10n.tr("Диагностика доступа")))
             }
-            guard startGoogleSignIn else { return }
-            startGoogleSignIn = false
-            if page == .sync, auth.configured, !auth.connected { connectGoogle() }
         }
         .onReceive(model.shortcuts.objectWillChange) { model.objectWillChange.send() }
         .onReceive(model.$error) { error in if let error { feedback(error, error: true) } }
@@ -453,6 +449,8 @@ struct PreferencesView: View {
         } else if auth.configured {
             if auth.needsFreshSignIn {
                 caption(L10n.tr("Войдите снова в прежний Google-аккаунт. Локальная история сохранена."))
+            } else {
+                caption(L10n.tr("Лента отправит историю этого Mac на Google Drive. На других Mac для доступа к ней будет достаточно войти в тот же аккаунт Google."))
             }
             Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Войти через Google"))

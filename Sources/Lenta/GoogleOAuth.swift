@@ -78,6 +78,8 @@ struct GoogleTokens: Codable {
     }
     static let scope = "https://www.googleapis.com/auth/drive.appdata"
     private static let signOutMarker = "google-signed-out"
+    private static let pendingSignOut = "google-sign-out-pending"
+    private var pendingVerification = false
 
     init(loadSavedCredentials: Bool = true, bundledClientURL: URL? = nil, secrets: (any SecretStore)? = nil,
          session: URLSession = .shared, openBrowser: @escaping @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
@@ -114,6 +116,7 @@ struct GoogleTokens: Codable {
     private func restoreCredentials() {
         client = bundledClient
         replaceClient = false
+        pendingVerification = false
         signInBlock = nil
         needsFreshSignIn = false
         tokens = nil; folderTokens = nil; connected = false
@@ -130,6 +133,18 @@ struct GoogleTokens: Codable {
             originalBinding = try secrets.get("google-account-binding")
             if let binding = originalBinding, binding.isEmpty || binding.count > 256 || String(data: binding, encoding: .utf8) == nil {
                 signInBlock = .storage
+                return
+            }
+            if let pending = try secrets.get(Self.pendingSignOut) {
+                if originalBinding == nil {
+                    guard !replaceClient, let client, (try? decodeGrant(pending, client: client)) != nil else {
+                        signInBlock = .unknownAccount
+                        return
+                    }
+                    pendingVerification = true
+                }
+                needsFreshSignIn = true
+                try? removeSavedGrants()
                 return
             }
             if try secrets.get(Self.signOutMarker) != nil {
@@ -245,12 +260,26 @@ struct GoogleTokens: Codable {
     // the original grant can no longer prove which account it belonged to.
     func verifyOriginalAccountBeforeReconnect() async throws {
         if let signInBlock { throw LentaError.message(signInBlock.message) }
-        guard try checkedBinding() == nil, connected else { return }
+        guard try checkedBinding() == nil, connected || pendingVerification else { return }
         let epoch = generation
         do {
-            let id = try await currentAccountIdentifier()
+            let id: String
+            if pendingVerification {
+                // Only an explicit reconnect may use the isolated legacy grant.
+                // Never install it as a live credential, even during verification.
+                guard let client, let data = try secrets.get(Self.pendingSignOut) else {
+                    throw LentaError.message(SignInBlock.unknownAccount.message)
+                }
+                let grant = try decodeGrant(data, client: client)
+                guard grant.requiresReauthorization != true else { throw LentaError.message(SignInBlock.unknownAccount.message) }
+                let refreshed = try await refreshGrant(grant, client: client)
+                try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
+                id = try await accountIdentifier(token: refreshed.access_token)
+            } else {
+                id = try await currentAccountIdentifier()
+            }
             try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
-            try bindAccount(id); accountChecked = true
+            try bindAccount(id); accountChecked = connected
         } catch let failure as GoogleDriveFailure where failure.requiresReauthorization {
             throw LentaError.message(L10n.tr("Не удалось подтвердить прежний Google-аккаунт. Повторное подключение остановлено, чтобы не отправить историю в другой аккаунт. Локальная история сохранена."))
         }
@@ -337,11 +366,8 @@ struct GoogleTokens: Codable {
         if tokens.expiresAt.timeIntervalSinceNow > 90, rejectedToken == nil || tokens.accessToken != rejectedToken { return tokens.accessToken }
         let epoch = generation
         let task = Task<String, Error> { @MainActor in
-            var parameters = ["client_id": client.client_id, "refresh_token": tokens.refreshToken,
-                "grant_type": "refresh_token"]
-            if let secret = client.client_secret { parameters["client_secret"] = secret }
             let result: TokenResponse
-            do { result = try await exchange(parameters) }
+            do { result = try await refreshGrant(tokens, client: client) }
             catch let failure as TokenEndpointFailure where failure.requiresReauthorization {
                 try Task.checkCancellation(); guard generation == epoch else { throw CancellationError() }
                 markRecoveryRequired(scope: scope, rejectedToken: tokens.accessToken)
@@ -356,6 +382,13 @@ struct GoogleTokens: Codable {
         setTask(task, for: scope)
         defer { if generation == epoch { setTask(nil, for: scope) } }
         return try await task.value
+    }
+
+    private func refreshGrant(_ tokens: GoogleTokens, client: GoogleClient) async throws -> TokenResponse {
+        var parameters = ["client_id": client.client_id, "refresh_token": tokens.refreshToken,
+                          "grant_type": "refresh_token"]
+        if let secret = client.client_secret { parameters["client_secret"] = secret }
+        return try await exchange(parameters)
     }
 
     // Google can invalidate an access token before its local expiry. Refresh
@@ -380,15 +413,29 @@ struct GoogleTokens: Codable {
         cancelSignIn()
         // Check the durable binding, since it may have disappeared since launch.
         let binding = try? checkedBinding()
-        if tokens != nil && binding == nil { signInBlock = .unknownAccount }
+        let previousGrant = tokens
+        if previousGrant != nil && binding == nil { signInBlock = .unknownAccount }
         accountChecked = false; tokens = nil; folderTokens = nil; connected = false
         accountRecoveryRequired = false; folderRecoveryRequired = false
         // Record the user's intent before either file can be left behind.
         do { try secrets.set(Data([1]), account: Self.signOutMarker) }
         catch {
-            // Without a marker or a binding, the old grants are the only
-            // evidence that this history must not be treated as a first login.
-            if binding != nil { try? removeSavedGrants() }
+            // Move the only proof of an unbound identity out of the live
+            // credential slots before deleting either grant.
+            if binding == nil {
+                do {
+                    if let previousGrant {
+                        try secrets.set(JSONEncoder().encode(previousGrant), account: Self.pendingSignOut)
+                        restoreCredentials()
+                    }
+                } catch {
+                    // Neither marker is durable. Preserve the only identity proof.
+                    signInBlock = .storage
+                }
+            } else {
+                do { try removeSavedGrants() }
+                catch { try? secrets.set(Data([1]), account: Self.pendingSignOut) }
+            }
             throw error
         }
         try removeSavedGrants()
@@ -407,19 +454,22 @@ struct GoogleTokens: Codable {
     /// Commit a freshly authorized and verified account. Only this path clears a sign-out.
     func completeAccountAuthorization(_ newTokens: GoogleTokens, accountID: String) throws {
         if let signInBlock { throw LentaError.message(signInBlock.message) }
-        if connected, try checkedBinding() == nil { throw LentaError.message(SignInBlock.unknownAccount.message) }
+        if connected || pendingVerification, try checkedBinding() == nil { throw LentaError.message(SignInBlock.unknownAccount.message) }
         try bindAccount(accountID)
+        let pending = try secrets.get(Self.pendingSignOut) != nil
         var signedOut = try secrets.get(Self.signOutMarker) != nil
-        if (replaceClient || needsFreshSignIn) && !signedOut {
+        if (replaceClient || needsFreshSignIn) && !signedOut && !pending {
             try secrets.set(Data([1]), account: Self.signOutMarker)
             signedOut = true
         }
-        if signedOut {
+        if signedOut || pending {
             try removeSavedGrants()
             if replaceClient { try secrets.remove("google-client") }
         }
         try writeSavedTokens(newTokens, scope: .account)
+        if pending { try secrets.remove(Self.pendingSignOut) }
         if signedOut { try secrets.remove(Self.signOutMarker) }
+        pendingVerification = false
         replaceClient = false; needsFreshSignIn = false
         setSavedTokens(newTokens, scope: .account)
         accountChecked = true; connected = true

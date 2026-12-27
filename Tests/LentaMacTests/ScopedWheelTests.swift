@@ -83,6 +83,32 @@ final class ScopedWheelTests: XCTestCase {
         try assertNative()
     }
 
+    func testPreciseZoomPreservesNativeUnitsTimingAndSystemModifiers() throws {
+        var settings = options
+        var precise = WheelPreset.precise.tuning
+        precise.reverse = true
+        settings.profiles[target.pid] = precise
+        let tap = WheelInputTap(options: settings, target: target, frames: nil,
+                                authorized: { _ in true }, screenChanged: { _ in XCTFail() })
+        defer { tap.shutdown() }
+        let modifiers: [CGEventFlags] = [[], [], .maskShift, .maskAlternate, .maskControl, .maskCommand]
+        for (index, flags) in modifiers.enumerated() {
+            let time = UInt64(index + 1) * 20_000_000
+            let input = try event(2, at: time)
+            input.flags = flags
+            let fields: [CGEventField] = [.scrollWheelEventDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis1,
+                                          .scrollWheelEventPointDeltaAxis1]
+            let before = fields.map { input.getDoubleValueField($0) }
+            let direction: Double = flags.isEmpty || flags == .maskShift ? -1 : 1
+            let result = try XCTUnwrap(tap.handle(type: .scrollWheel, event: input)?.takeUnretainedValue())
+            XCTAssertTrue(input === result)
+            XCTAssertEqual(result.timestamp, time)
+            XCTAssertEqual(result.flags, flags)
+            XCTAssertEqual(result.getIntegerValueField(.scrollWheelEventIsContinuous), 0)
+            XCTAssertEqual(fields.map { result.getDoubleValueField($0) }, before.map { $0 * direction })
+        }
+    }
+
     func testScopedReversalDoesNotRequireSynthesizedFrames() throws {
         var settings = options
         settings.smooth = false

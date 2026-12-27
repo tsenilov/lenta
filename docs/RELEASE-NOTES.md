@@ -1,8 +1,9 @@
-Lenta 0.5.49 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.50 · macOS 14+ · Apple Silicon and Intel
 
-• New ordinary sync connections start with Google sign-in. Settings shows the Macs using Lenta and lets you disconnect one at a time.
-• Protected groups keep their keys on upgrade. In private Drive storage you can invite a Mac with visual confirmation or explicitly switch a Mac back to ordinary sync for new items.
-• The shelf puts its current shortcuts under a keyboard button. Sync status, update restart notices and backup labels are easier to read in Settings.
-• Protected sync counts pending operations without first building an array while it waits for a second Mac.
+• If another Mac disconnects this device, the sync button opens reconnection settings. Lenta shows a waiting status when offline.
+• After an interrupted folder move, Lenta checks the selected location with Google Drive before resuming sync. A fallback sign-out record handles a failed local write.
+• Protected sync requests IDs for up to 20 changes at once and checks stored receipts in the background.
+• Lenta briefly checks for new copies more often after a copy and slows down when the display sleeps. Quick search can narrow matches using terms from different fields.
+• Local scrolling respects the app profile. Lenta cancels remaining wheel motion when the receiving process goes away.
 
 macOS may ask for confirmation on first launch. Sparkle verifies in-app updates.

@@ -106,8 +106,10 @@ final class WheelInputTap: @unchecked Sendable {
     private let frames: WheelFramePump?
     private var impulse = WheelImpulse()
     private var series = Series()
+    private var burstPID: Int32?
     private func resetBurst() {
         frames?.cancel()
+        burstPID = nil
         impulse = WheelImpulse()
         series = Series()
     }
@@ -203,9 +205,19 @@ final class WheelInputTap: @unchecked Sendable {
         return CGEvent.tapIsEnabled(tap: tap)
     }
     @discardableResult func update(_ next: Options, reset: Bool = false) -> Bool {
-        lock.lock(); options = next
+        lock.lock()
         defer { lock.unlock() }
+        // A system file panel can close without activating another application.
+        // Cancel its tail as soon as the process snapshot loses that recipient.
         if reset { resetBurst() }
+        else if let pid = burstPID,
+                !next.running.contains(pid) || next.excluded.contains(pid)
+                || options.applications[pid] != next.applications[pid]
+                || options.profile(for: pid) != next.profile(for: pid)
+                || (target != nil && next.frontPID != pid) {
+            resetBurst()
+        }
+        options = next
         guard let tap, !closed else { return false }
         if target == nil, session == nil, !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
         return CGEvent.tapIsEnabled(tap: tap)
@@ -266,6 +278,7 @@ final class WheelInputTap: @unchecked Sendable {
         }
         if profile.reverse { MouseScrollController.reverseEvent(event) }
         guard profile.smooth else { resetBurst(); return Unmanaged.passUnretained(event) }
+        burstPID = pid
         func points(_ pixel: CGEventField, _ fixed: CGEventField, _ line: CGEventField) -> Double {
             WheelDistance.points(pixel: event.getDoubleValueField(pixel), fixed: event.getDoubleValueField(fixed),
                 lines: Double(event.getIntegerValueField(line)), minimumStep: profile.minimumStep, speed: profile.speed)

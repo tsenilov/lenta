@@ -28,7 +28,7 @@ final class NativeAccessibilityTests: XCTestCase {
         let en = L10n.language == .en
         let recordingLabel = model.paused ? L10n.tr("Начать запись") : L10n.tr("Приостановить запись")
         let syncLabel = model.auth.connected ? L10n.tr("Синхронизировать")
-            : model.auth.configured ? L10n.tr("Войти через Google") : L10n.tr("Настройки Google Drive…")
+            : L10n.tr("Настройки Google Drive…")
         let shelf = ClipboardView(model: model, paste: { _,_ in }, settings: {}, connectMac: {}, synchronize: {})
         try await inspect(shelf, name: "panel", helper: helper, expecting: [
             ("AXGroup", "Проверка VoiceOver / AX fixture"),
@@ -67,6 +67,7 @@ final class NativeAccessibilityTests: XCTestCase {
         }
         let ready = PreferencesView(model: model, auth: auth, page: .sync)
         try await inspect(ready, name: "sync-ready", helper: helper, expecting: [
+            ("AXStaticText", L10n.tr("Лента отправит историю этого Mac на Google Drive. На других Mac для доступа к ней будет достаточно войти в тот же аккаунт Google.")),
             ("AXButton", L10n.tr("Войти через Google")),
             ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
             ("AXStaticText", L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
@@ -87,7 +88,7 @@ final class NativeAccessibilityTests: XCTestCase {
         ])
     }
 
-    @MainActor func testExplicitGoogleSignInFromPanelOpensBrowserOnce() async throws {
+    @MainActor func testPanelShowsSettingsWithoutStartingGoogleSignIn() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
@@ -99,20 +100,25 @@ final class NativeAccessibilityTests: XCTestCase {
         }
         let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "panel-sign-in")
         model.deviceName = "Test Mac"
-        let opened = expectation(description: "Google sign-in started from the panel")
-        opened.assertForOverFulfill = true
+        var settingsOpened = false
+        let panel = ClipboardView(model: model, paste: { _, _ in }, settings: {},
+                                  connectMac: { settingsOpened = true }, synchronize: { XCTFail("No account yet") })
+        panel.performDriveAction()
+        XCTAssertTrue(settingsOpened)
+        let opened = expectation(description: "Opening sync settings must not start sign-in")
+        opened.isInverted = true
         let auth = try bundledGoogleAuth(in: root) { url in
             XCTAssertEqual(url.host, "accounts.google.com")
             opened.fulfill()
             return false
         }
-        let view = PreferencesView(model: model, auth: auth, page: .sync, startGoogleSignIn: true)
+        let view = PreferencesView(model: model, auth: auth, page: .sync)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 710),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: view)
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        await fulfillment(of: [opened], timeout: 5)
+        await fulfillment(of: [opened], timeout: 0.4)
         XCTAssertFalse(auth.connected)
         XCTAssertFalse(auth.signingIn)
     }
