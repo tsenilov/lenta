@@ -79,7 +79,13 @@ import LentaCore
         window?.contentView = nil
         let callback = onClose
         onClose = nil
-        callback?()
+        // AppKit still manages key-window ownership during windowWillClose.
+        // Restore the search panel only when the preview has left the screen.
+        if let closing = notification.object as? QuickPreviewWindow, closing.isClosing {
+            closing.afterClose = callback
+        } else {
+            callback?()
+        }
     }
 }
 
@@ -253,10 +259,18 @@ private final class QuickPreviewWindow: NSWindow {
     weak var draft: PreviewTextDraft?
     private var find: PreviewFind? { draft?.find }
 
+    private(set) var isClosing = false
+    var afterClose: (() -> Void)?
+
     // Esc and SwiftUI call close() directly, bypassing windowShouldClose.
     override func close() {
-        guard draft?.saving != true else { return }
+        guard !isClosing, draft?.saving != true else { return }
+        isClosing = true
         super.close()
+        isClosing = false
+        let callback = afterClose
+        afterClose = nil
+        callback?()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

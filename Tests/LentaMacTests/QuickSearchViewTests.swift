@@ -115,6 +115,7 @@ final class QuickSearchViewTests: XCTestCase {
             let selection = editor.selectedRange()
             panel.orderOut(nil)
             preview.show(clip, model: model, searchQuery: term, paste: { _,_ in XCTFail() }) {
+                XCTAssertFalse(NSApp.windows.contains { $0.delegate === preview && $0.isVisible })
                 panel.makeKeyAndOrderFront(nil)
                 panel.restoreSearchSelection(selection, query: "на завтра")
             }
