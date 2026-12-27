@@ -296,6 +296,8 @@ import LentaCore
     func reconcile() async throws {
         _ = try current()
         guard !writing else { throw HistoryError.syncInProgress }
+        try await ProtectedPairing.reconcile(drive: drive, enabled: enabled)
+        _ = try current()
         guard let bytes = try store.get(pendingName) else { return }
         writing = true
         defer { writing = false }
@@ -305,6 +307,20 @@ import LentaCore
     private static func offerID(_ senderID: Data, recipient: Data?) -> UUID {
         let hash = SHA256.hash(data: senderID + (recipient ?? Data()))
         return hash.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
+
+    // A newer presence is grounds to stop, never grounds to approve a key.
+    static func hasNewerPresence(_ sender: Device, generation: UInt64, prefix: String,
+                                 drive: GoogleDriveProvider,
+                                 enabled: @escaping @MainActor () -> Bool) async throws -> Bool {
+        let objects = try await drive.protectedObjects(prefix: prefix + "pairing-",
+            limit: Kind.pairing.maximumObjects, maximumBytes: Kind.pairing.limit,
+            requireExplicitCompletion: true, enabled: enabled)
+        let senderID = sender.id.map { String(format: "%02x", $0) }.joined()
+        return try objects.contains {
+            let key = try parse($0, prefix: prefix, kind: .pairing)
+            return key.sender == senderID && key.generation > generation
+        }
     }
 
     // A discovery hint only. Use the existing scope and offer validation without
@@ -387,6 +403,7 @@ extension ProtectedDriveTransport {
         var candidates: [(scope: String, object: RemoteObject, sender: Data)] = []
         for object in objects {
             try Task.checkCancellation()
+            if object.name.hasPrefix(ProtectedPairing.prefix) { continue }
             let fields = object.name.dropFirst(root.count).split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
             guard fields.count == 3, fields[0].utf8.count == 64,
                   fields[0].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),

@@ -70,6 +70,12 @@ struct GoogleTokens: Codable {
         guard let account = revisionScope else { throw HistoryError.invalidOperation }
         return try CloudPublicationGate(store: secrets, account: account)
     }
+    func simplePublicationGate() throws -> CloudPublicationGate {
+        guard let account = revisionScope else { throw HistoryError.invalidOperation }
+        // The V1 fence stays closed, including when a user explicitly
+        // converts a V2 group into the distinct simple namespace.
+        return try CloudPublicationGate(store: secrets, account: "lenta-simple/v1/" + account)
+    }
     static let scope = "https://www.googleapis.com/auth/drive.appdata"
     private static let signOutMarker = "google-signed-out"
 

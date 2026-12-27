@@ -59,6 +59,17 @@ Review the [privacy guide](PRIVACY.md) for local storage and Drive sync.
   upgrade, Lenta verifies the journal under a new local key before switching
   to it. The original encrypted journal remains on the Mac for recovery.
   The existing cloud seed continues to read and write the current Drive data.
+- Ordinary sync stores encrypted records and separate sync keys in Lenta’s
+  private Google Drive application data. A Google authorization that can open
+  that storage can read the ordinary sync keys. Local journal keys and protected
+  group keys stay in their respective stores. A stop record tells cooperating
+  Lenta clients to stop after their next registry check. Revoke authorization
+  through Google to remove independent Google access.
+- Protected enrollment uses short-lived, signed requests and responses with
+  explicit visual confirmation. Existing group trust remains pairwise. Switching
+  a protected Mac back to ordinary sync requires local consent. Subsequent
+  records on that Mac use ordinary storage. The existing protected journal and
+  peer state remain available for use in protected mode.
 - In legacy mode, Google Drive receives encrypted clipboard payloads. In both hidden and selected
   folders, approve only matching device codes on both Macs. Approvals are local
   to the account, storage location and this Mac’s pairing key. Previously observed

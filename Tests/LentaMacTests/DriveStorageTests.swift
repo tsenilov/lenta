@@ -80,7 +80,7 @@ final class DriveStorageTests: XCTestCase {
             let url = try XCTUnwrap(request.url)
             if url.lastPathComponent == "files" {
                 let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
-                XCTAssertEqual(query.first { $0.name == "fields" }?.value, "nextPageToken,files(id,name,version,sha256Checksum)")
+                XCTAssertEqual(query.first { $0.name == "fields" }?.value, "incompleteSearch,nextPageToken,files(id,name,version,sha256Checksum)")
                 let files = order.map { ["id": $0, "name": name, "version": versions[$0]!,
                                           "sha256Checksum": CloudVault.identity(media[$0]!)] }
                 return (200, try JSONSerialization.data(withJSONObject: ["files": files]))
@@ -194,7 +194,7 @@ final class DriveStorageTests: XCTestCase {
             return (200, try JSONSerialization.data(withJSONObject: page))
         }
         defer { DriveHTTP.handler = nil }
-        let full = "nextPageToken,files(id,name,version,sha256Checksum)"
+        let full = "incompleteSearch,nextPageToken,files(id,name,version,sha256Checksum)"
         for present in [false, true, true, true, false, false] {
             duplicate = present
             for object in try await provider.list() { _ = try await provider.download(object) }
@@ -435,7 +435,7 @@ final class DriveStorageTests: XCTestCase {
                 case "GET":
                     let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
                     XCTAssertEqual(query.first { $0.name == "q" }?.value, "trashed = false and name contains '\(prefix)'")
-                    XCTAssertEqual(query.first { $0.name == "fields" }?.value, "nextPageToken,files(id,name)")
+                    XCTAssertEqual(query.first { $0.name == "fields" }?.value, "incompleteSearch,nextPageToken,files(id,name)")
                     XCTAssertEqual(query.first { $0.name == "spaces" }?.value, "appDataFolder")
                     if let token = query.first(where: { $0.name == "pageToken" })?.value {
                         trace.append("GET " + token)
@@ -754,6 +754,22 @@ final class DriveStorageTests: XCTestCase {
         XCTAssertEqual(calls, 2)
     }
 
+    @MainActor func testIncompleteDriveSearchNeverDefaultsToHiddenStorage() async throws {
+        let provider = settingsProvider()
+        DriveHTTP.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertTrue(query.contains { $0.name == "fields" && ($0.value ?? "").contains("incompleteSearch") })
+            return (200, Data(#"{"files":[],"incompleteSearch":true}"#.utf8))
+        }
+        defer { DriveHTTP.handler = nil }
+        do {
+            _ = try await provider.routing()
+            XCTFail("An incomplete listing cannot prove the account has no configured folder")
+        } catch HistoryError.corruptRecord {}
+    }
+
     @MainActor func testRoutingCreateReconcilesCommitted503AcrossPagesWithoutReplayingPost() async throws {
         let provider = settingsProvider()
         let target = DriveLocation(folderID: "chosen-folder", name: "Chosen")
@@ -883,7 +899,7 @@ final class DriveStorageTests: XCTestCase {
             let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertEqual(url.path, "/drive/v3/files")
-            XCTAssertEqual(query.first { $0.name == "fields" }?.value, "nextPageToken,files(id,name,version)")
+            XCTAssertEqual(query.first { $0.name == "fields" }?.value, "incompleteSearch,nextPageToken,files(id,name,version)")
             var record = ["id": "fixture", "name": name]
             record["version"] = version
             return (200, try JSONSerialization.data(withJSONObject: ["files": [record]]))

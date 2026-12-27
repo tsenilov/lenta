@@ -284,6 +284,215 @@ final class ProtectedDriveTransportTests: XCTestCase {
         XCTAssertEqual(requests, 64)
     }
 
+    @MainActor private func pairing(_ client: Client, now: @escaping () -> Date = Date.init) throws -> ProtectedPairing {
+        try ProtectedPairing(drive: client.drive, trust: client.trust, store: client.store, now: now,
+                             isEnabled: { client.active })
+    }
+
+    @MainActor func testEnrollmentNeedsTwoExplicitApprovalsAndPreservesExistingPeers() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let group = UUID()
+        let a = try Client(group: group, device: "a")
+        let b = try Client(group: nil, device: "b")
+        let c = try Client(group: group, device: "c")
+        try pair(a, c)
+        let before = try a.trust.status()
+        let host = try pairing(a), guest = try pairing(b)
+        let invitation = try await host.open()
+        let reopened = try await pairing(a).open()
+        XCTAssertEqual(invitation, reopened)
+        let visible = try await guest.invitations()
+        XCTAssertEqual(visible, [invitation])
+        let requested = try await guest.request(invitation, device: "b")
+        let resumed = try await pairing(b).request(invitation, device: "b")
+        XCTAssertEqual(requested, resumed)
+        XCTAssertEqual(server.posts, 2)
+        let requests = try await host.requests(invitation)
+        let incoming = try XCTUnwrap(requests.first)
+        XCTAssertEqual(incoming.id, requested.id)
+        XCTAssertEqual(incoming.fingerprint, requested.fingerprint)
+        XCTAssertEqual(try a.trust.status().trusted, before.trusted)
+        let early = try await guest.accept(requested, device: "b", clock: 10, preferences: baseline())
+        XCTAssertFalse(early)
+        XCTAssertNil(try b.trust.currentStatus())
+        try b.gate.finish(b.gate.beginLegacyWrite(), statusCode: 201)
+        try await host.approve(incoming)
+        try await pairing(a).approve(incoming)
+        XCTAssertEqual(server.posts, 3)
+        let ready = try await guest.isApproved(requested)
+        XCTAssertTrue(ready)
+        XCTAssertNil(try b.trust.currentStatus())
+        let done = try await pairing(b).accept(requested, device: "b", clock: 12, preferences: baseline())
+        XCTAssertTrue(done)
+        XCTAssertThrowsError(try b.gate.beginLegacyWrite())
+        let joined = try b.trust.status()
+        XCTAssertEqual(joined.group, group)
+        XCTAssertEqual(joined.own, incoming.device)
+        XCTAssertEqual(joined.trusted, [before.own])
+        XCTAssertEqual(try c.trust.status().trusted, [before.own])
+        XCTAssertEqual(try a.trust.status().own, before.own)
+        XCTAssertEqual(try a.trust.status().trusted, before.trusted + [joined.own])
+        XCTAssertEqual(try a.trust.status().generation, before.generation + 1)
+        let cutoff = try XCTUnwrap(b.store.get("protected-history-start-" + joined.scope))
+        XCTAssertEqual(try JSONDecoder().decode(UInt64.self, from: cutoff), 12)
+        try await b.transport().advertise()
+        do {
+            _ = try await guest.accept(requested, device: "b", clock: 24, preferences: baseline())
+            XCTFail("Replayed accepted enrollment")
+        } catch CloudTrustV2.Failure.stale {}
+    }
+
+    @MainActor func testEnrollmentRenewsExpiredApprovalOnlyForExactStagedKeys() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let group = UUID()
+        let a = try Client(group: group, device: "a")
+        let b = try Client(group: nil, device: "b")
+        let host = try pairing(a) { time }, guest = try pairing(b) { time }
+        let first = try await host.open()
+        let expired = try await guest.request(first, device: "b")
+        let firstRequests = try await host.requests(first)
+        let approved = try XCTUnwrap(firstRequests.first)
+        try await host.approve(approved)
+        let issuerProfile = try XCTUnwrap(a.store.get(a.trust.name))
+        time.addTimeInterval(601)
+        do {
+            _ = try await guest.accept(expired, device: "b", clock: 10, preferences: baseline())
+            XCTFail("Accepted the expired grant")
+        } catch CloudTrustV2.Failure.stale {}
+        XCTAssertNil(try b.trust.currentStatus())
+
+        let retry = try pairing(b) { time }
+        let next = try await host.open()
+        let fresh = try await retry.request(next, device: "b")
+        let pending = try await retry.isApproved(fresh)
+        XCTAssertFalse(pending)
+        let secondRequests = try await host.requests(next)
+        let incoming = try XCTUnwrap(secondRequests.first)
+        XCTAssertEqual(incoming.device, approved.device)
+        XCTAssertNotEqual(fresh.id, expired.id)
+        XCTAssertNotEqual(fresh.fingerprint, expired.fingerprint)
+        XCTAssertEqual(fresh.fingerprint, incoming.fingerprint)
+        XCTAssertThrowsError(try a.trust.enrollmentPairing(with: incoming.device, request: Data()))
+        let different = try Client(group: group, device: "b")
+        let otherKeys = try different.trust.status().own
+        let otherProof = try different.trust.pairing(with: a.trust.status().own)
+        XCTAssertThrowsError(try a.trust.enrollmentPairing(with: otherKeys, request: otherProof.request))
+        try await host.approve(incoming)
+        try await host.approve(incoming)
+        XCTAssertEqual(server.posts, 6)
+        XCTAssertEqual(try a.store.get(a.trust.name), issuerProfile)
+        let complete = try await retry.accept(fresh, device: "b", clock: 22, preferences: baseline())
+        XCTAssertTrue(complete)
+        XCTAssertEqual(try b.trust.status().own, approved.device)
+        XCTAssertEqual(try b.trust.status().trusted, [try a.trust.status().own])
+        XCTAssertThrowsError(try b.gate.beginLegacyWrite())
+        try await a.transport().advertise()
+        _ = try a.trust.removeHere(approved.device, writersQuiesced: { try !a.gate.hasPendingWrite() })
+        XCTAssertThrowsError(try a.trust.enrollmentPairing(with: approved.device, request: Data())) {
+            XCTAssertEqual($0 as? CloudTrustV2.Failure, .duplicate)
+        }
+    }
+
+    @MainActor func testEnrollmentSingleRecipientExpiryAndGenerationBarriers() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let a = try Client(group: UUID(), device: "a")
+        let b = try Client(group: nil, device: "b")
+        let c = try Client(group: nil, device: "c")
+        let host = try pairing(a) { time }, guest = try pairing(b) { time }, other = try pairing(c) { time }
+        let invitation = try await host.open()
+        let bReview = try await guest.request(invitation, device: "b")
+        let cReview = try await other.request(invitation, device: "c")
+        let reviews = try await host.requests(invitation)
+        let bApproval = try XCTUnwrap(reviews.first { $0.id == bReview.id })
+        let cApproval = try XCTUnwrap(reviews.first { $0.id == cReview.id })
+        try await host.approve(bApproval)
+        do {
+            try await host.approve(cApproval)
+            XCTFail("Reused invitation with another recipient")
+        } catch CloudTrustV2.Failure.stale {}
+        let wrong = try await other.isApproved(cReview)
+        XCTAssertFalse(wrong)
+        let next = try await host.open()
+        _ = try a.trust.rotate()
+        try a.advance()
+        try await a.transport().advertise()
+        do {
+            _ = try await guest.isApproved(bReview)
+            XCTFail("Accepted an approval superseded by a newer generation")
+        } catch CloudTrustV2.Failure.stale {}
+        do {
+            _ = try await host.requests(next)
+            XCTFail("Accepted an old issuer generation")
+        } catch CloudTrustV2.Failure.stale {}
+        time.addTimeInterval(600)
+        let expired = try await guest.invitations()
+        XCTAssertTrue(expired.isEmpty)
+        do {
+            _ = try await guest.accept(bReview, device: "b", clock: 1, preferences: baseline())
+            XCTFail("Activated after expiry")
+        } catch CloudTrustV2.Failure.stale {}
+        XCTAssertNil(try b.trust.currentStatus())
+        XCTAssertNil(try c.trust.currentStatus())
+    }
+
+    @MainActor func testEnrollmentRejectsForeignScopeOrInvalidSignatureAndReconcilesUncertainRequest() async throws {
+        let server = Server()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let a = try Client(group: UUID(), device: "a")
+        let b = try Client(group: nil, device: "b")
+        let folder = try Client(group: nil, device: "folder", location: DriveLocation(folderID: "test-folder", name: "test"))
+        XCTAssertThrowsError(try pairing(folder))
+        let different = try CloudTrustV2(account: "other", folder: nil, store: b.store)
+        XCTAssertThrowsError(try ProtectedPairing(drive: b.drive, trust: different, store: b.store, isEnabled: { true }))
+        let host = try pairing(a), guest = try pairing(b)
+        let invitation = try await host.open()
+        let original = try XCTUnwrap(server.files.values.first)
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: original.bytes) as? [String: Any])
+        record["signature"] = Data(repeating: 0, count: 64).base64EncodedString()
+        server.files[original.id]?.bytes = try JSONSerialization.data(withJSONObject: record)
+        do {
+            _ = try await guest.invitations()
+            XCTFail("Accepted an invalid invitation signature")
+        } catch CloudTrustV2.Failure.invalid {}
+        server.files[original.id] = original
+        server.uploadStatus = 503
+        do {
+            _ = try await guest.request(invitation, device: "b")
+            XCTFail("Assumed a successful request")
+        } catch ProtectedDriveTransport.Failure.unconfirmed {}
+        XCTAssertTrue(try b.gate.hasPendingWrite())
+        server.uploadStatus = 200
+        let request = try await pairing(b).request(invitation, device: "b")
+        XCTAssertFalse(try b.gate.hasPendingWrite())
+        XCTAssertEqual(server.posts, 2)
+        let requests = try await host.requests(invitation)
+        try await host.approve(XCTUnwrap(requests.first))
+        let grant = try XCTUnwrap(server.files.values.first { $0.name.hasPrefix("lenta-v2-enroll-grant-") })
+        record = try XCTUnwrap(JSONSerialization.jsonObject(with: grant.bytes) as? [String: Any])
+        record["signature"] = Data(repeating: 0, count: 64).base64EncodedString()
+        server.files[grant.id]?.bytes = try JSONSerialization.data(withJSONObject: record)
+        do {
+            _ = try await guest.accept(request, device: "b", clock: 1, preferences: baseline())
+            XCTFail("Accepted an invalid approval signature")
+        } catch CloudTrustV2.Failure.invalid {}
+        b.active = false
+        do {
+            _ = try await guest.isApproved(request)
+            XCTFail("Used a stale authorization")
+        } catch is CancellationError {}
+        XCTAssertNil(try b.trust.currentStatus())
+        try b.gate.finish(b.gate.beginLegacyWrite(), statusCode: 201)
+    }
+
     @MainActor func testJoinPreviewRequiresMatchingAdvertisementWithoutActivating() async throws {
         let server = Server()
         ProtectedDriveHTTP.reply = server.handle

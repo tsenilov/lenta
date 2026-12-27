@@ -31,6 +31,7 @@ import LentaCore
         let device: String
         let clock: UInt64
         let preferences: SharedPreferences
+        let enrollment: ProtectedPairing.Enrollment?
     }
 
     static func activationPending(trust: CloudTrustV2, store: any SecretStore) throws -> Bool {
@@ -38,25 +39,37 @@ import LentaCore
     }
 
     static func activate(trust: CloudTrustV2, gate: CloudPublicationGate, store: any SecretStore,
-                         group: UUID?, device: String, clock: UInt64, preferences: SharedPreferences) throws {
+                         group: UUID?, device: String, clock: UInt64, preferences: SharedPreferences,
+                         enrollment: ProtectedPairing.Enrollment? = nil) throws {
         let key = "activating-" + trust.name
         let current = try trust.currentStatus()
         let plan: Activation
         if let bytes = try store.get(key) {
             plan = try JSONDecoder().decode(Activation.self, from: bytes)
             guard plan.location == trust.name, plan.device == device, group == nil || group == plan.group,
+                  enrollment == nil || enrollment == plan.enrollment,
                   current == nil || (current?.group == plan.group && current?.own.historyDeviceID == device)
             else { throw CloudTrustV2.Failure.stale }
         } else {
             guard let group, current == nil else { throw CloudTrustV2.Failure.stale }
             guard try !gate.hasPendingWrite() else { throw CloudPublicationGate.Failure.unknownOutcome }
             try preferences.validate()
-            plan = Activation(location: trust.name, group: group, device: device, clock: clock, preferences: preferences)
+            plan = Activation(location: trust.name, group: group, device: device, clock: clock,
+                              preferences: preferences, enrollment: enrollment)
             try store.set(try encode(plan), account: key)
         }
         try flush(key, in: store)
         try gate.acknowledge(gate.blockLegacyWrites())
-        let status = try current ?? trust.switchGroup(to: plan.group, replacing: nil, historyDeviceID: device)
+        let status: CloudTrustV2.Status
+        if let enrollment = plan.enrollment {
+            let scope = trust.enrollmentScope(group: plan.group)
+            try gate.acknowledge(gate.blockWrites(through: 1, scope: scope))
+            status = try current ?? trust.installEnrollment(enrollment, group: plan.group, device: device)
+            guard status.generation == 2, status.trusted == [enrollment.issuer],
+                  try store.get(trust.name) == enrollment.profile else { throw CloudTrustV2.Failure.stale }
+        } else {
+            status = try current ?? trust.switchGroup(to: plan.group, replacing: nil, historyDeviceID: device)
+        }
         try flush(trust.name, in: store)
         let history = "protected-history-start-" + status.scope
         let settings = "protected-preferences-" + status.scope
@@ -79,7 +92,7 @@ import LentaCore
 
     // Only the production disk store needs a durability barrier. Test stores
     // inject interruption at each atomic replacement.
-    private static func flush(_ record: String, in store: any SecretStore) throws {
+    static func flush(_ record: String, in store: any SecretStore) throws {
         guard let local = store as? LocalSecretStore else { return }
         let root = Darwin.open(local.directory.path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
         guard root >= 0 else { throw PrivateFile.failure }
@@ -178,6 +191,26 @@ import LentaCore
             guard try !trust.checkRemoval(removal, from: removal.issuer) else { throw CloudTrustV2.Failure.stale }
         }
         try store.remove(key)
+    }
+
+    /// Enrollment already supplied a verified reciprocal proof. Commit through
+    /// the same generation fence as manual pairing without publishing another offer.
+    func commitEnrollment(_ device: CloudTrustV2.Device, request: Data, generation: UInt64,
+                          grantGeneration: UInt64) throws {
+        try check()
+        try resumeTransition()
+        let current = try trust.status()
+        if grantGeneration == generation {
+            guard current.generation == generation, current.trusted.contains(device) else { throw CloudTrustV2.Failure.stale }
+            _ = try trust.enrollmentPairing(with: device, request: request)
+            return
+        }
+        guard generation < UInt64.max, grantGeneration == generation + 1 else { throw CloudTrustV2.Failure.stale }
+        if current.generation == grantGeneration, current.trusted.contains(device) { return }
+        guard current.generation == generation else { throw CloudTrustV2.Failure.stale }
+        let pairing = try trust.pairing(with: device)
+        try trust.checkApproval(device, request: request, confirmedFingerprint: pairing.fingerprint)
+        try persistAndApply(.approve(device, request, pairing.fingerprint))
     }
 
     func approve(_ peer: Peer) async throws {

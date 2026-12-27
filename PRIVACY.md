@@ -103,18 +103,18 @@ continue working after an update.
 | Action | What leaves your Mac |
 |---|---|
 | Connect Google | Browser sign-in, an authorization code and token exchange with Google. Drive requests use the access token. Refresh tokens go to Google’s token endpoint |
-| Sync with Drive | Encrypted clipboard records, encrypted collection metadata including theme choice, public device keys and wrapped history keys; device names, sizes and timing remain visible to Google |
+| Sync with Drive | Encrypted clipboard records and collection metadata. Ordinary sync stores the keys for those records in Lenta’s private application storage. Protected sync sends public identities and wrapped keys. Device names, sizes and timing remain visible to Google |
 | Share settings across Macs | Encrypted preferences including app exclusions, shortcuts, appearance and wheel tuning. Drive can see opaque device identifiers, revision numbers, file sizes and timing |
 | Back up settings | Encrypted preferences including device name, exclusions, shortcuts and manual order. The Drive description may identify the device. Clipboard payloads, OAuth tokens and keys are excluded |
 | Full archive | A separately password-protected archive, uploaded to Drive only by choice |
 
-Drive remains disconnected until you connect it. The default is the app's hidden
-folder. Selecting a normal folder asks for `drive.file`, rather than access to
-your entire Drive. Before sharing keys with a new device in either location,
-compare its code on both Macs and confirm access. Shared folders also require
-explicit trust. Each approval belongs to a specific account, storage location
-and device key. Older clients may still share keys automatically. Revoking
-folder access cannot invalidate keys already received.
+Drive remains disconnected until you connect it. Ordinary sync uses the app’s
+hidden storage, with access controlled by Google authorization. Device
+registrations include a local device identifier, name and last exchange date.
+Disconnecting a device adds a stop record for participating clients. Existing
+copies on that Mac remain there. In protected groups, only approved peers get
+wrapped keys. Existing manually selected folders use their separately granted
+access. [Trust boundaries](SECURITY.md#trust-boundaries)
 
 Shared settings are on by default when you connect Drive. To customize a Mac
 independently, turn off **Settings → Sync → Shared settings across all Macs**

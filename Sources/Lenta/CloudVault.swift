@@ -26,6 +26,7 @@ struct CloudVault: RevisionScopedCipher {
     }
     private let keys: [String: Vault]
     private let primary: String
+    private let needsPeerApproval: Bool
     static func identity(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     static func name(_ publicKey: Data) -> String { prefix + identity(publicKey) + ".json" }
     static func validName(_ name: String) -> Bool {
@@ -116,19 +117,23 @@ struct CloudVault: RevisionScopedCipher {
     private(set) var pendingPeers: Set<String> = []
     private(set) var awaitingApproval = false
 
-    init(raw: [String: Data]) throws {
-        guard let first = raw.keys.sorted().first else { throw HistoryError.corruptRecord }
-        keys = try raw.mapValues { try Vault(rawKey: $0) }; primary = first
+    init(raw: [String: Data], primary: String? = nil) throws {
+        guard let first = primary ?? raw.keys.min(), raw[first] != nil else { throw HistoryError.corruptRecord }
+        keys = try raw.mapValues { try Vault(rawKey: $0) }
+        self.primary = first
+        needsPeerApproval = primary == nil
     }
     func seal(_ data: Data) throws -> Data { Data([2]) + Data(primary.utf8) + (try keys[primary]!.seal(data)) }
     func open(_ data: Data) throws -> Data {
         if data.first == 2 {
             guard data.count > 65, let id = String(data: data[1..<65], encoding: .utf8), let key = keys[id] else {
+                guard needsPeerApproval else { throw HistoryError.invalidOperation }
                 throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac."))
             }
             return try key.open(Data(data.dropFirst(65)))
         }
         // 0.2.3 objects used local keys; wrapping those keys preserves existing cloud history.
+        guard needsPeerApproval else { throw HistoryError.corruptRecord }
         for id in keys.keys.sorted() { if let plain = try? keys[id]!.open(data) { return plain } }
         throw LentaError.message(L10n.tr("Не удалось прочитать запись. Для первого обмена запустите Lenta на остальных Mac."))
     }

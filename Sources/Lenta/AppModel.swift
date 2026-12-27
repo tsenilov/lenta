@@ -974,6 +974,24 @@ import UniformTypeIdentifiers
     @Published private(set) var pairingReview: PairingReview?
     @Published private(set) var deviceTrustNotice: String?
     @Published private(set) var protectedSyncState: ProtectedCloudSync.ViewState?
+    enum SyncEnrollment: Equatable { case unresolved, simple, waitingForProtected, protectedGroup, legacy }
+    @Published private(set) var syncEnrollment: SyncEnrollment = .unresolved
+    @Published private(set) var simpleConnectedDevices: [SimpleDriveDevices.Member] = []
+    @Published private(set) var simpleDeviceDisconnected = false
+    @Published private(set) var protectedInvitation: ProtectedPairing.Invitation?
+    @Published private(set) var protectedInvitations: [ProtectedPairing.Invitation] = []
+    @Published private(set) var protectedPairingReview: ProtectedPairing.Review?
+    @Published private(set) var protectedPairingRequests: [ProtectedPairing.Review] = []
+    @Published private(set) var protectedPairingApproved = false
+    @Published private(set) var protectedInvitationNotice: String?
+    private var enrollmentContext: (source: GoogleDriveProvider, generation: UUID,
+                                    account: SimpleAccountSync, content: GoogleDriveProvider)?
+    private var simpleContentAuthorized = false
+    private var explicitSimpleReconnect = false
+    var canEnableSimpleSync: Bool { canUseGoogleDrive && driveLocation.folderID == nil && syncEnrollment == .legacy }
+    var canConvertProtectedSyncToSimple: Bool {
+        canUseGoogleDrive && driveLocation.folderID == nil && syncEnrollment == .protectedGroup && protectedSyncState != nil
+    }
     @Published private(set) var journalWarning: String?
     private var syncDelay: TimeInterval = 20
     private var wakeAndClockObservation: AnyCancellable?
@@ -2059,7 +2077,7 @@ import UniformTypeIdentifiers
 
     private func updateSyncTimer() {
         guard capturePhase == .running else { return }
-        if !canUseGoogleDrive || temporaryStorage {
+        if !canUseGoogleDrive || temporaryStorage || simpleDeviceDisconnected {
             syncTimer?.invalidate(); syncTimer = nil
         } else if !hasScheduledSync {
             scheduleSync(after: 20)
@@ -2068,7 +2086,7 @@ import UniformTypeIdentifiers
 
     private func scheduleSync(after delay: TimeInterval) {
         syncTimer?.invalidate(); syncTimer = nil
-        guard capturePhase == .running, canUseGoogleDrive, !temporaryStorage else { return }
+        guard capturePhase == .running, canUseGoogleDrive, !temporaryStorage, !simpleDeviceDisconnected else { return }
         syncDelay = delay
         syncTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
@@ -2465,6 +2483,7 @@ import UniformTypeIdentifiers
                 pairingReview = nil
                 journalWarning = nil
                 protectedSyncState = nil
+                resetSyncEnrollment()
             }
         }
         do { try auth.disconnect() }
@@ -2482,7 +2501,9 @@ import UniformTypeIdentifiers
         syncFailed = true
     }
 
-    func saveSettingsBackupIfNeeded(to destination: any SettingsBackupTransport, force: Bool, cipher: (any EnvelopeCipher)? = nil, clock: () -> Date = Date.init) async {
+    func saveSettingsBackupIfNeeded(to destination: any SettingsBackupTransport, force: Bool,
+                                    cipher: (any EnvelopeCipher)? = nil, clock: () -> Date = Date.init,
+                                    verifyAccess: (@MainActor () async throws -> Void)? = nil) async {
         let now = clock()
         guard force || (automaticSettingsBackups && now.timeIntervalSince(lastSettingsBackup ?? .distantPast) >= 86400
                         && now.timeIntervalSince(lastBackupAttempt) >= 3600) else { return }
@@ -2493,6 +2514,7 @@ import UniformTypeIdentifiers
             guard let historyKeys else { throw HistoryError.invalidOperation }
             let cipher = try cipher ?? Vault(rawKey: historyKeys.cloudSeed)
             let bytes = try CloudSettingsBackup.seal(SettingsSnapshot(model: self), name: name, cipher: cipher)
+            try await verifyAccess?()
             let outcome = try await destination.saveSettingsBackup(name: name, bytes: bytes,
                                                                    devicePrefix: prefix, deviceName: deviceName)
             lastSettingsBackup = clock()
@@ -2570,8 +2592,298 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func enrollmentEnabled(for drive: GoogleDriveProvider) -> @MainActor () -> Bool {
+        let generation = auth.generation
+        let location = driveLocation
+        return { [weak self, weak drive] in
+            guard let self, let drive, let current = self.provider as? GoogleDriveProvider else { return false }
+            return current === drive && self.auth.generation == generation && self.driveLocation == location &&
+                self.canUseGoogleDrive && !self.temporaryStorage
+        }
+    }
+
+    private func accountSync(for drive: GoogleDriveProvider) throws -> SimpleAccountSync {
+        if let context = enrollmentContext, context.source === drive, context.generation == auth.generation {
+            return context.account
+        }
+        let enabled = enrollmentEnabled(for: drive)
+        let account = try SimpleAccountSync(drive: drive, store: secrets, enabled: enabled)
+        let content = try drive.simpleContentProvider { [weak self] in
+            enabled() && self?.simpleContentAuthorized == true && self?.simpleDeviceDisconnected == false
+        }
+        enrollmentContext = (drive, auth.generation, account, content)
+        return account
+    }
+
+    private func checkDriveRoute(_ drive: GoogleDriveProvider) async throws {
+        try await auth.ensureAccountBinding()
+        let enabled = enrollmentEnabled(for: drive)
+        let routing = drive.location.folderID == nil ? drive : GoogleDriveProvider(auth: auth)
+        let route = try await routing.routing()
+        guard enabled() else { throw CancellationError() }
+        if route.folderID != driveLocation.folderID || (driveLocation.folderID != nil && !auth.hasFolderAccess) {
+            pendingDriveLocation = route
+            throw LentaError.message(L10n.tr("Для синхронизации выбрано хранилище «{0}». Подключите эту папку в настройках синхронизации на этом Mac.", arguments: [route.name]))
+        }
+        pendingDriveLocation = nil
+    }
+
+    private func simpleRoster(for drive: GoogleDriveProvider) throws -> SimpleDriveDevices {
+        try SimpleDriveDevices(drive: drive, store: secrets, current: SyncDevice(id: deviceID, name: deviceName, lastSeen: nil),
+                              enabled: enrollmentEnabled(for: drive))
+    }
+
+    private func recordSimpleDisconnection() {
+        simpleContentAuthorized = false
+        simpleConnectedDevices = []
+        simpleDeviceDisconnected = true
+        resetHistoryProgress()
+        status = L10n.tr("Этот Mac отключён от синхронизации.")
+        syncSummary = status
+        syncFailed = false
+        updateSyncTimer()
+    }
+
+    private func verifySimpleRoster(_ drive: GoogleDriveProvider) async throws {
+        do {
+            let devices = try await simpleRoster(for: drive).check(reconnect: explicitSimpleReconnect)
+            simpleDeviceDisconnected = false
+            simpleConnectedDevices = devices
+            explicitSimpleReconnect = false
+        } catch SimpleDriveDevices.Failure.disconnected {
+            recordSimpleDisconnection()
+            throw SimpleDriveDevices.Failure.disconnected
+        }
+    }
+
+    private func verifySimpleAccess(_ drive: GoogleDriveProvider, account: SimpleAccountSync,
+                                    conversion: SimpleAccountSync.Conversion?) async throws {
+        let allowed: Bool
+        if let conversion { allowed = try await account.conversionIsCurrent(conversion) }
+        else { allowed = try await account.mode() == .simple }
+        guard allowed else {
+            simpleContentAuthorized = false
+            throw CancellationError()
+        }
+        try await verifySimpleRoster(drive)
+    }
+
+    private func openSimpleContent(_ drive: GoogleDriveProvider) async throws -> GoogleDriveProvider {
+        try await verifySimpleRoster(drive)
+        guard let context = enrollmentContext, context.source === drive, context.generation == auth.generation,
+              enrollmentEnabled(for: drive)() else { throw CancellationError() }
+        simpleContentAuthorized = true
+        return context.content
+    }
+
+    private func resetSyncEnrollment() {
+        syncEnrollment = .unresolved
+        enrollmentContext = nil
+        simpleContentAuthorized = false
+        simpleDeviceDisconnected = false
+        explicitSimpleReconnect = false
+        simpleConnectedDevices = []
+        protectedInvitation = nil
+        protectedInvitations = []
+        protectedPairingReview = nil
+        protectedPairingRequests = []
+        protectedPairingApproved = false
+        protectedInvitationNotice = nil
+    }
+
+    func disconnectSyncDevice(_ member: SimpleDriveDevices.Member) async throws {
+        guard syncEnrollment == .simple, canUseGoogleDrive, !syncing, !archiveBusy, !settingsCloudBusy,
+              !changingDriveLocation, !temporaryStorage, let drive = provider as? GoogleDriveProvider,
+              simpleConnectedDevices.contains(where: { $0.id == member.id && $0.isCurrent == member.isCurrent })
+        else { throw HistoryError.invalidOperation }
+        syncing = true
+        defer { syncing = false; updateSyncTimer() }
+        try await checkDriveRoute(drive)
+        let account = try accountSync(for: drive)
+        guard try await account.mode() == .simple else { throw HistoryError.invalidOperation }
+        let roster = try simpleRoster(for: drive)
+        try await roster.disconnect(member.id)
+        if member.isCurrent {
+            recordSimpleDisconnection()
+            syncing = false
+            try disconnectGoogleDrive()
+        } else {
+            simpleConnectedDevices.removeAll { $0.id == member.id }
+            try await verifySimpleRoster(drive)
+        }
+    }
+
+    func reconnectSimpleDevice() async throws {
+        guard simpleDeviceDisconnected, !syncing, !archiveBusy, !settingsCloudBusy,
+              !changingDriveLocation, !auth.signingIn, !reconnectingGoogleDrive else { throw HistoryError.invalidOperation }
+        reconnectingGoogleDrive = true
+        defer { reconnectingGoogleDrive = false }
+        try await auth.signIn()
+        reconnectingGoogleDrive = false
+        explicitSimpleReconnect = true
+        defer { explicitSimpleReconnect = false }
+        await synchronize()
+    }
+
+    func finishGoogleSignIn() async {
+        explicitSimpleReconnect = true
+        defer { explicitSimpleReconnect = false }
+        await synchronize()
+    }
+
+    func enableSimpleSync() async {
+        guard canEnableSimpleSync else { return }
+        await changeEnrollment { drive in
+            try await self.accountSync(for: drive).selectSimple()
+        }
+        await synchronize()
+    }
+
+    func createOptionalProtection() async {
+        if let drive = provider as? GoogleDriveProvider, drive.location.folderID == nil {
+            await changeEnrollment { drive in
+                guard let session = self.session else { throw HistoryError.invalidOperation }
+                let account = try self.accountSync(for: drive)
+                let trust = try self.protectedTrust(for: drive)
+                let gate = try self.auth.publicationGate()
+                guard try !gate.hasPendingWrite() else { throw CloudPublicationGate.Failure.unknownOutcome }
+                if let state = try trust.currentStatus() {
+                    try await account.announceMode(group: state.group, protected: true)
+                    try account.stopConversion()
+                } else {
+                    let group = try account.selectedUpgrade() ?? UUID()
+                    try account.recordUpgrade(group)
+                    try await account.announceMode(group: group, protected: true)
+                    try ProtectedCloudSync.activate(trust: trust, gate: gate, store: self.secrets, group: group,
+                        device: self.deviceID, clock: session.replica.clock, preferences: SharedPreferences(model: self))
+                    try account.completeUpgrade()
+                }
+                self.syncEnrollment = .protectedGroup
+                self.simpleConnectedDevices = []
+            }
+            await synchronize()
+        } else {
+            await activateProtectedSync(group: UUID())
+        }
+    }
+
+    func convertProtectedSyncToSimple() async {
+        guard canConvertProtectedSyncToSimple else { return }
+        await changeEnrollment { drive in
+            let trust = try self.protectedTrust(for: drive)
+            let state = try trust.status()
+            guard let session = self.session else { throw HistoryError.invalidOperation }
+            let connection = try self.protectedConnection(drive: drive, trust: trust)
+            _ = try await connection.synchronizeControls()
+            guard try trust.status().group == state.group else { throw CancellationError() }
+            let account = try self.accountSync(for: drive)
+            let cutoff = session.replica.clock
+            let observed = try await account.announceMode(group: state.group, protected: false)
+            try account.recordConversion(.init(group: state.group, revision: observed.revision, cutoff: cutoff))
+            self.syncEnrollment = .simple
+            self.protectedSyncState = nil
+            self.protectedInvitation = nil
+            self.protectedPairingRequests = []
+        }
+        await synchronize()
+    }
+
+    private func changeEnrollment(_ action: (GoogleDriveProvider) async throws -> Void) async {
+        guard canUseGoogleDrive, !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation,
+              !temporaryStorage, let drive = provider as? GoogleDriveProvider else { return }
+        syncing = true
+        protectedInvitationNotice = nil
+        defer { syncing = false; scheduleSync(after: 20) }
+        do {
+            try await checkDriveRoute(drive)
+            try await action(drive)
+        } catch is CancellationError {
+            return
+        } catch {
+            protectedInvitationNotice = error.localizedDescription
+            self.error = error.localizedDescription
+            recordGoogleRecoveryState()
+        }
+    }
+
+    private func pairingEnrollment(for drive: GoogleDriveProvider) throws -> ProtectedPairing {
+        try ProtectedPairing(drive: drive, trust: protectedTrust(for: drive), store: secrets,
+                             isEnabled: enrollmentEnabled(for: drive))
+    }
+
+    func openProtectedInvitation() async {
+        await changeEnrollment { drive in
+            let pairing = try self.pairingEnrollment(for: drive)
+            let invitation = try await pairing.open()
+            self.protectedInvitation = invitation
+            self.protectedPairingRequests = try await pairing.requests(invitation)
+        }
+    }
+
+    func findProtectedInvitations() async {
+        await changeEnrollment { drive in
+            self.protectedInvitations = try await self.pairingEnrollment(for: drive).invitations()
+            if self.protectedInvitations.isEmpty {
+                self.protectedInvitationNotice = L10n.tr("Приглашений нет. На другом Mac выберите «Пригласить Mac».")
+            }
+        }
+    }
+
+    func requestProtectedInvitation(_ invitation: ProtectedPairing.Invitation) async {
+        await changeEnrollment { drive in
+            let review = try await self.pairingEnrollment(for: drive).request(invitation, device: self.deviceID)
+            self.protectedPairingReview = review
+            self.protectedPairingApproved = false
+        }
+    }
+
+    func approveProtectedInvitation(_ review: ProtectedPairing.Review) async {
+        await changeEnrollment { drive in
+            try await self.pairingEnrollment(for: drive).approve(review)
+            self.protectedPairingRequests.removeAll { $0.id == review.id }
+            self.protectedInvitation = nil
+        }
+        await synchronize()
+    }
+
+    func finishProtectedInvitation() async {
+        guard let review = protectedPairingReview, let session else { return }
+        await changeEnrollment { drive in
+            let pairing = try self.pairingEnrollment(for: drive)
+            let completed = try await pairing.accept(review, device: self.deviceID, clock: session.replica.clock,
+                                                     preferences: SharedPreferences(model: self))
+            if completed {
+                self.syncEnrollment = .protectedGroup
+                self.protectedPairingReview = nil
+                self.protectedInvitations = []
+                self.protectedPairingApproved = false
+            }
+        }
+        await synchronize()
+    }
+
+    private func refreshEnrollmentInvitationsIfAvailable(_ drive: GoogleDriveProvider) async {
+        do { try await refreshEnrollmentInvitations(drive) }
+        catch is CancellationError { return }
+        catch {
+            protectedPairingApproved = false
+            protectedInvitationNotice = error.localizedDescription
+        }
+    }
+
+    private func refreshEnrollmentInvitations(_ drive: GoogleDriveProvider) async throws {
+        if let invite = protectedInvitation {
+            if invite.expiresAt > Date() { protectedPairingRequests = try await pairingEnrollment(for: drive).requests(invite) }
+            else { protectedInvitation = nil; protectedPairingRequests = [] }
+        }
+        if let review = protectedPairingReview {
+            if review.expiresAt > Date() { protectedPairingApproved = try await pairingEnrollment(for: drive).isApproved(review) }
+            else { protectedPairingReview = nil; protectedPairingApproved = false }
+        }
+    }
+
     private func configuredProtectedConnection() throws -> ProtectedCloudSync? {
-        guard let drive = provider as? GoogleDriveProvider else { return nil }
+        guard syncEnrollment != .simple, let drive = provider as? GoogleDriveProvider else { return nil }
         let trust = try protectedTrust(for: drive)
         guard try !ProtectedCloudSync.activationPending(trust: trust, store: secrets) else {
             throw CloudTrustV2.Failure.pending
@@ -2640,6 +2952,8 @@ import UniformTypeIdentifiers
             let connection = try protectedConnection(drive: drive, trust: trust)
             try await change(connection)
             protectedSyncState = try await connection.synchronizeControls()
+            syncEnrollment = .protectedGroup
+            simpleConnectedDevices = []
             pairingReview = nil
             deviceTrustNotice = nil
             status = L10n.tr("Защищённая синхронизация")
@@ -2760,9 +3074,28 @@ import UniformTypeIdentifiers
         }
     }
 
+    private func simpleHistoryFilter(_ session: HistorySession, conversion: SimpleAccountSync.Conversion?) throws
+        -> (HistoryOperation, Set<UUID>) -> Bool {
+        let author = session.replica.device
+        let excluded = try ProtectedCloudSync.restoredHistory(in: secrets)
+        let cutoff = conversion?.cutoff ?? 0
+        // The source is re-read after each await. A conversion leaves preexisting
+        // content and metadata in the prior mode and only starts a new stream.
+        return { operation, ordinaryIDs in
+            guard operation.stamp.device == author, operation.stamp.counter > cutoff, !excluded.contains(operation.id)
+            else { return false }
+            if cutoff == 0 { return true }
+            if case .purge(let ids) = operation.change { return ids.contains(where: ordinaryIDs.contains) }
+            return session.replica.clips[operation.clipID]?.content.map {
+                $0.stamp.device == author && $0.stamp.counter > cutoff
+            } ?? false
+        }
+    }
+
     func synchronize(forceBackup: Bool = false, automaticPoll: Bool = false, previousDelay: TimeInterval = 20) async {
         guard auth.connected else { error = L10n.tr("Подключите Google Drive в настройках → Синхронизация."); return }
         guard canUseGoogleDrive else { recordGoogleRecoveryState(); return }
+        guard !simpleDeviceDisconnected || explicitSimpleReconnect else { return }
         guard !temporaryStorage else { error = storageWarning; return }
         guard !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil, let provider, let session else { return }
         syncing = true; status = L10n.tr("Google Drive · обмен изменениями…"); syncSummary = L10n.tr("Синхронизация…"); syncFailed = false
@@ -2770,23 +3103,69 @@ import UniformTypeIdentifiers
         var synchronizedRevision: Int?
         preferencesChanged = false
         defer {
+            simpleContentAuthorized = false
             syncing = false
             if let synchronizedRevision, synchronizedRevision != revision { nextDelay = min(nextDelay, 20) }
             scheduleSync(after: preferencesChanged ? 2 : nextDelay)
         }
         do {
+            var exchangeProvider = provider
+            var simpleAccount: SimpleAccountSync?
+            var conversion: SimpleAccountSync.Conversion?
             if let drive = provider as? GoogleDriveProvider {
-                try await auth.ensureAccountBinding()
-                let route = try await GoogleDriveProvider(auth: auth).routing()
-                if route.folderID != driveLocation.folderID || (driveLocation.folderID != nil && !auth.hasFolderAccess) {
-                    pendingDriveLocation = route
-                    throw LentaError.message(L10n.tr("Для синхронизации выбрано хранилище «{0}». Подключите эту папку в настройках синхронизации на этом Mac.", arguments: [String(describing: route.name)]))
-                }
+                try await checkDriveRoute(drive)
                 let trust = try protectedTrust(for: drive)
-                let activating = try ProtectedCloudSync.activationPending(trust: trust, store: secrets)
-                if try activating || trust.currentStatus() != nil {
+                let localStatus = try trust.currentStatus()
+                var activating = try ProtectedCloudSync.activationPending(trust: trust, store: secrets)
+                if drive.location.folderID == nil {
+                    if let localStatus {
+                        // A Drive flag alone cannot downgrade an existing V2 profile.
+                        let account = try accountSync(for: drive)
+                        if let consent = try account.conversion(for: localStatus.group) {
+                            if try await account.conversionIsCurrent(consent) {
+                                conversion = consent
+                                simpleAccount = account
+                            } else { try account.stopConversion() }
+                        }
+                    } else if !activating {
+                        let account = try accountSync(for: drive)
+                        if let selected = try account.selectedUpgrade() {
+                            let gate = try auth.publicationGate()
+                            guard try !gate.hasPendingWrite() else { throw CloudPublicationGate.Failure.unknownOutcome }
+                            try await account.announceMode(group: selected, protected: true)
+                            try ProtectedCloudSync.activate(trust: trust, gate: gate, store: secrets, group: selected,
+                                device: deviceID, clock: session.replica.clock, preferences: SharedPreferences(model: self))
+                            try account.completeUpgrade()
+                            // Enter the protected branch using the current durable profile.
+                            activating = true
+                        } else {
+                            let mode: SimpleAccountSync.Mode
+                            if try secrets.get(ProtectedCloudSync.activatedHistoryKey) != nil { mode = .waitingForProtected }
+                            else { mode = try await account.mode() }
+                            switch mode {
+                            case .waitingForProtected:
+                                syncEnrollment = .waitingForProtected
+                                simpleConnectedDevices = []
+                                syncSummary = L10n.tr("Защищённая синхронизация")
+                                status = syncSummary
+                                await refreshEnrollmentInvitationsIfAvailable(drive)
+                                if protectedPairingReview != nil { nextDelay = 4 }
+                                return
+                            case .legacy:
+                                syncEnrollment = .legacy
+                            case .simple:
+                                simpleAccount = account
+                            }
+                        }
+                    }
+                } else if localStatus == nil && !activating {
+                    syncEnrollment = .legacy
+                }
+                if simpleAccount == nil, activating || localStatus != nil {
+                    syncEnrollment = .protectedGroup
+                    simpleConnectedDevices = []
                     try await verifyFolderTrust()
-                    if activating {
+                    if try ProtectedCloudSync.activationPending(trust: trust, store: secrets) {
                         guard let account = auth.revisionScope, trust.matches(account: account, folder: driveLocation.folderID),
                               (provider as? GoogleDriveProvider) === drive else { throw CancellationError() }
                         try ProtectedCloudSync.activate(trust: trust, gate: auth.publicationGate(), store: secrets,
@@ -2796,6 +3175,7 @@ import UniformTypeIdentifiers
                     let connection = try protectedConnection(drive: drive, trust: trust)
                     let controls = try await connection.synchronizeControls()
                     protectedSyncState = controls
+                    if drive.location.folderID == nil { await refreshEnrollmentInvitationsIfAvailable(drive) }
                     pairingReview = nil
                     deviceTrustNotice = nil
                     if sharesSettings {
@@ -2825,6 +3205,7 @@ import UniformTypeIdentifiers
                     if showingSyncError { error = nil; showingSyncError = false }
                     recordHistoryProgress(report, protectedControls: controls)
                     if report.pending > 0 && !controls.trusted.isEmpty { nextDelay = 2 }
+                    else if protectedInvitation != nil { nextDelay = 4 }
                     else if automaticPoll, settingsSyncError == nil, report.downloaded == 0, report.uploaded == 0 {
                         nextDelay = min(300, previousDelay * 2)
                     }
@@ -2843,12 +3224,20 @@ import UniformTypeIdentifiers
                 }
             }
             protectedSyncState = nil
+            if simpleAccount != nil, let drive = provider as? GoogleDriveProvider {
+                syncEnrollment = .simple
+                pairingReview = nil
+                deviceTrustNotice = nil
+                exchangeProvider = try await openSimpleContent(drive)
+            }
             let transport: (any EnvelopeCipher)?
-            if let automatic = provider as? any AutomaticSyncProvider {
-                let cloud = try await prepareCloud(for: automatic)
+            if let automatic = exchangeProvider as? any AutomaticSyncProvider {
+                let cloud: CloudVault
+                if let simpleAccount { cloud = try await simpleAccount.cipher() }
+                else { cloud = try await prepareCloud(for: automatic) }
                 if cloud.awaitingApproval { throw LentaError.message(L10n.tr("Подтвердите обмен ключами на обоих Mac.")) }
                 transport = cloud
-                if let preferences = provider as? any SettingsSyncTransport, sharesSettings {
+                if let preferences = exchangeProvider as? any SettingsSyncTransport, sharesSettings {
                     do {
                         try await synchronizePreferences(with: preferences, cipher: cloud)
                         settingsSyncError = nil
@@ -2857,12 +3246,18 @@ import UniformTypeIdentifiers
                         if sharesSettings { settingsSyncError = L10n.tr("Не удалось синхронизировать настройки.") + " " + error.localizedDescription }
                     }
                 }
-                let devices = try await automatic.synchronizeDevices(SyncDevice(id:deviceID,name:deviceName,lastSeen:Date())).sorted { $0.id < $1.id }
-                if devices != knownDevices {
-                    try secrets.set(JSONEncoder().encode(devices),account:"devices"); knownDevices = devices
+                let devices: [SyncDevice]
+                if simpleAccount != nil { devices = simpleConnectedDevices.map(\.device) }
+                else { devices = try await automatic.synchronizeDevices(SyncDevice(id: deviceID, name: deviceName, lastSeen: Date())) }
+                let sorted = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values.sorted { $0.id < $1.id }
+                if sorted != knownDevices {
+                    try secrets.set(JSONEncoder().encode(sorted), account: "devices")
+                    knownDevices = sorted
                 }
                 var before = collectionCatalog
-                if !sharesSettings {
+                if conversion != nil {
+                    before = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
+                } else if !sharesSettings {
                     before = CollectionCatalog()
                     try before.mergeArchivedCollections(collectionCatalog)
                 }
@@ -2880,8 +3275,13 @@ import UniformTypeIdentifiers
                 }
                 try await clearRemovedCollectionAssignments(in: session)
             } else { transport = nil }
-            let report = try await session.synchronize(with: provider, transportCipher: transport) {
+            let uploadAllowed = try simpleAccount.map { _ in try simpleHistoryFilter(session, conversion: conversion) }
+            let report = try await session.synchronize(with: exchangeProvider, transportCipher: transport,
+                                                       uploadAllowed: uploadAllowed) {
                 guard self.session === session, self.canUseGoogleDrive else { throw CancellationError() }
+                if let simpleAccount, let drive = provider as? GoogleDriveProvider {
+                    try await self.verifySimpleAccess(drive, account: simpleAccount, conversion: conversion)
+                }
                 await self.pruneHistoryAsync(session: session)
             }
             try Task.checkCancellation()
@@ -2893,8 +3293,12 @@ import UniformTypeIdentifiers
                 ? L10n.tr("Большой журнал Drive: {0} операций", arguments: [String(report.journalCount)]) : nil
             if showingSyncError { error = nil }
             recordHistoryProgress(report, protectedControls: nil)
-            if let destination = provider as? any SettingsBackupTransport {
-                await saveSettingsBackupIfNeeded(to: destination, force: forceBackup, cipher: transport)
+            if let destination = exchangeProvider as? any SettingsBackupTransport {
+                await saveSettingsBackupIfNeeded(to: destination, force: forceBackup, cipher: transport, verifyAccess: {
+                    if let simpleAccount, let drive = provider as? GoogleDriveProvider {
+                        try await self.verifySimpleAccess(drive, account: simpleAccount, conversion: conversion)
+                    }
+                })
             }
             // Committed deltas already update metadata on actual journal writes.
             // An empty poll must not rebuild/sort the entire clipboard history.
@@ -2903,6 +3307,8 @@ import UniformTypeIdentifiers
                 syncing = false
                 do { try await saveArchiveToDrive() } catch { archiveStatus = L10n.tr("Полная копия не сохранена: ") + error.localizedDescription; lastArchiveAttempt = Date(); recordGoogleRecoveryState() }
             }
+        } catch SimpleDriveDevices.Failure.disconnected {
+            recordSimpleDisconnection()
         } catch {
             guard !Task.isCancelled else { return }
             if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
@@ -2958,6 +3364,10 @@ import UniformTypeIdentifiers
                 throw LentaError.message(L10n.tr("Папка этой защищённой группы закреплена."))
             }
             let hidden = GoogleDriveProvider(auth: auth), route = try await hidden.routing()
+            if !join, route.folderID == nil, let drive = provider as? GoogleDriveProvider, drive.location.folderID == nil,
+               try await accountSync(for: drive).ordinaryStorageExists() {
+                throw LentaError.message(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
+            }
             let id = try await auth.chooseFolder(expectedID: join ? route.folderID : nil)
             let candidate = GoogleDriveProvider(auth: auth, location: DriveLocation(folderID: id, name: "Google Drive"))
             let next = try await candidate.describeSelectedFolder()
@@ -2984,6 +3394,7 @@ import UniformTypeIdentifiers
                 catch { try? secrets.set(JSONEncoder().encode(driveLocation), account: "drive-location"); throw error }
             } else { try secrets.set(JSONEncoder().encode(next), account: "drive-location") }
             driveLocation = next; provider = destination; pendingDriveLocation = nil
+            resetSyncEnrollment()
             pairingReview = nil
             if candidate.sharedFolder { try secrets.set(Data(id.utf8), account: "trusted-drive-folder") }
             sharedFolderNeedsConsent = false
@@ -3037,17 +3448,40 @@ import UniformTypeIdentifiers
         try secrets.remove("archive-recovery-password")
         archiveStatus = L10n.tr("Сохранённый пароль удалён с этого Mac. Полные копии на Google Drive остаются; для восстановления введите их пароль вручную.")
     }
+    private func cloudBackupProvider(_ provider: any SyncProvider) async throws -> any SyncProvider {
+        guard let drive = provider as? GoogleDriveProvider else { return provider }
+        try await checkDriveRoute(drive)
+        try await verifyFolderTrust()
+        guard drive.location.folderID == nil else { return provider }
+        let trust = try protectedTrust(for: drive)
+        guard try !ProtectedCloudSync.activationPending(trust: trust, store: secrets) else { throw CloudTrustV2.Failure.pending }
+        let account = try accountSync(for: drive)
+        if let state = try trust.currentStatus() {
+            guard let consent = try account.conversion(for: state.group), try await account.conversionIsCurrent(consent) else {
+                syncEnrollment = .protectedGroup
+                return provider
+            }
+        } else {
+            guard try secrets.get(ProtectedCloudSync.activatedHistoryKey) == nil else { throw CloudTrustV2.Failure.pending }
+            switch try await account.mode() {
+            case .legacy: syncEnrollment = .legacy; return provider
+            case .waitingForProtected: throw CloudTrustV2.Failure.pending
+            case .simple: break
+            }
+        }
+        syncEnrollment = .simple
+        return try await openSimpleContent(drive)
+    }
+
     func loadCloudSettingsBackups() async throws -> [SettingsBackupRecord] {
         guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy,
-              let transport = provider as? any SettingsBackupTransport else {
+              let provider else {
             throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена."))
         }
         settingsCloudBusy = true
-        defer { settingsCloudBusy = false; recordGoogleRecoveryState() }
-        if provider is GoogleDriveProvider {
-            try await auth.ensureAccountBinding()
-            try await verifyFolderTrust()
-        }
+        defer { settingsCloudBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
+        let backupProvider = try await cloudBackupProvider(provider)
+        guard let transport = backupProvider as? any SettingsBackupTransport else { throw HistoryError.invalidOperation }
         let generation = auth.generation
         let location = driveLocation
         let legacy = try await transport.settingsBackups()
@@ -3061,15 +3495,13 @@ import UniformTypeIdentifiers
     }
     func downloadCloudSettingsBackup(_ record: SettingsBackupRecord) async throws -> Data {
         guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy,
-              let transport = provider as? any SettingsBackupTransport else {
+              let provider else {
             throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена."))
         }
         settingsCloudBusy = true
-        defer { settingsCloudBusy = false; recordGoogleRecoveryState() }
-        if provider is GoogleDriveProvider {
-            try await auth.ensureAccountBinding()
-            try await verifyFolderTrust()
-        }
+        defer { settingsCloudBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
+        let backupProvider = try await cloudBackupProvider(provider)
+        guard let transport = backupProvider as? any SettingsBackupTransport else { throw HistoryError.invalidOperation }
         if ProtectedCloudBackups.contains(record.id) {
             guard let protected = try configuredProtectedConnection() else { throw HistoryError.invalidOperation }
             let copy = try await protected.readSettingsBackup(record)
@@ -3086,20 +3518,21 @@ import UniformTypeIdentifiers
             _ = try SettingsSnapshot.decode(data)
             return data
         }
-        guard let automatic = provider as? any AutomaticSyncProvider else {
+        guard let automatic = backupProvider as? any AutomaticSyncProvider else {
             throw HistoryError.invalidOperation
         }
-        let cloud = try await prepareCloud(for: automatic, allowPublishing: false)
+        let cloud: CloudVault
+        if syncEnrollment == .simple, let drive = provider as? GoogleDriveProvider {
+            cloud = try await accountSync(for: drive).cipher(publish: false)
+        } else { cloud = try await prepareCloud(for: automatic, allowPublishing: false) }
         return try CloudSettingsBackup.open(data, name: record.name, cipher: cloud)
     }
     func listCloudArchives() async throws -> [CloudArchiveCopy] {
-        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let provider else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
         archiveBusy = true
-        defer { archiveBusy = false; recordGoogleRecoveryState() }
-        if provider is GoogleDriveProvider {
-            try await auth.ensureAccountBinding()
-            try await verifyFolderTrust()
-        }
+        defer { archiveBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
+        let backupProvider = try await cloudBackupProvider(provider)
+        guard let transport = backupProvider as? any ArchiveCloudTransport else { throw HistoryError.invalidOperation }
         var skipped = 0
         let generation = auth.generation
         let location = driveLocation
@@ -3113,15 +3546,13 @@ import UniformTypeIdentifiers
         return copies.sorted { $0.index.createdAt > $1.index.createdAt }
     }
     func saveArchiveToDrive(password: String? = nil) async throws {
-        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let provider else { throw LentaError.message(L10n.tr("Подключите Google Drive и дождитесь завершения обмена.")) }
         let recovery = try password ?? secrets.get("archive-recovery-password").flatMap { String(data:$0,encoding:.utf8) }
         guard let recovery else { throw LentaError.message(L10n.tr("Сначала задайте пароль восстановления полной копии.")) }
         archiveBusy = true
-        defer { archiveBusy = false; recordGoogleRecoveryState() }
-        if provider is GoogleDriveProvider {
-            try await auth.ensureAccountBinding()
-            try await verifyFolderTrust()
-        }
+        defer { archiveBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
+        let backupProvider = try await cloudBackupProvider(provider)
+        guard let transport = backupProvider as? any ArchiveCloudTransport else { throw HistoryError.invalidOperation }
         guard canUseGoogleDrive, !settingsCloudBusy, !syncing, !changingDriveLocation else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
         lastArchiveAttempt = Date()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LentaBackup-"+UUID().uuidString)
@@ -3130,7 +3561,12 @@ import UniformTypeIdentifiers
         let file = directory.appendingPathComponent("history.lentabackup")
         let protected = try configuredProtectedConnection()
         if let protected { protectedSyncState = try await protected.synchronizeControls() }
-        try await writeArchive(to: file, password: recovery, protected: protected)
+        let conversion = try syncEnrollment == .simple ? enrollmentContext?.account.recordedConversion() : nil
+        try await writeArchive(to: file, password: recovery, protected: protected, simpleConversion: conversion)
+        if syncEnrollment == .simple, let drive = provider as? GoogleDriveProvider {
+            try await checkDriveRoute(drive)
+            try await verifySimpleAccess(drive, account: accountSync(for: drive), conversion: conversion)
+        }
         guard canUseGoogleDrive, !syncing, !changingDriveLocation, !settingsCloudBusy else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
         if let protected {
             try await protected.backups().uploadArchive(file: file, deviceID: deviceID, deviceName: deviceName) {
@@ -3143,17 +3579,15 @@ import UniformTypeIdentifiers
         lastArchiveBackup = Date(); UserDefaults.standard.set(lastArchiveBackup,forKey:"archive.backup.last")
     }
     func restoreCloudArchive(_ copy: CloudArchiveCopy, password: String) async throws {
-        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let transport = provider as? any ArchiveCloudTransport else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена с Google Drive.")) }
-        if provider is GoogleDriveProvider {
-            try await auth.ensureAccountBinding()
-            try await verifyFolderTrust()
-        }
-        guard canUseGoogleDrive, !archiveBusy, !settingsCloudBusy, !syncing, !changingDriveLocation else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
+        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, let provider else { throw LentaError.message(L10n.tr("Дождитесь завершения обмена с Google Drive.")) }
+        archiveBusy = true
+        defer { archiveBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
+        let backupProvider = try await cloudBackupProvider(provider)
+        guard let transport = backupProvider as? any ArchiveCloudTransport else { throw HistoryError.invalidOperation }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LentaBackup-"+UUID().uuidString)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-        defer { try? FileManager.default.removeItem(at:directory); archiveBusy = false; recordGoogleRecoveryState() }
+        defer { try? FileManager.default.removeItem(at:directory) }
         let isProtected = ProtectedCloudBackups.contains(copy.id)
-        archiveBusy = true
         archiveStatus = isProtected ? L10n.tr("Защищённая копия") + " · " + L10n.tr("Загрузка…")
             : L10n.tr("Скачиваем и проверяем полную копию…")
         let file = directory.appendingPathComponent("history.lentabackup")
@@ -3174,7 +3608,8 @@ import UniformTypeIdentifiers
         try await writeArchive(to: url, password: password)
     }
 
-    private func writeArchive(to url: URL, password: String, protected: ProtectedCloudSync? = nil) async throws {
+    private func writeArchive(to url: URL, password: String, protected: ProtectedCloudSync? = nil,
+                              simpleConversion: SimpleAccountSync.Conversion? = nil) async throws {
         // Keep the archive reservation across the entire operation, including
         // cloud account validation. Only the local queue may run while we drain
         // accepted edits before taking the immutable backup snapshot.
@@ -3192,6 +3627,14 @@ import UniformTypeIdentifiers
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try slice.canonicalSourceData(for: deviceID),
                                        settings: try protected.settingsProjection(model: self).data(),
                                        devices: try JSONEncoder().encode([SyncDevice(id: deviceID, name: deviceName)]))
+        } else if let simpleConversion {
+            guard let session else { throw HistoryError.invalidOperation }
+            let eligible = try simpleHistoryFilter(session, conversion: simpleConversion)
+            let catalog = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
+            operations = session.replica.operations.values.filter { eligible($0, []) }
+            manifest = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
+                                       settings: try SettingsSnapshot(model: self).data(),
+                                       devices: try JSONEncoder().encode(knownDevices))
         } else {
             operations = Array(replica.operations.values)
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try JSONEncoder().encode(collectionCatalog),

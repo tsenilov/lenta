@@ -137,6 +137,10 @@ import CryptoKit
     func pairing(with other: Device) throws -> Pairing {
         let profile = try active()
         try validateNew(other, in: profile)
+        return try pairing(with: other, profile: profile)
+    }
+
+    private func pairing(with other: Device, profile: Profile) throws -> Pairing {
         let own = try profile.device
         let fingerprint = try fingerprint(own, other, profile)
         let grant = try wrap(fingerprint, to: other, profile: profile, info: fingerprint)
@@ -157,17 +161,10 @@ import CryptoKit
     private func validatedApproval(_ device: Device, request: Data, confirmedFingerprint: Data) throws -> Profile {
         var profile = try active()
         try validateNew(device, in: profile)
-        let own = try profile.device
-        let binding = try fingerprint(own, device, profile)
-        guard (146...250_000).contains(request.count), binding == confirmedFingerprint else { throw Failure.invalid }
-        let payload = Data(request.dropFirst(64))
-        try verify(Data(request.prefix(64)), bytes: binding + payload, signer: device)
-        let grant = Grant(recipient: own.id, encapsulation: Data(payload.prefix(32)), sealed: Data(payload.dropFirst(32).prefix(48)))
-        guard try unwrap(grant, from: device, profile: profile, info: binding) == binding else { throw Failure.invalid }
+        let retired = try verifiedRetirements(device, request: request, confirmedFingerprint: confirmedFingerprint,
+                                              profile: profile)
         // Carry signed tombstones forward during pairing. A conflict with an
         // approved device must be explicitly resolved locally before pairing.
-        let retired = try JSONDecoder().decode([Device].self, from: Data(payload.dropFirst(80)))
-        guard retired.count <= 1024 else { throw Failure.limit }
         for item in retired where !profile.retired.contains(item) {
             try validateNew(item, in: profile)
             profile.retired.append(item)
@@ -176,6 +173,36 @@ import CryptoKit
         profile.trusted.append(device)
         profile.knownSources.append(device)
         return profile
+    }
+
+    private func verifiedRetirements(_ device: Device, request: Data, confirmedFingerprint: Data,
+                                     profile: Profile) throws -> [Device] {
+        let own = try profile.device
+        let binding = try fingerprint(own, device, profile)
+        guard (146...250_000).contains(request.count), binding == confirmedFingerprint else { throw Failure.invalid }
+        let payload = Data(request.dropFirst(64))
+        try verify(Data(request.prefix(64)), bytes: binding + payload, signer: device)
+        let grant = Grant(recipient: own.id, encapsulation: Data(payload.prefix(32)), sealed: Data(payload.dropFirst(32).prefix(48)))
+        guard try unwrap(grant, from: device, profile: profile, info: binding) == binding else { throw Failure.invalid }
+        let retired = try JSONDecoder().decode([Device].self, from: Data(payload.dropFirst(80)))
+        guard retired.count <= 1024 else { throw Failure.limit }
+        return retired
+    }
+
+    /// A stalled guest can prove possession again. This never approves a new
+    /// key, processes a removal or changes the issuer's trust generation.
+    func enrollmentPairing(with device: Device, request: Data) throws -> Pairing {
+        let profile = try active()
+        if profile.trusted.contains(device) {
+            let pair = try pairing(with: device, profile: profile)
+            let retired = try verifiedRetirements(device, request: request, confirmedFingerprint: pair.fingerprint,
+                                                  profile: profile)
+            guard retired.isEmpty else { throw Failure.invalid }
+            return pair
+        }
+        let pair = try pairing(with: device)
+        try checkApproval(device, request: request, confirmedFingerprint: pair.fingerprint)
+        return pair
     }
 
     @discardableResult
@@ -268,8 +295,40 @@ import CryptoKit
                          purpose.rawValue, sender.id.base64EncodedString(), String(generation)])
     }
 
-    private func scope(_ profile: Profile) -> Data {
-        Self.digest(location + Data(profile.group.uuidString.utf8))
+    private func scope(_ profile: Profile) -> Data { scope(group: profile.group) }
+
+    private func scope(group: UUID) -> Data {
+        Self.digest(location + Data(group.uuidString.utf8))
+    }
+
+    func enrollmentScope(group: UUID) -> String {
+        scope(group: group).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // Only the signed rendezvous metadata uses this domain. Addressed requests
+    // must independently pass checkApproval, including recipient key possession.
+    private func enrollmentMessage(_ data: Data) -> Data {
+        Data("org.lenta.enrollment/v1".utf8) + location + data
+    }
+
+    func signEnrollment(_ data: Data) throws -> Data {
+        try active().signer.signature(for: enrollmentMessage(data))
+    }
+
+    func verifyEnrollment(_ signature: Data, data: Data, sender: Device) throws {
+        try sender.validate()
+        try verify(signature, bytes: enrollmentMessage(data), signer: sender)
+    }
+
+    /// The local activation journal contains the already verified staging
+    /// profile. Never replace an existing identity, even after an interrupted join.
+    func installEnrollment(_ enrollment: ProtectedPairing.Enrollment, group: UUID, device: String) throws -> Status {
+        guard try load() == nil else { throw Failure.stale }
+        let profile = try JSONDecoder().decode(Profile.self, from: enrollment.profile)
+        guard profile.group == group, profile.historyDeviceID == device, profile.generation == 2,
+              profile.trusted == [enrollment.issuer], profile.knownSources == profile.trusted,
+              profile.previousGroups.isEmpty, profile.removals.isEmpty else { throw Failure.invalid }
+        return try save(profile)
     }
 
     private func validateNew(_ device: Device, in profile: Profile) throws {

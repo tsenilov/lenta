@@ -338,15 +338,19 @@ When you update Lenta, an existing connection with valid authorization continues
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
-Local features work without Google. To sync, name the Mac and connect the same
-Google account on each device. On first enrollment, keep the new Mac and at least
-one already connected Mac online together. Compare and approve pairing codes on both Macs for both hidden storage and manually selected folders.
-**History** is this Mac's history; favorites are shared; other Macs appear as
-separate histories.
+On a fresh connection, signing into the same Google account starts ordinary
+sync in Lenta’s private application folder. The first Mac can be offline when
+another Mac connects. **History** shows this Mac’s copies. Other Macs have
+separate histories and favorites are shared.
+
+**Lenta devices** shows enrolled Macs and their last exchange. Choose
+**Disconnect** to stop that enrollment. The selected Mac stops exchanging data
+when it next checks Drive. Its saved history stays on that Mac. Signing in again
+explicitly can register it again. Google account access is managed in Google.
 
 ### Shared settings across all Macs
 
-This switch under **Settings → Sync** is on by default. Connect the Mac with your preferred settings first and let it sync. When you sign in on another Mac, Lenta applies the shared profile after the Macs exchange keys. The first Mac creates the profile if none exists. Older settings backups remain available for manual restore.
+This switch under **Settings → Sync** is on by default. Connect the Mac with your preferred settings first and let it sync. When you sign in on another Mac, Lenta applies the shared profile after connecting to the selected sync mode. The first Mac creates the profile if none exists. Older settings backups remain available for manual restore.
 
 Turn the switch off on any Mac to keep its current settings and customize it independently. History and collections continue to sync. You can also switch sharing off before signing in. Turning it back on loads the Drive profile first.
 
@@ -358,11 +362,28 @@ Turn the switch off on any Mac to keep its current settings and customize it ind
 
 The sidebar uses a clock for waiting, circular arrows for syncing, and a triangle for errors. The number beside the up arrow shows how many changes are waiting to upload. A checkmark appears when the exchange finishes. If Lenta reports incomplete sign-out, check the connection after restarting. Your local history and favorites stay on the Mac.
 
-Open **Protected sync** to manage device access. Choose **Create protected group** on the first Mac only. On each additional Mac, choose **Join group** and enter the group code from the first Mac. Use the same Google account and Drive folder. Wait for the first Mac to sync before joining. Creating or joining a group stops the previous sync on that Mac. The group shares each Mac’s new items after it joins. Previously saved history stays on that Mac. **Waiting for another Mac** means another device needs to join the group and confirm pairing. After revoking access, Lenta shows which remaining Macs still need to confirm the key change.
+### Optional protected sync
 
-The Mac name, folder selection and device storage are available directly on the Sync page. The default is hidden **appDataFolder**, outside My Drive. Choose **Connect and choose a folder…** at first connection or **Sync a specific folder…**
-later to select a normal folder. Google grants separate limited folder access;
-Lenta checks that it belongs to the same account. Full-Drive access is not requested.
+Choose **Turn on protection…** to make access depend on approval by a trusted
+Mac. Existing protected groups keep their keys and mode after updating.
+
+On an approved Mac choose **Invite a Mac**. On the new Mac sign into the same
+Google account and look for the invitation. Compare the verification value
+shown on both screens. Confirm on the host and finish on the new Mac before the
+invitation expires. A group with several Macs still uses a separate trust
+relationship for each sender. The older group-code flow remains available for
+older clients and manually selected folders.
+
+To return to ordinary sync in private Drive storage, choose **Switch to ordinary
+sync…** and confirm the change. New entries from this Mac use account-based
+access. Existing protected entries stay on their devices and in the protected
+stream. Other Macs in the group can choose the switch on their own settings
+pages. The same group can be used again if you re-enable protection on this Mac.
+
+The Sync page also shows the Mac name and device storage. Ordinary sync uses the
+hidden **appDataFolder**, outside My Drive. Existing manually selected folders
+keep their current connection. If you choose a folder during initial setup,
+Google grants limited access to that folder.
 
 Before moving storage, quit Lenta on the other Macs. Lenta copies and verifies its
 files before changing location, preserving originals and refusing conflicting
@@ -371,7 +392,7 @@ and access to the same chosen folder; use the offered join-folder button.
 
 The archive is bound to its Google account. Switching to another
 account is blocked; isolated work/personal profiles are not implemented.
-After an update, previously connected Macs may need approval in hidden storage. Changing folders requires separate approval. See the [security model](../SECURITY.md).
+Existing manually approved connections retain their mode until you choose a different one. Changing folders requires separate approval. See the [security model](../SECURITY.md).
 
 If authorization expires, Lenta tries refreshing access automatically. When sign-in
 is required, use the recovery button in Settings or open Google Drive settings from

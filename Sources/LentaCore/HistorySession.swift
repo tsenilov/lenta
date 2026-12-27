@@ -437,6 +437,12 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
 
     public func synchronize(with provider: any SyncProvider, transportCipher: (any EnvelopeCipher)? = nil,
                             beforeUpload: @MainActor () async throws -> Void = {}) async throws -> SyncReport {
+        try await synchronize(with: provider, transportCipher: transportCipher, uploadAllowed: nil, beforeUpload: beforeUpload)
+    }
+
+    package func synchronize(with provider: any SyncProvider, transportCipher: (any EnvelopeCipher)?,
+                             uploadAllowed: ((HistoryOperation, Set<UUID>) -> Bool)?,
+                             beforeUpload: @MainActor () async throws -> Void) async throws -> SyncReport {
         try Task.checkCancellation()
         let transport = transportCipher ?? cipher
         guard !syncing else { throw HistoryError.syncInProgress }
@@ -550,12 +556,19 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         // Only this revision's purges will have their markers in the upload
         // snapshot below. A purge created during an awaited upload is pending;
         // it must not authorize cloud deletion before its marker is durable.
-        let cleanupIDs = replica.purgedOperationIDs
+        let cleanupIDs: Set<UUID>
+        if let uploadAllowed {
+            cleanupIDs = Set(replica.operations.values.flatMap { operation -> [UUID] in
+                guard remoteIDs.contains(operation.id) || uploadAllowed(operation, remoteIDs), case .purge(let ids) = operation.change
+                else { return [] }
+                return ids
+            })
+        } else { cleanupIDs = replica.purgedOperationIDs }
         var obsolete = Set<UUID>()
         var uploads: [HistoryOperation] = []
         for operation in replica.operations.values {
             if !remoteIDs.contains(operation.id) {
-                if !superseded(operation) { uploads.append(operation) }
+                if uploadAllowed?(operation, remoteIDs) != false, !superseded(operation) { uploads.append(operation) }
             } else if compactJournal, obsolete.count < 100, superseded(operation) {
                 // Bound maintenance requests per pass. Do not extend this set
                 // with changes arriving during the uploads below.
@@ -567,7 +580,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
             try Task.checkCancellation()
             // A user can purge an item while a previous upload is suspended.
             // Never resurrect its payload from this earlier snapshot.
-            guard replica.operations[operation.id] != nil else { continue }
+            guard replica.operations[operation.id] != nil, uploadAllowed?(operation, remoteIDs) != false else { continue }
             let encrypted: Data
             if case .insert(let content) = operation.change, content.payloadBytes > 262144 {
                 encrypted = try await Task.detached(priority: .utility) { try OperationCodec.encode(operation, cipher: transport) }.value
@@ -598,6 +611,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         // Count current operations after all transfers, including changes made during sync.
         var pending = 0
         for operation in replica.operations.values where !remoteIDs.contains(operation.id) && !superseded(operation) {
+            guard uploadAllowed?(operation, remoteIDs) != false else { continue }
             pending += 1
         }
         if pending == 0, uploaded == 0, obsolete.isEmpty, journalCount == objects.count,

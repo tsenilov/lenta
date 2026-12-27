@@ -1,10 +1,8 @@
-Lenta 0.5.48 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.49 · macOS 14+ · Apple Silicon and Intel
 
-• The Google Drive indicator shows pending uploads and when another Mac needs to join. The checkmark appears when syncing finishes.
-• Lenta checks that a protected group exists in the Google Drive folder before switching how this Mac syncs. Creating a separate group requires confirmation.
-• Settings explain what protected cloud backups contain and what recovery requires. Settings search leads to specific controls and actions.
-• App exclusions and mouse profiles are easier to add. Backup files and cloud actions are grouped separately, with longer explanations in contextual help.
-• Quick Search checks both keyboard layouts in a single pass and gives matches in the typed layout priority.
-• Protected sync backs off while the group is waiting for another Mac. Scroll bars avoid unnecessary updates when the shelf refreshes.
+• New ordinary sync connections start with Google sign-in. Settings shows the Macs using Lenta and lets you disconnect one at a time.
+• Protected groups keep their keys on upgrade. In private Drive storage you can invite a Mac with visual confirmation or explicitly switch a Mac back to ordinary sync for new items.
+• The shelf puts its current shortcuts under a keyboard button. Sync status, update restart notices and backup labels are easier to read in Settings.
+• Protected sync counts pending operations without first building an array while it waits for a second Mac.
 
-This build is not signed with an Apple Developer ID or notarized. macOS may ask for confirmation on first launch. Sparkle verifies in-app updates.
+macOS may ask for confirmation on first launch. Sparkle verifies in-app updates.
