@@ -224,6 +224,13 @@ struct SidebarDestination: View {
     }
 }
 
+/// Hosted cards can keep their visual tree while the parent replaces its actions.
+/// Each native target owns a separate coordinator for the lifetime of the view.
+@MainActor final class CardButtonActions {
+    var favorite: () -> Void = {}
+    var preview: () -> Void = {}
+}
+
 /// The native destination is an ancestor of the hosted card, so its SwiftUI
 /// gestures, star button and context menu keep receiving their normal events.
 struct CardReorderTarget<Content: View>: View {
@@ -238,11 +245,12 @@ struct CardReorderTarget<Content: View>: View {
     var externalDrag: (() -> [NSPasteboardItem]?)? = nil
     var groupedDrag: () -> Bool = { false }
     var click: () -> Void = {}
-    @ViewBuilder let content: () -> Content
+    var favorite: () -> Void = {}
+    @ViewBuilder let content: (CardButtonActions) -> Content
     @State private var insertion: Bool?
     var body: some View {
         NativeCardReorderTarget(enabled: enabled, target: target, receive: receive, receivePositioned: receivePositioned,
-            insertionChanged: { insertion = $0 }, preview: preview, externalDrag: externalDrag, groupedDrag: groupedDrag, click: click, content: content)
+            insertionChanged: { insertion = $0 }, preview: preview, externalDrag: externalDrag, groupedDrag: groupedDrag, click: click, favorite: favorite, content: content)
             .frame(width: cardWidth, height: cardHeight).padding(.leading, insertion == false ? 10 : 0).padding(.trailing, insertion == true ? 10 : 0)
             .overlay(alignment: insertion == true ? .trailing : .leading) {
                 if insertion != nil {
@@ -261,12 +269,16 @@ private struct NativeCardReorderTarget<Content: View>: NSViewRepresentable {
     let externalDrag: (() -> [NSPasteboardItem]?)?
     let groupedDrag: () -> Bool
     let click: () -> Void
-    @ViewBuilder let content: () -> Content
+    var favorite: () -> Void = {}
+    @ViewBuilder let content: (CardButtonActions) -> Content
+    func makeCoordinator() -> CardButtonActions { CardButtonActions() }
     func makeNSView(context: Context) -> CardReorderContainer<Content> {
-        let view = CardReorderContainer(content: content()); configure(view); return view
+        let view = CardReorderContainer(content: content(context.coordinator)); configure(view, context.coordinator); return view
     }
-    func updateNSView(_ view: CardReorderContainer<Content>, context: Context) { view.host.rootView = content(); configure(view) }
-    private func configure(_ view: CardReorderContainer<Content>) {
+    func updateNSView(_ view: CardReorderContainer<Content>, context: Context) { configure(view, context.coordinator); view.host.rootView = content(context.coordinator) }
+    private func configure(_ view: CardReorderContainer<Content>, _ actions: CardButtonActions) {
+        actions.favorite = favorite
+        actions.preview = preview
         view.canReceive = { enabled && !$0.contains(target) }; view.receive = receive
         view.receivePositioned = receivePositioned; view.insertionChanged = insertionChanged
         view.preview = preview; view.externalDrag = externalDrag; view.groupedDrag = groupedDrag; view.click = click

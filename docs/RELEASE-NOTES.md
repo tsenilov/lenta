@@ -1,7 +1,8 @@
-Lenta 0.5.53 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.54 · macOS 14+ · Apple Silicon and Intel
 
-• When browsing filtered search results, Lenta avoids repeatedly scanning large lists of images waiting for text recognition.
-• Sync settings now show the action beside the status when space allows. The last sync time for this Mac appears only once.
-• When you exclude an app and request permanent deletion of a card, Lenta warns you if deletion fails. A card that changed in the meantime is preserved.
+• When a section has no matches, choose Search everywhere to keep your query and filters.
+• Lenta hides history, Quick Search and preview when your Mac or display sleeps or you switch users. Reopen the panel to resume an unfinished edit.
+• When offline, Sync settings explain that Lenta will retry automatically. Choose Retry to try immediately.
+• Lenta redraws fewer cards as you move between them and checks the screen layout less often as the pointer moves.
 
 macOS may ask for confirmation on first launch. Sparkle verifies in-app updates.

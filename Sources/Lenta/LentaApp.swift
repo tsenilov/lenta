@@ -318,8 +318,17 @@ final class ClipboardPanel: NSPanel {
             self.panel.setFrame(frame, display: true)
         }
         if Self.smokeOutput == nil {
+            for event in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                          NSWorkspace.sessionDidResignActiveNotification] {
+                NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(hidePrivateWindows(_:)),
+                                                                 name: event, object: nil)
+            }
+            // Locking without sleep need not switch sessions. This supplementary
+            // signal is best effort. Never trust its payload or use it to reveal UI.
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(hidePrivateWindows(_:)),
+                name: Notification.Name("com.apple.screenIsLocked"), object: nil, suspensionBehavior: .deliverImmediately)
             cornerMonitor.show = { [weak self] in
-                guard let self, !self.panel.isVisible, self.settingsWindow?.isVisible != true,
+                guard let self, !self.panel.isVisible, !self.previewController.hasHiddenEdits, self.settingsWindow?.isVisible != true,
                       NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.isVisible && $0.isKeyWindow }),
                       !NSApp.currentSystemPresentationOptions.contains(.fullScreen) else { return }
                 self.showPanel()
@@ -676,7 +685,26 @@ final class ClipboardPanel: NSPanel {
     @objc private func pauseManually() { model.pauseRecording(until: nil) }
     @objc func pause() { model.toggleRecording() }
     @objc private func togglePreciseWheel() { model.mouse.temporarilyPrecise.toggle() }
+    @objc private func hidePrivateWindows(_ notification: Notification) {
+        cornerMonitor.resetVisit()
+        Self.hideClipboardWindows(panel: panel, search: quickSearch, preview: previewController)
+    }
+
+    static func hideClipboardWindows(panel: NSPanel, search: QuickSearchPanel, preview: QuickPreviewController) {
+        panel.orderOut(nil)
+        preview.hideForPrivacy()
+        // Keep a suspended search only while its target is needed to validate
+        // a manual paste from the unfinished draft.
+        if search.awaitingPreview && preview.hasHiddenEdits {
+            preview.registerCloseHandler { [weak search] in search?.dismiss() }
+        } else {
+            search.dismiss()
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         cornerMonitor.stop()
         model.mouse.stopForTermination()
     }
@@ -1275,10 +1303,11 @@ struct ClipboardView: View {
             catch { model.error = error.localizedDescription; return nil }
         }, groupedDrag: { model.marked.contains(clip.id) && model.marked.count > 1 }, click: {
             model.selectCard(clip.id,modifiers:NSEvent.modifierFlags); searchFocused = false
-        }) {
+        }, favorite: { model.requestToggleFavorite(clip.id) }) { actions in
         ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
-                                        pinned: model.isPinned(clip.id), favorite: { model.requestToggleFavorite(clip.id) }, preview: preview, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil,
+                                        pinned: model.isPinned(clip.id), actions: actions, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil,
                                         nextInQueue: model.nextMarkedCardID == clip.id, searchQuery: model.highlightQuery(for: clip), recognized: model.textIndex.enabled ? model.textIndex.entries[clip.id] : nil)
+                                        .equatable()
                                         .clipped()
                                         .help(L10n.tr("Control + перетаскивание вверх скрывает Lenta и открывает поле под ней"))
                                         .onDrag { model.focusCard(clip.id); searchFocused = false; return ClipReference(id: clip.id).itemProvider(content: clip.content?.value) }
@@ -1430,8 +1459,11 @@ struct ClipboardView: View {
                     Button(L10n.tr("Искать по всем словам")) { model.setSearchAllWords(true) }
                 }
                 if model.filter.active { Button(L10n.tr("Сбросить фильтры")) { model.filter = ClipFilter() } }
-                if !model.query.isEmpty { Button(L10n.tr("Сбросить поиск")) { model.query = "" } }
-                else if !model.filter.active, let rule = model.activeRule {
+                if model.sectionSearch != nil && model.hasPanelSearch {
+                    Button(L10n.tr("Искать везде")) { model.searchCurrentSection(false) }
+                } else if !model.query.isEmpty {
+                    Button(L10n.tr("Сбросить поиск")) { model.query = "" }
+                } else if !model.filter.active, let rule = model.activeRule {
                     Button(L10n.tr("Изменить условия…")) { model.editingRule = rule }
                 }
             } else if model.section == "История" {
@@ -1501,7 +1533,22 @@ struct ClipboardView: View {
     }
 }
 
-struct ClipCard: View {
+struct ClipCard: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.actions === rhs.actions && lhs.selected == rhs.selected &&
+        lhs.index == rhs.index && lhs.theme == rhs.theme && lhs.cardWidth == rhs.cardWidth &&
+        lhs.pinned == rhs.pinned && lhs.nextInQueue == rhs.nextInQueue &&
+        lhs.collectionColor == rhs.collectionColor && lhs.collectionLabel == rhs.collectionLabel &&
+        lhs.originLabel == rhs.originLabel && lhs.slotHint == rhs.slotHint &&
+        lhs.searchQuery == rhs.searchQuery &&
+        lhs.recognized?.fingerprint == rhs.recognized?.fingerprint &&
+        lhs.recognized?.formatVersion == rhs.recognized?.formatVersion &&
+        lhs.recognized?.text == rhs.recognized?.text &&
+        lhs.clip.id == rhs.clip.id && lhs.clip.favorite == rhs.clip.favorite &&
+        lhs.clip.title == rhs.clip.title && lhs.clip.collection == rhs.clip.collection &&
+        lhs.clip.touched == rhs.clip.touched && lhs.clip.content == rhs.clip.content
+    }
+
     // The native drag target hosts every card in its own SwiftUI tree.
     var theme: LentaTheme = .system
     @Environment(\.colorScheme) private var scheme
@@ -1513,8 +1560,7 @@ struct ClipCard: View {
     var collectionColor: Color = .purple
     var collectionLabel: String? = nil
     var pinned = false
-    let favorite: () -> Void
-    var preview: () -> Void = {}
+    let actions: CardButtonActions
     var slotHint: String? = nil
     var cardWidth: CGFloat = 218
     var originLabel: String? = nil
@@ -1543,11 +1589,11 @@ struct ClipCard: View {
                         .help(L10n.tr("Коллекция: {0}", arguments: [String(describing: name)])).accessibilityLabel(L10n.tr("Коллекция: {0}", arguments: [String(describing: name)]))
                 }
                 if hovered || cardWidth >= 180 {
-                    Button(action: preview) { Image(systemName: "magnifyingglass") }
+                    Button(action: { actions.preview() }) { Image(systemName: "magnifyingglass") }
                         .buttonStyle(.plain).help(L10n.tr("Быстрый просмотр"))
                         .accessibilityLabel(L10n.tr("Быстрый просмотр"))
                 }
-                Button(action: favorite) {
+                Button(action: { actions.favorite() }) {
                     Image(systemName: clip.isFavorite ? "star.fill" : "star")
                         .foregroundStyle(clip.isFavorite ? Color.orange : Color.secondary)
                 }

@@ -9,6 +9,19 @@ import LentaCore
     private var onClose: (() -> Void)?
     private var currentDraft: PreviewTextDraft?
 
+    var hasHiddenEdits: Bool { window?.isVisible == false && currentDraft?.hasChanges == true }
+
+    /// Never restore another window from this dismissal. Keep only a draft
+    /// that would lose work if closed, including an in-flight save or IME edit.
+    func hideForPrivacy() {
+        onClose = nil
+        guard let window else { return }
+        (window as? QuickPreviewWindow)?.afterClose = nil
+        let preserve = currentDraft?.hasChanges == true
+        window.orderOut(nil)
+        if !preserve && window.contentView != nil { window.close() }
+    }
+
     /// A global shortcut must not replace an unfinished edit or its paste target.
     func resumeEditedDraft() -> Bool {
         guard let window, currentDraft?.hasChanges == true else { return false }

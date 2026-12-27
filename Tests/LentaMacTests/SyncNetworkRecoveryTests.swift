@@ -78,6 +78,40 @@ import LentaCore
         XCTAssertLessThanOrEqual(model.syncDelay, 20)
     }
 
+    func testOfflineRetryCopyYieldsToWarningsAndClearsAfterManualRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "mac", updateChannelEnabled: false)
+        let drive = RecoveryDrive()
+        model.provider = drive
+        model.auth.connected = true
+        let view = PreferencesView(model: model, auth: model.auth)
+        drive.offline = true
+        await model.synchronize()
+        XCTAssertEqual(view.driveBadge, .offline)
+        XCTAssertEqual(view.driveStatusText(.offline), L10n.tr("Нет сети. Повторим автоматически"))
+        XCTAssertEqual(view.driveSyncActionTitle, L10n.tr("Повторить"))
+
+        model.migrationStatus = "Migration pending"
+        XCTAssertEqual(view.driveStatusText(.offline), SidebarSyncBadge.offline.accessibilityValue)
+        XCTAssertEqual(view.driveSyncActionTitle, L10n.tr("Синхронизировать сейчас"))
+        model.migrationStatus = ""
+        model.auth.signingIn = true
+        XCTAssertNil(view.driveBadge)
+        model.auth.signingIn = false
+
+        drive.offline = false
+        await model.synchronize()
+        XCTAssertFalse(model.syncWaitingForNetwork)
+        XCTAssertEqual(view.driveSyncActionTitle, L10n.tr("Синхронизировать сейчас"))
+        XCTAssertFalse(model.syncFailed)
+        model.syncSummary = "Fixture error"
+        model.syncFailed = true
+        XCTAssertEqual(view.driveBadge, .failed)
+        XCTAssertEqual(view.driveStatusText(.failed), "Fixture error")
+    }
+
     func testOneRecoveryPollPreservesBackoffAndLocalEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

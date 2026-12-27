@@ -61,11 +61,27 @@ struct CornerVisit {
     }
 }
 
+/// Only the geometry is cached. Keys, pressed buttons and the pointer are
+/// sampled on each event, and a pending visit must still match a live screen.
+@MainActor struct CornerScreens {
+    private var frames: [CGRect]?
+
+    mutating func invalidate() { frames = nil }
+
+    mutating func frame(at point: CGPoint, corner: HotCorner, refresh: Bool = false,
+                        load: () -> [CGRect] = { NSScreen.screens.map(\.frame) }) -> CGRect? {
+        guard corner != .off else { return nil }
+        if refresh || frames == nil || frames?.isEmpty == true { frames = load() }
+        return frames?.first { corner.hit(point, in: $0) }
+    }
+}
+
 @MainActor final class HotCornerMonitor {
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var dwell: Task<Void, Never>?
     private var visit = CornerVisit()
+    private var screens = CornerScreens()
     private weak var model: AppModel?
     var show: (() -> Void)?
 
@@ -84,21 +100,24 @@ struct CornerVisit {
         }) { monitors.append(local) }
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
-                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+                     NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.activeSpaceDidChangeNotification,
+                     NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification] {
             observers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.leave() }
+                MainActor.assumeIsolated { self?.resetVisit() }
             })
         }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.leave() }
+            MainActor.assumeIsolated { self?.resetVisit() }
         })
     }
 
     func stop() {
-        leave()
+        resetVisit()
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
+        model = nil
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             NotificationCenter.default.removeObserver(observer)
@@ -106,17 +125,17 @@ struct CornerVisit {
         observers.removeAll()
     }
 
-    private func leave() {
+    func resetVisit() {
+        screens.invalidate()
         dwell?.cancel()
         dwell = nil
         visit = CornerVisit()
     }
 
-    private func currentFrame() -> CGRect? {
+    private func currentFrame(refresh: Bool = false) -> CGRect? {
         guard let model, NSEvent.pressedMouseButtons == 0,
               !model.cornerOption || NSEvent.modifierFlags.contains(.option) else { return nil }
-        let point = NSEvent.mouseLocation
-        return NSScreen.screens.first { model.hotCorner.hit(point, in: $0.frame) }?.frame
+        return screens.frame(at: NSEvent.mouseLocation, corner: model.hotCorner, refresh: refresh)
     }
 
     private func moved() {
@@ -128,7 +147,7 @@ struct CornerVisit {
         let delay = model.cornerDelay
         dwell = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-            guard let self, self.currentFrame() == frame,
+            guard let self, self.currentFrame(refresh: true) == frame,
                   let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                   session[kCGSessionOnConsoleKey as String] as? Bool == true,
                   session[kCGSessionLoginDoneKey as String] as? Bool == true,

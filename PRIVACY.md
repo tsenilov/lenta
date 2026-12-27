@@ -7,6 +7,12 @@ of clipboard contents or crashes.
 
 ## On your Mac
 
+Lenta hides the history panel, Quick Search and preview when the display or
+Mac sleeps or your session becomes inactive. It also hides them if it receives
+a screen lock notification. This signal is not guaranteed on every lock.
+An unfinished preview edit stays in memory for you to resume manually.
+Hiding windows leaves clipboard recording settings unchanged.
+
 The journal and local secrets are encrypted with AES-256-GCM in
 `~/Library/Application Support/Lenta/Local`. The master key is stored locally with
 0600 permissions in a 0700 directory. Lenta does not use iCloud or Keychain.

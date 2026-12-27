@@ -51,6 +51,12 @@ private final class DeferredPausedCopy: NSObject, NSPasteboardItemDataProvider {
         model.library.visible.compactMap { $0.content?.value.text }
     }
 
+    func testOneTimeCodesRemainVisible() {
+        for text in ["019238", "Одноразовый код 019238", "Your verification code is 019238"] {
+            XCTAssertFalse(ClipboardSecretFilter.shouldSkip([ClipItem(representations: [:], text: text)]))
+        }
+    }
+
     func testSecretFilterRecognizesOnlyStructuredText() {
         let payload = String(repeating: "X", count: 32)
         func skip(_ text: String) -> Bool {

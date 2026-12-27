@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.53 · build 73**
+**Lenta 0.5.54 · build 74**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -140,6 +140,8 @@ separate option described below.
 
 Live Text in the image preview stops when you turn it off or close the window. After an error, turn it off and on to retry.
 
+When your Mac or display sleeps or you switch users, Lenta hides history, Quick Search and preview. If you were editing text in preview, open the panel or Quick Search again to resume your draft. It stays in memory until you close the window or quit Lenta.
+
 ## 5. Favorites, collections and ordering
 
 After you automatically paste the same card twice, **Frequently pasted** appears
@@ -190,6 +192,8 @@ explicitly deleting a card; read the confirmation for the chosen action.
 ## 6. Search and filters
 
 In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. Before indexing recognized HTTP and HTTPS links in text, titles or OCR, Lenta removes usernames, passwords, queries and fragments. Hosts and paths remain visible. Long or ambiguous links may be omitted. The original card stays intact.
+
+If a search limited to a Mac, Favorites or a regular collection has no matches, choose **Search everywhere**. Lenta keeps the query, filters and word matching mode. Smart collection rules still apply.
 
 Press **⌘Y** in the main panel’s search field to preview the selected card. **Escape** returns to the query. In Quick Search, **⌘C** copies the card and closes the window without pasting. If part of the query is selected, it copies the selected text instead.
 
@@ -340,7 +344,7 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history stays available offline.
 
-Keep copying while offline. Lenta retries Drive sync when the network returns. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
+You can keep copying while offline. Sync settings show “Offline. We’ll retry automatically”. Lenta retries Drive sync when the network returns. Choose **Retry** to try immediately. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
@@ -479,9 +483,9 @@ If the encrypted journal cannot open, the temporary session keeps newly recogniz
 
 In Mouse settings, the main switch is under **Scrolling**. **Scroll Wheel Settings** contains reverse and smooth scrolling, the tuning sliders (enabled when smooth scrolling is on) and Defaults. App exclusions have their own section.
 On macOS 27.3 or later, wheel control uses the same grant as automatic paste. A per-app grant allows Lenta to reverse the wheel and smooth successive steps in the authorized foreground app. A system-wide grant allows additional smoothing frames for known recipients. If macOS denies wheel control, system scrolling continues. Use **Precise** for native wheel steps, an app profile for a different behavior, or the menu bar command to switch temporarily.
-**Defaults** turns on reverse and smooth scrolling and sets the minimum step to **33.6 pt**, speed to **2.70×** and smoothness to **4.35**. It leaves the main switch and exclusions unchanged. The previous complete default tuple is upgraded automatically. Custom
-values are preserved. Smoothness is now shown as a tuning value instead of
-milliseconds. When macOS allows additional wheel events, Lenta generates scrolling frames independently of its interface thread. Small pointer movements within the same window preserve momentum.
+New installations and **Defaults** use the **Balanced** profile with reverse and smooth scrolling on, a **24 pt** minimum step, **1×** speed and **2.0** smoothness. Resetting leaves the main switch, exclusions and app profiles unchanged. Updating preserves your existing tuning.
+
+When macOS allows additional wheel events, Lenta generates scrolling frames independently of its interface thread. Small pointer movements within the same window preserve momentum.
 The newer response/speed/minimum-step controls require acceptance on a physical
 mouse. Trackpad gestures, continuous events and Ctrl/Command-wheel pass through;
 some mouse drivers also emit continuous events and will be skipped. Avoid running

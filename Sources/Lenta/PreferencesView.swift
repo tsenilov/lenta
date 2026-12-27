@@ -243,10 +243,26 @@ struct PreferencesView: View {
         return SidebarSyncBadge(model: model)
     }
 
+    private var showsNetworkRetry: Bool {
+        model.syncWaitingForNetwork && !googleBusy && model.syncEnrollment != .waitingForProtected &&
+            compactDriveHeader && driveBadge == .offline
+    }
+
+    var driveSyncActionTitle: String {
+        if model.syncing { return L10n.tr("Обмен…") }
+        return showsNetworkRetry ? L10n.tr("Повторить") : L10n.tr("Синхронизировать сейчас")
+    }
+
+    func driveStatusText(_ badge: SidebarSyncBadge) -> String {
+        if model.syncFailed && !model.syncWaitingForNetwork { return model.syncSummary }
+        if badge == .offline && showsNetworkRetry { return L10n.tr("Нет сети. Повторим автоматически") }
+        return badge.accessibilityValue
+    }
+
     @ViewBuilder private var googleConnectionStatus: some View {
         if let badge = driveBadge {
             Label {
-                Text(model.syncFailed && !model.syncWaitingForNetwork ? model.syncSummary : badge.accessibilityValue)
+                Text(driveStatusText(badge))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             } icon: {
@@ -476,7 +492,7 @@ struct PreferencesView: View {
                 }.buttonStyle(.borderedProminent).disabled(googleBusy)
             } else {
                 Button { Task { await model.synchronize() } } label: {
-                    PreferenceActionLabel(title: model.syncing ? L10n.tr("Обмен…") : L10n.tr("Синхронизировать сейчас"))
+                    PreferenceActionLabel(title: driveSyncActionTitle)
                 }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
             }
         } else if auth.configured {

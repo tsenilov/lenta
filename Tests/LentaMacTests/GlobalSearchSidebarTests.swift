@@ -31,6 +31,31 @@ final class GlobalSearchSidebarTests: XCTestCase {
         try await exercise(AppModel(testDirectory: directory, pasteboard: board, deviceID: "word-search"))
     }
 
+    @MainActor func testEmptySectionExpandsWithoutResettingWordsOrFilters() async throws {
+        try await withWordSearch { model in
+            let target = UUID()
+            for (id, source) in [(target, "Tickets"), (UUID(), "Notes")] {
+                XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: "Berlin day pass 7842",
+                    source: source, deviceName: "Mac", fingerprint: id.uuidString)), clip: id))
+            }
+            model.openSection("Избранное")
+            model.query = "Berlin 7842"
+            model.searchCurrentSection(true)
+            model.filter.source = "Tickets"
+            model.setSearchAllWords(true)
+            XCTAssertTrue(model.clips.isEmpty)
+            XCTAssertNotNil(model.sectionSearch)
+
+            model.searchCurrentSection(false)
+            XCTAssertTrue(model.isGlobalSearch)
+            XCTAssertEqual(model.query, "Berlin 7842")
+            XCTAssertEqual(model.filter.source, "Tickets")
+            XCTAssertTrue(model.searchAllWords)
+            XCTAssertEqual(model.clips.map(\.id), [target])
+            XCTAssertEqual(model.selected, target)
+        }
+    }
+
     @MainActor func testAllWordsIsExplicitAndKeepsSmartRuleLiteral() async throws {
         try await withWordSearch { model in
             @MainActor func insert(_ text: String) -> UUID {
