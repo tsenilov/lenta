@@ -24,7 +24,7 @@ import XCTest
 
     func testActivePoll() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let mode = env["LENTA_POLL_MODE"], ["idle", "latency"].contains(mode),
+        guard let mode = env["LENTA_POLL_MODE"], ["idle", "paused", "latency"].contains(mode),
               let home = env["CFFIXED_USER_HOME"], home != env["HOME"],
               URL(fileURLWithPath: home).lastPathComponent.hasPrefix("lenta-poll.") else {
             throw XCTSkip("Requires isolated poll fixture")
@@ -54,10 +54,15 @@ import XCTest
         defer { model.beginTermination(); model.mouse.stopForTermination() }
         XCTAssertFalse(model.paused)
         XCTAssertEqual(model.excludedApps, allowedRules)
+        // Control for wakeups and energy attributable to the test host itself.
+        if mode == "paused" {
+            model.pauseRecording(until: nil)
+            XCTAssertTrue(model.paused)
+        }
         try await Task.sleep(for: .seconds(5))
         var fields: [String: Any] = ["mode": mode, "rules": rules, "label": label,
                                      "low_power": ProcessInfo.processInfo.isLowPowerModeEnabled]
-        if mode == "idle" {
+        if mode != "latency" {
             var timebase = mach_timebase_info_data_t()
             guard mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.denom > 0 else { throw POSIXError(.EIO) }
             let simulate = env["LENTA_MOUSE_SNAPSHOT"] == "1"
@@ -76,6 +81,12 @@ import XCTest
             } : nil
             timer?.tolerance = 0.5
             defer { timer?.invalidate() }
+            let center = NSWorkspace.shared.notificationCenter
+            var switches = 0
+            let observer = center.publisher(for: NSWorkspace.didActivateApplicationNotification)
+                .sink { _ in switches += 1 }
+            defer { observer.cancel() }
+            let initialReads = model.idleForegroundReads
             let start = ProcessInfo.processInfo.systemUptime
             let before = try snapshot()
             try await Task.sleep(for: .seconds(count))
@@ -85,7 +96,9 @@ import XCTest
             fields["snapshot_count"] = ticks
             fields["snapshot_builds"] = model.mouse.inputSnapshotBuilds
             fields["workspace_reads"] = model.mouse.workspaceReads
-            fields["idle_foreground_reads"] = model.idleForegroundReads
+            fields["idle_foreground_reads"] = model.idleForegroundReads - initialReads
+            fields["activation_count"] = switches
+            if mode == "paused" { XCTAssertEqual(initialReads, model.idleForegroundReads) }
             fields["seconds"] = ProcessInfo.processInfo.systemUptime - start
             let cpu = (after.ri_user_time - before.ri_user_time) + (after.ri_system_time - before.ri_system_time)
             fields["cpu_ms"] = Double(cpu) * Double(timebase.numer) / Double(timebase.denom) / 1e6

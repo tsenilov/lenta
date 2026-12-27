@@ -46,7 +46,11 @@ import LentaCore
     let indexed = PassthroughSubject<UUID, Never>()
     private(set) var entries: [UUID: Entry] = [:]
     // A failed request leaves its image unsearchable until a later retry succeeds.
-    private(set) var unindexedImageIDs: Set<UUID> = []
+    // The worker generation can stay the same as individual images finish.
+    private(set) var coverageRevision = 0
+    private(set) var unindexedImageIDs: Set<UUID> = [] {
+        didSet { coverageRevision += 1 }
+    }
     private let maxEntries: Int
     private let maxTextBytes: Int
     // A result may exceed the remaining space even below the byte ceiling.
@@ -227,7 +231,7 @@ import LentaCore
         pending = images.filter { entries[$0.id] == nil }; pendingCursor = 0
         let unindexed = Set(pending.map(\.id))
         let coverageChanged = unindexed != unindexedImageIDs
-        unindexedImageIDs = unindexed
+        if coverageChanged { unindexedImageIDs = unindexed }
         startWorker()
         if removedEntries { changed?(.reset) }
         else if coverageChanged { changed?(.coverage) }

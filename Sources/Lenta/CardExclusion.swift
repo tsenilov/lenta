@@ -50,7 +50,7 @@ extension AppModel {
         guard cardExclusion(for: suggestion.card, resolve: resolve) == suggestion,
               appendCardExclusion(suggestion.bundleID) else {
             let path = [L10n.tr("Настройки"), L10n.tr("Приватность"), L10n.tr("Исключённые приложения")]
-            error = L10n.tr("Не удалось сохранить: {0}", arguments: [suggestion.name]) + " · " + path.joined(separator: " → ")
+            error = L10n.tr("Не удалось сохранить: {0}", arguments: [path.joined(separator: " → ")])
             return false
         }
         if deleteCard { eraseExcludedCard(suggestion) }

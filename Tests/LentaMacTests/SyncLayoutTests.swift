@@ -5,6 +5,20 @@ import XCTest
 @testable import Lenta
 
 @MainActor final class SyncLayoutTests: XCTestCase {
+    func testOnlyMatchingLocalExchangeIsOmitted() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let badge = SidebarSyncBadge.completed(date)
+        XCTAssertNil(deviceExchangeDetail(current: true, date: date, driveBadge: badge))
+        XCTAssertEqual(deviceExchangeDetail(current: false, date: date, driveBadge: badge), badge.accessibilityValue)
+        let otherStatuses: [SidebarSyncBadge?] = [
+            nil, .offline, .failed, .syncing, .pending(1), .awaitingPeer(0), .completed(date.addingTimeInterval(1))
+        ]
+        for status in otherStatuses {
+            XCTAssertEqual(deviceExchangeDetail(current: true, date: date, driveBadge: status), badge.accessibilityValue)
+        }
+        XCTAssertEqual(deviceExchangeDetail(current: true, date: nil, driveBadge: nil), L10n.tr("Время обмена неизвестно"))
+    }
+
     func testSyncPageAcrossAccountAndDeviceStates() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -65,12 +79,15 @@ import XCTest
         let member = try XCTUnwrap(home.simpleConnectedDevices.first { !$0.isCurrent })
         XCTAssertEqual(member.device.name, work.deviceName)
         XCTAssertEqual(home.simpleConnectedDevices.count, 2)
+        let lastExchange = try XCTUnwrap(home.lastSyncedAt)
+        XCTAssertEqual(PreferencesView(model: home, auth: home.auth).driveBadge, .completed(lastExchange))
         try await checkPage(home, auth: home.auth, state: "devices")
 
         SimpleAccountHTTP.reply = { _ in throw URLError(.notConnectedToInternet) }
         await home.synchronize()
         XCTAssertTrue(home.syncWaitingForNetwork)
         XCTAssertEqual(SidebarSyncBadge(model: home), .offline)
+        XCTAssertEqual(PreferencesView(model: home, auth: home.auth).driveBadge, .offline)
         XCTAssertEqual(home.backupConnectionHint, L10n.tr("Ждём сеть"))
         try await checkPage(home, auth: home.auth, state: "offline")
 
@@ -78,6 +95,7 @@ import XCTest
         try await home.disconnectSyncDevice(member)
         await work.synchronize()
         XCTAssertTrue(work.simpleDeviceDisconnected)
+        XCTAssertNil(PreferencesView(model: work, auth: work.auth).driveBadge)
         XCTAssertEqual(work.backupConnectionHint, L10n.tr("Этот Mac отключён от синхронизации."))
         try await checkPage(work, auth: work.auth, state: "disconnected")
     }

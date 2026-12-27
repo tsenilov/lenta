@@ -8,6 +8,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     let busy: Bool
     let jump: SettingsDestination.Jump?
     let connected: Bool
+    let driveBadge: SidebarSyncBadge?
     let nameEditor: NameEditor
     let sharedControls: SharedControls
     @State private var changingMode = false
@@ -149,10 +150,8 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name + (current ? " · " + L10n.tr("Этот Mac") : "")).fixedSize(horizontal: false, vertical: true)
                 .privacySensitive()
-            if let date {
-                note(L10n.tr("Последний обмен: ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)))
-            } else {
-                note(L10n.tr("Время обмена неизвестно"))
+            if let detail = deviceExchangeDetail(current: current, date: date, driveBadge: driveBadge) {
+                note(detail)
             }
         }
     }
@@ -348,4 +347,11 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
             }
         }
     }
+}
+
+@MainActor
+func deviceExchangeDetail(current: Bool, date: Date?, driveBadge: SidebarSyncBadge?) -> String? {
+    guard let date else { return L10n.tr("Время обмена неизвестно") }
+    if current && driveBadge == .completed(date) { return nil }
+    return SidebarSyncBadge.completed(date).accessibilityValue
 }

@@ -328,15 +328,22 @@ import UniformTypeIdentifiers
     }
 
     func eraseExcludedCard(_ source: CardExclusion) {
-        guard let session else { return }
-        enqueueEdit { [weak self] in
-            guard let self else { return }
-            _ = try await session.purgeAsync(source.card, preservingSaved: false, lastUsedBefore: nil) {
-                guard self.session === session, let clip = session.replica.clips[source.card], !clip.deleted,
-                      clip.content?.stamp == source.stamp, clip.content?.value.sourceBundleID == source.bundleID,
-                      self.settingsDefaults.bool(forKey: "excludedApps.explicit"),
-                      let saved = self.settingsDefaults.string(forKey: "excludedApps") else { return false }
-                return ClipboardSourceGate.exclusions(saved).contains(source.bundleID.lowercased())
+        let reportFailure: @MainActor () -> Void = { [weak self] in
+            self?.error = L10n.tr("Не удалось удалить карточку навсегда. Проверьте историю и корзину.")
+        }
+        guard let session else { reportFailure(); return }
+        enqueueEdit(onRejected: reportFailure) { [weak self] in
+            do {
+                let erased = try await session.purgeAsync(source.card, preservingSaved: false, lastUsedBefore: nil) {
+                    guard let self, self.session === session, let clip = session.replica.clips[source.card], !clip.deleted,
+                          clip.content?.stamp == source.stamp, clip.content?.value.sourceBundleID == source.bundleID,
+                          self.settingsDefaults.bool(forKey: "excludedApps.explicit"),
+                          let saved = self.settingsDefaults.string(forKey: "excludedApps") else { return false }
+                    return ClipboardSourceGate.exclusions(saved).contains(source.bundleID.lowercased())
+                }
+                if !erased { reportFailure() }
+            } catch {
+                reportFailure()
             }
         }
     }
@@ -612,7 +619,9 @@ import UniformTypeIdentifiers
     private func refreshTextSearch(historyChanged: Bool = false) {
         cachedSearch = nil
         let rule = selectedRule?.smartFilter
-        let background = (hasTextSearch || rule?.usesDomains == true) && needsBackgroundSearch
+        let searchingText = hasTextSearch
+        if !searchingText || historyChanged { cachedImageCoverage = nil }
+        let background = (searchingText || rule?.usesDomains == true) && needsBackgroundSearch
         // Writes during debounce are included in the snapshot. Writes during
         // the scan are picked up by one follow-up after publishing its results.
         if historyChanged && background && searchTask != nil { return }
@@ -1702,6 +1711,7 @@ import UniformTypeIdentifiers
 
     private func installHistory(_ loaded: HistorySession, store: LocalSecretStore, keys: HistoryKeys,
                                 library: LibrarySnapshot?, ocr: LocalTextIndex.Snapshot? = nil) {
+        cachedImageCoverage = nil
         let shouldPause = shouldStartPaused
         secrets = store
         // Recovery can replace an in-memory store. Bind the provider to the restored
@@ -1831,19 +1841,40 @@ import UniformTypeIdentifiers
         }
     }
     private var hasTimeFilter: Bool { filter.period != .all || (selectedRule?.filter.period ?? .all) != .all }
+    private struct ImageCoverageKey: Equatable {
+        let history: Int
+        let coverage: Int
+        let scope: QuickSearch.Scope?
+        let filter: ClipFilter
+        let savedFilter: SmartFilter?
+    }
+    private var cachedImageCoverage: (key: ImageCoverageKey, incomplete: Bool)?
+
     var incompleteImageSearchNotice: String? {
-        guard hasTextSearch, !textIndex.unindexedImageIDs.isEmpty else { return nil }
+        hasPendingSearchImages(now: Date()) ? L10n.tr("Поиск по изображениям пока неполон") : nil
+    }
+
+    func hasPendingSearchImages(now: Date) -> Bool {
+        guard hasTextSearch, !textIndex.unindexedImageIDs.isEmpty else { return false }
         let savedFilter = selectedRule?.smartFilter
-        if sectionSearch != nil || filter.active || savedFilter?.active == true {
-            let now = Date()
-            let records = replica.clips
-            guard textIndex.unindexedImageIDs.contains(where: { id in
-                guard let clip = records[id], !clip.deleted else { return false }
-                return sectionSearch?.contains(clip, filter: nil, now: now) != false &&
-                    filter.matches(clip, now: now) && savedFilter?.matches(clip, now: now) != false
-            }) else { return nil }
+        guard sectionSearch != nil || filter.active || savedFilter?.active == true else { return true }
+
+        // Text and selection cannot narrow pending OCR. A rolling date cutoff
+        // can cross a card's timestamp without a history or index change.
+        let cacheable = filter.period == .all && (savedFilter?.period ?? .all) == .all
+        let key = ImageCoverageKey(history: revision, coverage: textIndex.coverageRevision,
+                                   scope: sectionSearch, filter: filter, savedFilter: savedFilter)
+        if cacheable, let cachedImageCoverage, cachedImageCoverage.key == key {
+            return cachedImageCoverage.incomplete
         }
-        return L10n.tr("Поиск по изображениям пока неполон")
+        let records = replica.clips
+        let incomplete = textIndex.unindexedImageIDs.contains { id in
+            guard let clip = records[id], !clip.deleted else { return false }
+            return sectionSearch?.contains(clip, filter: nil, now: now) != false &&
+                filter.matches(clip, now: now) && savedFilter?.matches(clip, now: now) != false
+        }
+        if cacheable { cachedImageCoverage = (key, incomplete) }
+        return incomplete
     }
     var canReorderCards: Bool { !hasPanelSearch && !section.hasPrefix("device:") }
     func savedOrder(in section: String) -> [UUID] { section == "История" ? historyOrder : sectionOrders[collectionIdentity(section) ?? section] ?? [] }

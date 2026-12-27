@@ -176,6 +176,70 @@ final class GlobalSearchSidebarTests: XCTestCase {
         }
     }
 
+    @MainActor func testPendingImageNoticeTracksScopeHistoryFiltersAndQueueReplacement() async throws {
+        try await withOCRSearch { model, index, gate, started in
+            let scanner = UUID(), camera = UUID()
+            for id in [scanner, camera] {
+                XCTAssertTrue(model.change(.insert(ClipContent(kind: .image, text: "Scan",
+                    source: id == scanner ? "Scanner" : "Camera", deviceName: "Mac",
+                    fingerprint: id.uuidString, representations: ["public.png": Data([1])])), clip: id))
+            }
+            index.enabled = true
+            index.schedule(model.library.visible)
+            await fulfillment(of: [started], timeout: 3)
+            model.openSection("Избранное")
+            model.query = "needle"
+            model.filter.source = "Scanner"
+            XCTAssertNotNil(model.incompleteImageSearchNotice)
+            model.searchCurrentSection(true)
+            XCTAssertNil(model.incompleteImageSearchNotice)
+            model.query = "another"
+            XCTAssertNil(model.incompleteImageSearchNotice)
+            XCTAssertTrue(model.change(.favorite(true), clip: scanner))
+            XCTAssertNotNil(model.incompleteImageSearchNotice)
+            model.filter.source = "Camera"
+            XCTAssertNil(model.incompleteImageSearchNotice)
+            model.searchCurrentSection(false)
+            XCTAssertNotNil(model.incompleteImageSearchNotice)
+
+            // Replace one pending ID with another without changing the count,
+            // history, or worker generation.
+            index.schedule(model.library.visible.filter { $0.id == scanner })
+            XCTAssertNil(model.incompleteImageSearchNotice)
+            let coverage = index.coverageRevision
+            index.schedule(model.library.visible.filter { $0.id == scanner })
+            XCTAssertEqual(index.coverageRevision, coverage)
+            index.schedule(model.library.visible.filter { $0.id == camera })
+            XCTAssertNotNil(model.incompleteImageSearchNotice)
+            index.schedule(model.library.visible)
+            try await finishOCR(gate, index)
+            XCTAssertNil(model.incompleteImageSearchNotice)
+        }
+    }
+
+    @MainActor func testPendingImageNoticeUsesExactTemporaryAndSavedCutoffs() async throws {
+        try await withOCRSearch { model, index, gate, started in
+            let copied = Date(timeIntervalSince1970: 1_700_000_000)
+            let cutoff = copied.addingTimeInterval(86_400)
+            XCTAssertTrue(model.change(.insert(ClipContent(kind: .image, text: "Scan", source: "Scanner",
+                deviceName: "Mac", copiedAt: copied, fingerprint: "scan",
+                representations: ["public.png": Data([1])])), clip: UUID()))
+            index.enabled = true
+            index.schedule(model.library.visible)
+            await fulfillment(of: [started], timeout: 3)
+            model.query = "needle"
+            model.filter.period = .day
+            XCTAssertTrue(model.hasPendingSearchImages(now: cutoff))
+            XCTAssertFalse(model.hasPendingSearchImages(now: cutoff.addingTimeInterval(0.5)))
+            let rule = SmartCollection(name: "Today", query: "needle", filter: model.filter)
+            try model.saveRule(rule)
+            XCTAssertEqual(model.filter.period, .all)
+            XCTAssertFalse(model.hasPendingSearchImages(now: cutoff.addingTimeInterval(0.5)))
+            XCTAssertTrue(model.hasPendingSearchImages(now: cutoff))
+            try await finishOCR(gate, index)
+        }
+    }
+
     @MainActor private func withOCRSearch(
         _ exercise: (AppModel, LocalTextIndex, RecognitionGate, XCTestExpectation) async throws -> Void
     ) async throws {

@@ -1,4 +1,27 @@
 {
+  "Не удалось удалить карточку навсегда. Проверьте историю и корзину.": {
+    "en": "Couldn’t permanently delete the card. Check History and Trash.",
+    "de": "Die Karte konnte nicht endgültig gelöscht werden. Prüfe Verlauf und Papierkorb.",
+    "fr": "Impossible de supprimer définitivement la fiche. Vérifiez l’historique et la corbeille.",
+    "es": "No se pudo eliminar la tarjeta de forma permanente. Revisa el historial y la papelera.",
+    "it": "Impossibile eliminare definitivamente la scheda. Controlla la cronologia e il cestino.",
+    "pt-BR": "Não foi possível excluir o cartão permanentemente. Verifique o histórico e a lixeira.",
+    "ja": "カードを完全に削除できませんでした。履歴とゴミ箱を確認してください。",
+    "ko": "카드를 영구적으로 삭제하지 못했습니다. 기록과 휴지통을 확인하세요.",
+    "zh-Hans": "无法永久删除卡片。请检查历史记录和废纸篓。",
+    "zh-Hant": "無法永久刪除卡片。請檢查歷史記錄和垃圾桶。",
+    "pl": "Nie udało się trwale usunąć karty. Sprawdź historię i kosz.",
+    "nl": "De kaart kon niet definitief worden verwijderd. Controleer de geschiedenis en de prullenmand.",
+    "tr": "Kart kalıcı olarak silinemedi. Geçmişi ve çöp kutusunu kontrol edin.",
+    "id": "Kartu tidak dapat dihapus secara permanen. Periksa riwayat dan tempat sampah.",
+    "vi": "Không thể xóa vĩnh viễn thẻ. Hãy kiểm tra lịch sử và thùng rác.",
+    "hi": "कार्ड हमेशा के लिए मिटाया नहीं जा सका। इतिहास और ट्रैश देखें।",
+    "cs": "Kartu se nepodařilo trvale smazat. Zkontrolujte historii a koš.",
+    "sv": "Kortet kunde inte raderas permanent. Kontrollera historiken och papperskorgen.",
+    "da": "Kortet kunne ikke slettes permanent. Tjek historikken og papirkurven.",
+    "nb": "Kortet kunne ikke slettes permanent. Sjekk loggen og papirkurven.",
+    "kk": "Карточканы біржола жою мүмкін болмады. Тарих пен себетті тексеріңіз."
+  },
   "Mac отключён": {
     "en": "Mac disconnected",
     "de": "Mac getrennt",

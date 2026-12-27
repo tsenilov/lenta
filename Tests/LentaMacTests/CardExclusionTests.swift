@@ -47,6 +47,7 @@ final class CardExclusionTests: XCTestCase {
             XCTAssertTrue(model.applyCardExclusion(source, deleteCard: true) { _ in "Notes" })
             await model.waitForPendingEdits()
             XCTAssertEqual(model.excludedApps, source.bundleID)
+            XCTAssertNil(model.error)
             XCTAssertNil(model.replica.clips[id]?.content)
             XCTAssertFalse(model.replica.purgedOperationIDs.isEmpty)
             XCTAssertEqual(model.replica.clips[other]?.content?.value, content)
@@ -66,10 +67,38 @@ final class CardExclusionTests: XCTestCase {
             XCTAssertTrue(model.excludedApps.isEmpty)
             let current = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Notes" })
             XCTAssertTrue(model.applyCardExclusion(current, deleteCard: true) { _ in "Notes" })
+            model.error = nil
             model.excludedApps = ""
             model.saveExcludedApps()
             await model.waitForPendingEdits()
             XCTAssertEqual(model.replica.clips[id]?.content?.value, replacement)
+            XCTAssertEqual(model.error, L10n.tr("Не удалось удалить карточку навсегда. Проверьте историю и корзину."))
+        }
+    }
+
+    @MainActor func testQueuedPurgeWarnsWithoutExposingReplacedContent() async throws {
+        try await withCard { model, id in
+            let source = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Notes" })
+            XCTAssertTrue(model.applyCardExclusion(source, deleteCard: true) { _ in "Notes" })
+            var replacement = try XCTUnwrap(model.replica.clips[id]?.content?.value)
+            replacement.text = "private replacement"
+            replacement.fingerprint = "different"
+            XCTAssertTrue(model.change(.insert(replacement), clip: id))
+            await model.waitForPendingEdits()
+            XCTAssertEqual(model.excludedApps, source.bundleID)
+            XCTAssertEqual(model.replica.clips[id]?.content?.value, replacement)
+            XCTAssertEqual(model.error, L10n.tr("Не удалось удалить карточку навсегда. Проверьте историю и корзину."))
+        }
+    }
+
+    @MainActor func testRejectedQueueReportsUnfinishedDeletion() async throws {
+        try await withCard { model, id in
+            let source = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Private application" })
+            model.beginTermination()
+            XCTAssertTrue(model.applyCardExclusion(source, deleteCard: true) { _ in "Private application" })
+            for _ in 0..<20 where model.error == nil { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(model.error, L10n.tr("Не удалось удалить карточку навсегда. Проверьте историю и корзину."))
+            XCTAssertNotNil(model.replica.clips[id]?.content)
         }
     }
 
@@ -90,6 +119,7 @@ final class CardExclusionTests: XCTestCase {
             model.setSharesSettings(false)
             XCTAssertFalse(model.applyCardExclusion(shared) { _ in "Notes" })
             XCTAssertTrue(model.error?.contains(L10n.tr("Приватность")) == true)
+            XCTAssertFalse(try XCTUnwrap(model.error).contains(shared.name))
             XCTAssertTrue(model.excludedApps.isEmpty)
             let local = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Notes" })
             XCTAssertFalse(local.shared)

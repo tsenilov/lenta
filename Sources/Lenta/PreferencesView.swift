@@ -232,21 +232,19 @@ struct PreferencesView: View {
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.08))
     }
 
+    // The settings page can replace the sidebar badge with an account or protection notice.
+    var driveBadge: SidebarSyncBadge? {
+        guard auth.connected, !auth.signingIn, !model.reconnectingGoogleDrive, !model.simpleDeviceDisconnected,
+              !model.temporaryStorage, auth.signInBlock == nil, !auth.needsFreshSignIn,
+              model.googleRecoveryRequired == nil else { return nil }
+        if model.syncEnrollment == .waitingForProtected && !model.syncWaitingForNetwork && !model.syncFailed {
+            return nil
+        }
+        return SidebarSyncBadge(model: model)
+    }
+
     @ViewBuilder private var googleConnectionStatus: some View {
-        if auth.signingIn || model.reconnectingGoogleDrive {
-            Label(L10n.tr("Ожидаем подтверждение в браузере"), systemImage: "cloud").foregroundStyle(.secondary)
-        } else if model.simpleDeviceDisconnected {
-            Label(L10n.tr("Этот Mac отключён от синхронизации."), systemImage: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        } else if model.temporaryStorage || auth.signInBlock != nil || auth.needsFreshSignIn {
-            Label(L10n.tr("Не подключён"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
-        } else if let recovery = model.googleRecoveryRequired {
-            Label(googleRecoveryTitle(recovery), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
-        } else if auth.connected && model.syncEnrollment == .waitingForProtected &&
-                    !model.syncWaitingForNetwork && !model.syncFailed {
-            Label(L10n.tr("Защищённая синхронизация"), systemImage: "lock.shield")
-        } else if auth.connected {
-            let badge = SidebarSyncBadge(model: model)
+        if let badge = driveBadge {
             Label {
                 Text(model.syncFailed && !model.syncWaitingForNetwork ? model.syncSummary : badge.accessibilityValue)
                     .fixedSize(horizontal: false, vertical: true)
@@ -255,6 +253,17 @@ struct PreferencesView: View {
                 Image(systemName: badge.symbol).foregroundStyle(badge.color)
             }
             .help(model.syncSummary)
+        } else if auth.signingIn || model.reconnectingGoogleDrive {
+            Label(L10n.tr("Ожидаем подтверждение в браузере"), systemImage: "cloud").foregroundStyle(.secondary)
+        } else if model.simpleDeviceDisconnected {
+            Label(L10n.tr("Этот Mac отключён от синхронизации."), systemImage: "exclamationmark.circle.fill")
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if model.temporaryStorage || auth.signInBlock != nil || auth.needsFreshSignIn {
+            Label(L10n.tr("Не подключён"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        } else if let recovery = model.googleRecoveryRequired {
+            Label(googleRecoveryTitle(recovery), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        } else if auth.connected {
+            Label(L10n.tr("Защищённая синхронизация"), systemImage: "lock.shield")
         } else {
             Label(L10n.tr("Не подключён"), systemImage: "cloud").foregroundStyle(.secondary)
         }
@@ -446,12 +455,13 @@ struct PreferencesView: View {
         } else if let block = auth.signInBlock {
             caption(block.message)
         } else if model.simpleDeviceDisconnected {
-            Button(L10n.tr("Подключиться снова")) {
+            Button {
                 Task {
                     do { try await model.reconnectSimpleDevice() }
                     catch { feedback(error.localizedDescription, error: true) }
                 }
-            }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Подключиться снова"))
+            } label: { PreferenceActionLabel(title: L10n.tr("Подключиться снова")) }
+                .buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Подключиться снова"))
         } else if let recovery = model.googleRecoveryRequired {
             caption(googleRecoveryInstructions(recovery))
             Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Восстановить доступ к Google Drive…")) }
@@ -465,8 +475,9 @@ struct PreferencesView: View {
                     PreferenceActionLabel(title: L10n.tr("Подключить «{0}» на этом Mac…", arguments: [pending.name]))
                 }.buttonStyle(.borderedProminent).disabled(googleBusy)
             } else {
-                Button(model.syncing ? L10n.tr("Обмен…") : L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }
-                    .buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
+                Button { Task { await model.synchronize() } } label: {
+                    PreferenceActionLabel(title: model.syncing ? L10n.tr("Обмен…") : L10n.tr("Синхронизировать сейчас"))
+                }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
             }
         } else if auth.configured {
             if auth.needsFreshSignIn {
@@ -603,12 +614,36 @@ struct PreferencesView: View {
         }
     }
 
+    private var compactDriveHeader: Bool {
+        guard auth.connected, !auth.signingIn, !model.reconnectingGoogleDrive, !model.changingDriveLocation,
+              !model.temporaryStorage, auth.signInBlock == nil else { return false }
+        if model.simpleDeviceDisconnected { return true }
+        return driveBadge != nil && !model.syncFailed && !model.sharedFolderNeedsConsent &&
+            model.pendingDriveLocation?.folderID == nil && model.deviceTrustNotice == nil &&
+            model.pairingReview == nil && model.journalWarning == nil && model.migrationStatus.isEmpty
+    }
+
     private var drivePreferences: some View {
         SettingsCard("Google Drive", icon: "arrow.triangle.2.circlepath", help: [
             L10n.tr("В ленте: «История» — текущий Mac, «Избранное» — общее, ниже — остальные Mac с их историей. Обмен каждые 20–300 секунд, пока Lenta работает. Без интернета записи сохраняются локально и передаются после подключения."),
             model.syncEnrollment == .legacy ? L10n.tr("Подтвердите обмен ключами на обоих Mac.") : L10n.tr("Отключение не удаляет локальную историю.")
         ]) {
-            googleConnectionStatus
+            let compact = compactDriveHeader
+            if compact {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        googleConnectionStatus.fixedSize()
+                        Spacer(minLength: 10)
+                        driveAction.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        googleConnectionStatus
+                        driveAction
+                    }
+                }
+            } else {
+                googleConnectionStatus
+            }
             if auth.connected && !model.simpleDeviceDisconnected {
                 if let notice = model.deviceTrustNotice {
                     Label(notice, systemImage: "exclamationmark.triangle")
@@ -629,7 +664,7 @@ struct PreferencesView: View {
                 }
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
             }
-            driveAction
+            if !compact { driveAction }
             if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive {
                 Divider()
                 PreferenceActions {
@@ -647,7 +682,8 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 16) {
             drivePreferences
             SyncDevicePreferences(model: model, busy: googleBusy, jump: jump,
-                                  connected: auth.connected, nameEditor: nameEditor, sharedControls: sharedControls)
+                                  connected: auth.connected, driveBadge: driveBadge,
+                                  nameEditor: nameEditor, sharedControls: sharedControls)
                 .id(auth.generation)
             driveDetails
         }
