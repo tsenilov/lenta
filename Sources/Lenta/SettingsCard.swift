@@ -12,7 +12,7 @@ extension EnvironmentValues {
     }
 }
 
-/// One unobtrusive help target per group. Hover previews the first paragraph,
+/// One unobtrusive help target per group. Hover previews a short excerpt,
 /// click or keyboard activation opens the complete explanation.
 struct SettingsHelp: View {
     let title: String
@@ -21,7 +21,16 @@ struct SettingsHelp: View {
     @State private var hovered = false
 
     static func preview(_ message: String) -> String {
-        String(message.prefix(while: { !$0.isNewline }))
+        let paragraph = message.prefix(while: { !$0.isNewline })
+        guard paragraph.count > 140 else { return String(paragraph) }
+        let prefix = paragraph.prefix(136)
+        if let stop = prefix.firstIndex(where: { "。！？।".contains($0) }) {
+            return String(prefix[...stop])
+        }
+        if let stop = prefix.range(of: ". ") { return String(prefix[...stop.lowerBound]) }
+        let end = prefix.lastIndex(where: \.isWhitespace) ?? prefix.endIndex
+        let excerpt = prefix.distance(from: prefix.startIndex, to: end) < 70 ? prefix : prefix[..<end]
+        return String(excerpt) + "…"
     }
 
     var body: some View {
@@ -96,8 +105,9 @@ private struct SettingsRow: ViewModifier {
             .overlay {
                 if selected {
                     RoundedRectangle(cornerRadius: theme.controlRadius)
-                        .strokeBorder(ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast).accent, lineWidth: 2)
-                        .padding(-3).allowsHitTesting(false).accessibilityHidden(true)
+                        .strokeBorder(ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast).accent, lineWidth: 1.5)
+                        .padding(.horizontal, -6).padding(.vertical, -3)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .accessibilityFocused($found)
@@ -152,7 +162,7 @@ struct SettingsCard<Content: View>: View {
                 if let help { SettingsHelp(title: title, message: help) }
             }
             .font(theme.typeface(13, weight: .semibold)).frame(minHeight: 22)
-            .padding(.horizontal, 3)
+            .padding(.leading, 3).padding(.trailing, 9)
             VStack(alignment: .leading, spacing: 8) { content }
                 .environment(\.settingsHeading, heading)
                 .font(theme.typeface(13, weight: .regular))
@@ -179,7 +189,7 @@ struct SettingsSwitch: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch).accessibilityLabel(context.map { $0 + " · " + title } ?? title).accessibilityHint(hint)
-        .help(hint.isEmpty ? title : hint)
+        .help(SettingsHelp.preview(hint))
         .settingsRow(title)
     }
 }

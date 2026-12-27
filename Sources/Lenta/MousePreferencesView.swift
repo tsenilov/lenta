@@ -69,6 +69,7 @@ struct MousePreferencesView: View {
                     Button(L10n.tr("Вернуть профиль прокрутки")) { mouse.temporarilyPrecise = false }
                         .settingsRow(L10n.tr("Вернуть профиль прокрутки"))
                 }
+                Divider()
                 SettingsSwitch(title: reverseTitle, isOn: $mouse.reverse, hint: reverseHelp)
                 Divider()
                 SettingsSwitch(title: L10n.tr("Плавная прокрутка колесом"), isOn: $mouse.smooth, hint: scrollingHelp)

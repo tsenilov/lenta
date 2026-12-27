@@ -994,7 +994,14 @@ import UniformTypeIdentifiers
         canUseGoogleDrive && driveLocation.folderID == nil && syncEnrollment == .protectedGroup && protectedSyncState != nil
     }
     @Published private(set) var journalWarning: String?
-    private var syncDelay: TimeInterval = 20
+    private(set) var syncDelay: TimeInterval = 20
+    private let monitorNetworkPath: Bool
+    private var networkObservation: AnyCancellable?
+    private var networkAvailable: Bool?
+    private var networkRestoredDuringSync = false
+    private var lastNetworkRetry: ContinuousClock.Instant?
+    private var syncTimerGeneration = UUID()
+    private var activeSync: Task<Void, Never>?
     private var wakeAndClockObservation: AnyCancellable?
     @Published var pendingDriveLocation: DriveLocation?
     @Published private(set) var changingDriveLocation = false
@@ -1120,6 +1127,7 @@ import UniformTypeIdentifiers
         secrets = store
         updates = AppUpdateService(installedVersion: testDirectory == nil ? nil : testVersion,
                                    channelEnabled: updateChannelEnabled)
+        monitorNetworkPath = testDirectory == nil
         auth = GoogleOAuth(loadSavedCredentials: testDirectory == nil, secrets: store)
         // Attach the persistent OCR index only after the history journal opens successfully.
         textIndex = testTextIndex ?? LocalTextIndex(store: MemorySecretStore())
@@ -1272,6 +1280,8 @@ import UniformTypeIdentifiers
         captureSource.applicationActivated()
         wakeAndClockObservation = nil
         screenObservation = nil
+        networkObservation = nil
+        activeSync?.cancel()
         syncTimer?.invalidate(); syncTimer = nil
         maintenanceTimer?.invalidate(); maintenanceTimer = nil
     }
@@ -1460,7 +1470,9 @@ import UniformTypeIdentifiers
         captureTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollClipboard() }
         }
-        captureTimer?.tolerance = interval / 9
+        // Give macOS room to coalesce idle work only while the screen is
+        // asleep. Manual paste queues still need the normal response time.
+        captureTimer?.tolerance = interval >= 2 ? 0.5 : interval / 9
     }
     private weak var initialSession: HistorySession?
     private var startupWriter: Task<Void, Never>?
@@ -1527,15 +1539,15 @@ import UniformTypeIdentifiers
     private func pollClipboard() {
         guard captureWakeup == .poll else { return }
         if quickPollsRemaining > 0 {
-            quickPollsRemaining -= 1
+            quickPollsRemaining = ProcessInfo.processInfo.isLowPowerModeEnabled ? 0 : quickPollsRemaining - 1
             if quickPollsRemaining == 0 { setPollInterval() }
         }
         let version = pasteboard.changeCount
-        if version == lastChange, pauseUntil == nil,
+        if version == lastChange, pauseUntil.map({ $0 > Date() }) ?? true,
            sequenceSelectionID == nil || version == selectionPasteboardVersion {
             // Keep the foreground sample required by exclusions, without
             // creating a capture task or reading clipboard contents.
-            if !excludedApps.isEmpty, !captureInProgress, !archiveBusy {
+            if !paused, !excludedApps.isEmpty, !captureInProgress, !archiveBusy {
                 captureSource.sample(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
             }
             return
@@ -2092,7 +2104,7 @@ import UniformTypeIdentifiers
                 }
             }
         watchPreferences()
-        scheduleSync(after: 20)
+        updateSyncTimer()
     }
 
     private func watchPreferences() {
@@ -2116,24 +2128,68 @@ import UniformTypeIdentifiers
             }
     }
 
+    func networkPathChanged(available: Bool) {
+        let restored = networkAvailable == false && available
+        networkAvailable = available
+        // Ignore the initial snapshot and duplicate notifications. A path can
+        // flap repeatedly while Drive is still unreachable.
+        guard restored else { return }
+        if syncing { networkRestoredDuringSync = true; return }
+        retryAfterNetworkRecovery()
+    }
+
+    private func retryAfterNetworkRecovery() {
+        guard networkAvailable == true, capturePhase == .running, syncWaitingForNetwork,
+              canUseGoogleDrive, !temporaryStorage, !simpleDeviceDisconnected,
+              !sharedFolderNeedsConsent, !syncing, !changingDriveLocation,
+              !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil,
+              provider != nil, session != nil else { return }
+        let now = ContinuousClock.now
+        if let lastNetworkRetry, now - lastNetworkRetry < .seconds(20) { return }
+        scheduleSync(after: 0.5, networkRetry: true)
+    }
+
     private func updateSyncTimer() {
         guard capturePhase == .running else { return }
         if !canUseGoogleDrive || temporaryStorage || simpleDeviceDisconnected {
+            networkObservation = nil
+            networkAvailable = nil
             syncTimer?.invalidate(); syncTimer = nil
-        } else if !hasScheduledSync {
+        } else if !hasScheduledSync && !syncing {
             scheduleSync(after: 20)
         }
     }
 
-    private func scheduleSync(after delay: TimeInterval) {
+    private func scheduleSync(after delay: TimeInterval, networkRetry: Bool = false) {
+        // Local edits must not turn a disconnected Mac into a rapid poller.
+        if syncWaitingForNetwork && !networkRetry && hasScheduledSync { return }
+        let generation = UUID()
+        syncTimerGeneration = generation
         syncTimer?.invalidate(); syncTimer = nil
         guard capturePhase == .running, canUseGoogleDrive, !temporaryStorage, !simpleDeviceDisconnected else { return }
-        syncDelay = delay
+        if monitorNetworkPath && networkObservation == nil {
+            networkObservation = SyncNetworkMonitor.observe { [weak self] available in
+                self?.networkPathChanged(available: available)
+            }
+        }
+        if !networkRetry { syncDelay = delay }
+        let previousDelay = syncDelay
         syncTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.capturePhase == .running else { return }
-                self.scheduleSync(after: 20)
-                if self.canUseGoogleDrive { await self.synchronize(automaticPoll: true, previousDelay: delay) }
+                guard let self, self.capturePhase == .running, self.syncTimerGeneration == generation else { return }
+                // Skip redundant Drive requests on a known offline path. Keep a
+                // bounded fallback in case the OS misses the reconnect event.
+                if networkRetry && (self.networkAvailable != true || !self.syncWaitingForNetwork || self.sharedFolderNeedsConsent) {
+                    self.scheduleSync(after: previousDelay)
+                    return
+                }
+                if self.syncWaitingForNetwork, self.networkAvailable == false, previousDelay < 300 {
+                    self.scheduleSync(after: min(300, previousDelay * 2))
+                    return
+                }
+                self.scheduleSync(after: self.syncWaitingForNetwork ? previousDelay : 20)
+                if networkRetry { self.lastNetworkRetry = .now }
+                if self.canUseGoogleDrive { await self.synchronize(automaticPoll: true, previousDelay: previousDelay) }
             }
         }
         syncTimer?.tolerance = min(10, delay * 0.1)
@@ -2453,6 +2509,7 @@ import UniformTypeIdentifiers
     }
 
     private func resetHistoryProgress() {
+        lastNetworkRetry = nil
         syncWaitingForNetwork = false
         historyUploadState = .idle
         lastSyncedAt = nil
@@ -2510,6 +2567,12 @@ import UniformTypeIdentifiers
         await synchronize()
     }
 
+    func disconnectIfFirstFolderUnselected(_ selection: FolderSelection) throws -> Bool {
+        guard onboardingDriveFolder, selection != .selected, driveLocation.folderID == nil else { return false }
+        try disconnectGoogleDrive()
+        return true
+    }
+
     func disconnectGoogleDrive() throws {
         guard !syncing, !archiveBusy, !settingsCloudBusy, !changingDriveLocation,
               !reconnectingGoogleDrive, !auth.signingIn else {
@@ -2520,6 +2583,8 @@ import UniformTypeIdentifiers
             if !auth.connected {
                 updateSyncTimer()
                 if showingSyncError { error = nil }
+                migrationStatus = ""
+                pendingDriveLocation = nil
                 status = L10n.tr("Локально · синхронизация отключена")
                 resetHistoryProgress()
                 syncFailed = false
@@ -3173,8 +3238,26 @@ import UniformTypeIdentifiers
         guard !simpleDeviceDisconnected || explicitSimpleReconnect else { return }
         guard !temporaryStorage else { error = storageWarning; return }
         guard !syncing, !changingDriveLocation, !archiveBusy, !settingsCloudBusy, !onboardingDriveFolder, fatalError == nil, provider != nil, let session else { return }
+        guard acceptingEdits, !Task.isCancelled else { return }
+        syncTimerGeneration = UUID()
+        syncTimer?.invalidate(); syncTimer = nil
+        networkRestoredDuringSync = false
+        syncing = true
+        let task = Task {
+            await performSync(session: session, forceBackup: forceBackup, automaticPoll: automaticPoll, previousDelay: previousDelay)
+        }
+        activeSync = task
+        await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
+    }
+
+    private func performSync(session: HistorySession, forceBackup: Bool, automaticPoll: Bool, previousDelay: TimeInterval) async {
+        let waitingDelay = syncWaitingForNetwork ? syncDelay : nil
+        let progressStatus = L10n.tr("Google Drive · обмен изменениями…")
+        let progressSummary = L10n.tr("Синхронизация…")
         syncWaitingForNetwork = false
-        syncing = true; status = L10n.tr("Google Drive · обмен изменениями…"); syncSummary = L10n.tr("Синхронизация…"); syncFailed = false
+        status = progressStatus
+        syncSummary = progressSummary
+        syncFailed = false
         var nextDelay: TimeInterval = 20
         var synchronizedRevision: Int?
         preferencesChanged = false
@@ -3182,9 +3265,13 @@ import UniformTypeIdentifiers
             simpleContentAuthorized = false
             syncing = false
             if let synchronizedRevision, synchronizedRevision != revision { nextDelay = min(nextDelay, 20) }
-            scheduleSync(after: preferencesChanged ? 2 : nextDelay)
+            activeSync = nil
+            if !syncWaitingForNetwork { lastNetworkRetry = nil }
+            scheduleSync(after: preferencesChanged && !syncWaitingForNetwork ? 2 : nextDelay)
+            if networkRestoredDuringSync { retryAfterNetworkRecovery() }
         }
         do {
+            try Task.checkCancellation()
             if let drive = provider as? GoogleDriveProvider { try await recoverRouteIfNeeded(drive) }
             guard let provider else { throw HistoryError.invalidOperation }
             var exchangeProvider = provider
@@ -3388,9 +3475,25 @@ import UniformTypeIdentifiers
         } catch SimpleDriveDevices.Failure.disconnected {
             recordSimpleDisconnection()
         } catch {
-            guard !Task.isCancelled else { return }
+            if Task.isCancelled {
+                // A write may have reached Drive. Leave reconciliation to the
+                // next poll without replaying old totals or replacing newer UI.
+                if syncSummary == progressSummary {
+                    historyUploadState = .idle
+                    if let waitingDelay {
+                        syncWaitingForNetwork = true
+                        nextDelay = waitingDelay
+                        syncSummary = L10n.tr("Ждём сеть")
+                    } else {
+                        syncSummary = L10n.tr("Ожидаем обмена")
+                    }
+                }
+                if status == progressStatus { status = "Google Drive · " + syncSummary }
+                return
+            }
             if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
             if (error as? URLError)?.code == .notConnectedToInternet, googleRecoveryRequired == nil {
+                nextDelay = min(300, max(20, previousDelay * 2))
                 syncWaitingForNetwork = true
                 syncSummary = L10n.tr("Ждём сеть")
                 status = "Google Drive · " + syncSummary

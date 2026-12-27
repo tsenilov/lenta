@@ -203,6 +203,35 @@ struct SettingsBackupSelection {
     }
 }
 
+extension AppModel {
+    var backupConnectionHint: String? {
+        if simpleDeviceDisconnected { return L10n.tr("Этот Mac отключён от синхронизации.") }
+        if let scope = googleRecoveryRequired {
+            return scope == .account ? L10n.tr("Требуется повторный вход") : L10n.tr("Требуется доступ к папке")
+        }
+        if !canUseGoogleDrive { return L10n.tr("Подключите Google Drive.") }
+        if sharedFolderNeedsConsent { return deviceTrustNotice ?? L10n.tr("Доверять этой папке") }
+        if syncWaitingForNetwork { return L10n.tr("Ждём сеть") }
+        return nil
+    }
+}
+
+struct BackupScheduleHint: View {
+    let message: String?
+    let scheduled: Bool
+
+    var body: some View {
+        if let message {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: scheduled ? "pause.circle" : "info.circle")
+                    .accessibilityHidden(true)
+                Text(scheduled ? L10n.tr("Копирование приостановлено.") + " " + message : message)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct BackupPreferencesView: View {
     @ObservedObject var model: AppModel
     @State private var status = ""
@@ -222,12 +251,12 @@ struct BackupPreferencesView: View {
     @State private var confirmation = ""
 
     private var driveReady: Bool {
-        model.canUseGoogleDrive && localAction == nil && !loading && !model.syncing && !model.changingDriveLocation &&
+        model.backupConnectionHint == nil && localAction == nil && !loading && !model.syncing && !model.changingDriveLocation &&
             !model.archiveBusy && !model.settingsCloudBusy
     }
 
     var body: some View {
-        SettingsCard(L10n.tr("Только настройки"), icon: "externaldrive.badge.timemachine", help: [
+        SettingsCard(L10n.tr("Только настройки"), icon: "gearshape", help: [
             L10n.tr("Локальная копия настроек защищена отдельным паролем. Сохраните его отдельно. Старые файлы JSON открываются без пароля."),
             L10n.tr("Импортировать и экспортировать настройки можно без подключения к Google Drive."),
             L10n.tr("Не отправляйте файл настроек другим людям. Он содержит имя Mac и список исключений.")
@@ -248,15 +277,13 @@ struct BackupPreferencesView: View {
             Divider()
             SettingsSwitch(title: L10n.tr("Каждый день на Google Drive"), isOn: $model.automaticSettingsBackups,
                            hint: L10n.tr("Ежедневная копия настроек на Google Drive"), context: L10n.tr("Только настройки"))
+            BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticSettingsBackups)
             PreferenceActions {
                 Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
                 Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
                     .accessibilityLabel(L10n.tr("Только настройки") + " · " + L10n.tr("Копии на Google Drive…"))
                     .settingsRow(L10n.tr("Копии на Google Drive…"))
             }.disabled(!driveReady)
-            if !model.canUseGoogleDrive {
-                Text(L10n.tr("Подключите Google Drive.")).font(.caption).foregroundStyle(.secondary)
-            }
             if let date = model.lastSettingsBackup {
                 Text(L10n.tr("Последняя копия: ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)))
                     .font(.caption).foregroundStyle(.secondary)

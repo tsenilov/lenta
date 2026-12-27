@@ -289,6 +289,41 @@ final class GoogleDisconnectTests: XCTestCase {
         assertPreservedSettings(store)
     }
 
+    @MainActor func testFirstFolderCancellationUsesLocalDisconnectCleanupEvenOnGrantRemovalFailure() throws {
+        for failure in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+            let (store, _) = try fixture()
+            let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "mac")
+            model.auth.useSecretStore(store)
+            model.auth.connected = true
+            model.migrationStatus = "Selecting"
+            model.syncFailed = true
+            model.lastSyncedAt = Date()
+            let id = UUID()
+            let content = ClipContent(kind: .text, text: "Saved", source: "Test", deviceName: "Mac", fingerprint: "saved")
+            XCTAssertTrue(model.change(.insert(content), clip: id))
+            XCTAssertFalse(try model.disconnectIfFirstFolderUnselected(.cancelled))
+            model.onboardingDriveFolder = true
+            XCTAssertFalse(try model.disconnectIfFirstFolderUnselected(.selected))
+            XCTAssertTrue(model.auth.connected)
+            if failure {
+                store.failures = [.remove(folder)]
+                XCTAssertThrowsError(try model.disconnectIfFirstFolderUnselected(.failed("Picker failed")))
+            } else {
+                XCTAssertTrue(try model.disconnectIfFirstFolderUnselected(.cancelled))
+            }
+            XCTAssertFalse(model.auth.connected)
+            XCTAssertFalse(model.syncFailed)
+            XCTAssertNil(model.lastSyncedAt)
+            XCTAssertTrue(model.migrationStatus.isEmpty)
+            XCTAssertEqual(model.syncSummary, L10n.tr("Ожидаем обмена"))
+            XCTAssertEqual(model.replica.clips[id]?.content?.value.text, "Saved")
+            assertPreservedSettings(store)
+        }
+    }
+
     @MainActor func testPartialDisconnectLeavesLocalHistoryAndClearsStaleSyncState() async throws {
         for failure in [GoogleDisconnectStore.Operation.remove(account), .remove(folder), .set(marker)] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

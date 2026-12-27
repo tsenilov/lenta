@@ -3,6 +3,16 @@ import XCTest
 import LentaCore
 @testable import Lenta
 
+private final class DeferredPausedCopy: NSObject, NSPasteboardItemDataProvider {
+    private(set) var reads = 0
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem,
+                    provideDataForType type: NSPasteboard.PasteboardType) {
+        reads += 1
+        item.setString("Synthetic copy during pause", forType: type)
+    }
+}
+
 @MainActor final class StartupCaptureTests: XCTestCase {
     private func fixture(enabled: Bool = true, until: Date? = nil, access: (() -> Bool)? = nil,
                          _ body: (AppModel, NSPasteboard) async -> Void) async throws {
@@ -188,6 +198,51 @@ import LentaCore
             for _ in 0..<75 where model.sequenceSelectionID != nil { try? await Task.sleep(for: .milliseconds(40)) }
             XCTAssertNil(model.sequenceSelectionID)
             XCTAssertEqual(Set(texts(model)), ["Stored card 1", "Stored card 2"])
+        }
+    }
+
+    func testTimedPauseExpiresWithManualQueueAndUnchangedClipboard() async throws {
+        try await fixture(access: { true }) { model, board in
+            await model.openInitialHistory()
+            let cards = ["Stored card one", "Stored card two"]
+            model.marked = Set(cards.map { text in
+                let id = UUID()
+                let content = ClipContent(kind: .text, text: text, source: "Fixture", deviceName: "Test",
+                                          fingerprint: text)
+                XCTAssertTrue(model.change(.insert(content), clip: id))
+                return id
+            })
+
+            model.start()
+            defer { model.mouse.stopForTermination() }
+            model.pauseRecording(until: Date().addingTimeInterval(1.7))
+            let copy = DeferredPausedCopy()
+            defer { withExtendedLifetime(copy) {} }
+            let item = NSPasteboardItem()
+            XCTAssertTrue(item.setDataProvider(copy, forTypes: [.string]))
+            board.clearContents()
+            XCTAssertTrue(board.writeObjects([item]))
+            let version = board.changeCount
+            model.startMarkedSequence()
+            let queue = model.sequenceSelectionID
+            XCTAssertNotNil(queue)
+
+            try? await Task.sleep(for: .milliseconds(650))
+            XCTAssertTrue(model.paused)
+            XCTAssertEqual(copy.reads, 0)
+            for _ in 0..<90 where model.paused { try? await Task.sleep(for: .milliseconds(40)) }
+            XCTAssertFalse(model.paused)
+            await model.waitForPendingEdits()
+            XCTAssertEqual(board.changeCount, version)
+            XCTAssertEqual(model.sequenceSelectionID, queue)
+            XCTAssertEqual(copy.reads, 0)
+            XCTAssertEqual(Set(texts(model)), Set(cards))
+
+            write("Synthetic copy after pause", to: board)
+            for _ in 0..<75 where texts(model).count == cards.count {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertEqual(Set(texts(model)), Set(cards + ["Synthetic copy after pause"]))
         }
     }
 

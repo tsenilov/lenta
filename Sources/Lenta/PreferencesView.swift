@@ -76,7 +76,12 @@ struct PreferencesView: View {
            model.syncEnrollment != .simple && model.protectedSyncState == nil {
             return SettingsDestination(page: .sync, heading: L10n.tr("Защищённая синхронизация"), label: L10n.tr("Защищённая синхронизация"))
         }
-        if let row = target.rowID, availableRows[page]?.contains(row) != true { target.row = nil }
+        // A newly selected page has not delivered its row preferences yet.
+        // Don't scroll to the heading first and race the actual row jump.
+        if let row = target.rowID {
+            guard let rendered = availableRows[page] else { return nil }
+            if !rendered.contains(row) { target.row = nil }
+        }
         return target
     }
 
@@ -106,9 +111,12 @@ struct PreferencesView: View {
                         storage
                         FullArchivePreferencesView(model: model)
                         BackupPreferencesView(model: model)
+                        deviceStorage
                     case .updates: UpdatePreferencesView(updater: model.updates)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
+                }.frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24)
                     .background(ThinScrollbars(identifier: "lenta.settings.content", mouse: model.mouse))
             }
             .onPreferenceChange(SettingsRowsKey.self) { availableRows[renderedPage] = $0 }
@@ -122,9 +130,9 @@ struct PreferencesView: View {
             // Repeat the scroll if the destination resolves from heading to row.
             .task(id: request) {
                 guard let request, request.jump.target.page == page else { return }
-                // A row preference may arrive before AppKit lays out a new
-                // scroll document. Retry once on the same request after layout.
-                for delay in [Duration.zero, .milliseconds(80)] {
+                // Native shortcut recorders can change the document height
+                // after the initial SwiftUI layout on a cold launch.
+                for delay in [Duration.zero, .milliseconds(80), .milliseconds(160)] {
                     if delay == .zero { await Task.yield() }
                     else { try? await Task.sleep(for: delay) }
                     guard !Task.isCancelled, jump == request.jump,
@@ -234,8 +242,19 @@ struct PreferencesView: View {
             Label(L10n.tr("Не подключён"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
         } else if let recovery = model.googleRecoveryRequired {
             Label(googleRecoveryTitle(recovery), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        } else if auth.connected && model.syncEnrollment == .waitingForProtected &&
+                    !model.syncWaitingForNetwork && !model.syncFailed {
+            Label(L10n.tr("Защищённая синхронизация"), systemImage: "lock.shield")
         } else if auth.connected {
-            Label(L10n.tr("Подключён"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            let badge = SidebarSyncBadge(model: model)
+            Label {
+                Text(model.syncFailed && !model.syncWaitingForNetwork ? model.syncSummary : badge.accessibilityValue)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            } icon: {
+                Image(systemName: badge.symbol).foregroundStyle(badge.color)
+            }
+            .help(model.syncSummary)
         } else {
             Label(L10n.tr("Не подключён"), systemImage: "cloud").foregroundStyle(.secondary)
         }
@@ -401,9 +420,12 @@ struct PreferencesView: View {
                 }
             }
             Divider()
-            PreferenceControl(title: L10n.tr("Управление диском")) {
-                Button(L10n.tr("Место на диске и корзина…")) { showingStorage = true }
+            Button { showingStorage = true } label: {
+                Label(L10n.tr("Место на диске и корзина…"), systemImage: "internaldrive")
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .help(L10n.tr("Управление диском"))
+            .settingsRow(L10n.tr("Управление диском"))
             if let status = model.cleanupStatus { caption(status) }
         }.onDisappear { retention.cancel(); confirmCleanup = false }
     }
@@ -501,11 +523,9 @@ struct PreferencesView: View {
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityLabel(L10n.tr("Общие настройки на всех Mac"))
+            .accessibilityHint(model.sharesSettings ? "" : L10n.tr("Настройки этого Mac не передаются другим устройствам."))
             .accessibilityIdentifier("lenta.settings.shared")
             .settingsRow(L10n.tr("Общие настройки на всех Mac"))
-            if !model.sharesSettings {
-                caption(L10n.tr("Настройки этого Mac не передаются другим устройствам."))
-            }
             if let error = model.settingsSyncError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -516,7 +536,21 @@ struct PreferencesView: View {
     private var deviceName: some View {
         TextField(L10n.tr("Имя этого Mac"), text: $deviceNameDraft)
             .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.tr("Имя этого Mac"))
-            .help(deviceNameDraft)
+            .onSubmit { if canSaveName { saveName() } }
+    }
+
+    private var canSaveName: Bool {
+        !googleBusy && !model.simpleDeviceDisconnected && !model.sharedFolderNeedsConsent &&
+            deviceNameDraft != model.deviceName && !deviceNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func saveName() {
+        do {
+            try model.saveDeviceName(deviceNameDraft)
+            deviceNameDraft = model.deviceName
+            feedback(L10n.tr("Имя сохранено."))
+            if model.canUseGoogleDrive { Task { await model.synchronize() } }
+        } catch { feedback(error.localizedDescription, error: true) }
     }
 
     private var canConfigureDrive: Bool {
@@ -526,17 +560,18 @@ struct PreferencesView: View {
     @ViewBuilder private var driveDetails: some View {
         Group {
             SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
-                VStack(alignment: .trailing, spacing: 8) {
-                    deviceName
-                    Button(L10n.tr("Сохранить имя Mac")) {
-                        do {
-                            try model.saveDeviceName(deviceNameDraft)
-                            deviceNameDraft = model.deviceName
-                            feedback(L10n.tr("Имя сохранено."))
-                            if model.canUseGoogleDrive { Task { await model.synchronize() } }
-                        } catch { feedback(error.localizedDescription, error: true) }
-                    }.disabled(googleBusy || model.sharedFolderNeedsConsent || deviceNameDraft == model.deviceName)
-                    .settingsRow(L10n.tr("Сохранить имя Mac"))
+                if model.simpleDeviceDisconnected {
+                    Text(verbatim: model.deviceName)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .privacySensitive()
+                } else {
+                    HStack(spacing: 10) {
+                        deviceName
+                        Button(L10n.tr("Сохранить"), action: saveName)
+                            .fixedSize().disabled(!canSaveName)
+                            .accessibilityLabel(L10n.tr("Сохранить имя Mac"))
+                            .settingsRow(L10n.tr("Сохранить имя Mac"))
+                    }.disabled(auth.signingIn || model.reconnectingGoogleDrive)
                 }
             }
             SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: model.syncEnrollment == .simple
@@ -547,13 +582,14 @@ struct PreferencesView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let id = model.driveLocation.folderID, let url = URL(string: "https://drive.google.com/drive/folders/\(id)") {
                         Link(L10n.tr("Открыть папку в Google Drive"), destination: url)
+                            .disabled(!canConfigureDrive || model.simpleDeviceDisconnected)
                     }
                     if model.syncEnrollment == .simple {
                         caption(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
                     } else {
                         Button { Task { await model.chooseDriveFolder() } } label: {
                             PreferenceActionLabel(title: L10n.tr("Синхронизировать конкретную папку…"))
-                        }.disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать конкретную папку…"))
+                        }.disabled(googleBusy || model.simpleDeviceDisconnected).settingsRow(L10n.tr("Синхронизировать конкретную папку…"))
                     }
                     if model.pendingDriveLocation?.folderID != nil && !model.sharedFolderNeedsConsent && !model.simpleDeviceDisconnected {
                         Button(L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }.disabled(googleBusy)
@@ -561,10 +597,11 @@ struct PreferencesView: View {
                 } else {
                     caption(L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска»."))
                     Button { connectGoogle(selectFolder: true) } label: { PreferenceActionLabel(title: L10n.tr("Подключить с выбором папки…")) }
-                        .disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Подключить с выбором папки…"))
+                        .disabled(!canConfigureDrive || googleBusy || model.temporaryStorage || model.simpleDeviceDisconnected)
+                        .settingsRow(L10n.tr("Подключить с выбором папки…"))
                 }
                 if auth.connected, model.syncEnrollment == .legacy, !model.sharedFolderNeedsConsent, model.pairingReview == nil { trustWarning }
-            }.disabled(!canConfigureDrive)
+            }
         }
     }
 
@@ -582,9 +619,7 @@ struct PreferencesView: View {
                 if model.sharedFolderNeedsConsent { trustWarning }
                 if model.syncEnrollment == .legacy, let review = model.pairingReview {
                     if review.pending.isEmpty {
-                        DisclosureGroup(L10n.tr("Код этого Mac")) {
-                            Text(AppModel.PairingReview.code(review.ownID)).font(.body.monospaced()).textSelection(.enabled)
-                        }.settingsRow(L10n.tr("Код этого Mac"))
+                        pairingControls(review).settingsRow(L10n.tr("Код этого Mac"))
                     } else {
                         trustWarning
                         pairingControls(review)
@@ -593,9 +628,6 @@ struct PreferencesView: View {
                 if let warning = model.journalWarning {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-                if model.canUseGoogleDrive && !model.changingDriveLocation && !model.sharedFolderNeedsConsent {
-                    Text(model.syncSummary).font(.caption).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
             }
@@ -607,7 +639,7 @@ struct PreferencesView: View {
                         Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Переподключить Google Drive…")) }
                             .disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Переподключить Google Drive…"))
                     }
-                    googleDisconnectButton.settingsRow(L10n.tr("Отключить"))
+                    googleDisconnectButton.settingsRow(L10n.tr("Выйти из Google"))
                 }
             }
         }
@@ -621,24 +653,22 @@ struct PreferencesView: View {
                     .id(auth.generation)
             }
             sharedSettings
-            driveDetails.disabled(auth.signingIn || model.reconnectingGoogleDrive || model.simpleDeviceDisconnected)
-            deviceStorage
+            driveDetails
         }
     }
 
     private var deviceStorage: some View {
         SettingsCard(L10n.tr("Хранилище устройств"), icon: "externaldrive", help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
-            ForEach(model.deviceStorage) { device in
-                HStack {
+            let devices = model.deviceStorage
+            ForEach(devices) { device in
+                if device.id != devices.first?.id { Divider() }
+                HStack(spacing: 10) {
                     Image(systemName: "laptopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(device.name).help(device.name)
                         let count = L10n.tr("{0} зап.", arguments: [String(describing: device.count)])
                         let size = String(format: L10n.tr("%.2f МБ"), locale: L10n.locale, Double(device.bytes) / 1_000_000)
-                        Text(count + " · " + size).monospacedDigit().font(.callout)
-                        if let seen = device.lastSeen {
-                            Text(L10n.tr("Последний обмен: ") + seen.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale))).font(.caption).foregroundStyle(.secondary)
-                        } else if auth.connected { Text(L10n.tr("Время обмена неизвестно")).font(.caption).foregroundStyle(.secondary) }
+                        Text(count + " · " + size).monospacedDigit().font(.callout).foregroundStyle(.secondary)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -655,12 +685,11 @@ struct PreferencesView: View {
     }
 
     private var googleDisconnectButton: some View {
-        Button(L10n.tr("Отключить")) { confirmingLocalDisconnect = true }
+        Button(L10n.tr("Выйти из Google")) { confirmingLocalDisconnect = true }
             .disabled(googleBusy)
-            .accessibilityLabel(L10n.tr("Отключить") + " · Google Drive")
             .alert(L10n.tr("Отключить «{0}»?", arguments: ["Google Drive"]), isPresented: $confirmingLocalDisconnect) {
                 Button(L10n.tr("Отмена"), role: .cancel) {}
-                Button(L10n.tr("Отключить"), role: .destructive) {
+                Button(L10n.tr("Выйти из Google"), role: .destructive) {
                     do {
                         try model.disconnectGoogleDrive()
                         feedback(L10n.tr("Google Drive отключён. История сохранена на этом Mac."))
@@ -707,6 +736,7 @@ struct PreferencesView: View {
                 .accessibilityLabel(L10n.tr("Область индексации"))
                 .accessibilityValue(spotlightScopeTitle(model.spotlightScope))
             }.disabled(!model.spotlightSupported)
+            Divider()
             SettingsSwitch(title: L10n.tr("Показывать историю в Spotlight"), isOn: $model.spotlightEnabled)
                 .disabled(!model.spotlightEnabled && (!model.spotlightSupported || !model.spotlightHistoryReady))
             if !model.spotlightSupported {
@@ -840,15 +870,14 @@ struct PreferencesView: View {
                     let selection = await model.chooseDriveFolder()
                     let selected = selection == .selected
                     let status = model.migrationStatus
-                    if !selected && model.driveLocation.folderID == nil {
-                        let failure = selection.failureMessage
-                        do {
-                            try auth.disconnect()
+                    do {
+                        if try model.disconnectIfFirstFolderUnselected(selection) {
                             let disconnected = L10n.tr("Папка не выбрана. Google отключён, локальная история сохранена.")
-                            feedback([failure, disconnected].compactMap { $0 }.joined(separator: "\n"), error: true)
-                        } catch {
-                            feedback([failure, error.localizedDescription].compactMap { $0 }.joined(separator: "\n"), error: true)
+                            feedback([selection.failureMessage, disconnected].compactMap { $0 }.joined(separator: "\n"), error: true)
+                            return
                         }
+                    } catch {
+                        feedback([selection.failureMessage, error.localizedDescription].compactMap { $0 }.joined(separator: "\n"), error: true)
                         return
                     }
                     model.onboardingDriveFolder = false
@@ -890,14 +919,14 @@ struct PreferenceControlLayout<Control: View>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack {
+            HStack(spacing: 10) {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
-                Spacer(minLength: 0)
+                    .frame(minWidth: 86, idealWidth: 92, maxWidth: .infinity, alignment: .leading)
                 control().fixedSize()
             }
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
-                control().frame(maxWidth: .infinity, alignment: .trailing)
+                control().frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

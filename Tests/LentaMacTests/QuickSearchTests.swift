@@ -58,6 +58,37 @@ final class QuickSearchTests: XCTestCase {
         }
     }
 
+    @MainActor func testReturningToCompletedQueryReplaysOCRDespiteCancelledScans() throws {
+        let generation = UUID()
+        func request(_ term: String) -> QuickSearch.Request {
+            .init(term: term, scope: .all, rule: nil, available: true, revision: 1, indexGeneration: generation)
+        }
+        let a = request("invoice"), b = request("notes")
+        let selection = QuickSelection()
+        selection.completed = a
+        let previousA = selection.beginScan(a)
+        let cancelledB = selection.beginScan(b)
+        XCTAssertFalse(selection.shouldIncludeImageNow(UUID(), for: b))
+        let currentA = selection.beginScan(a)
+
+        var replica = Replica(device: "local")
+        let id = UUID()
+        replica.make(.insert(.init(kind: .image, text: "scan", source: "Photos", deviceName: "Mac",
+                                   fingerprint: "current")), clipID: id)
+        let image = try XCTUnwrap(replica.clips[id])
+        let entry = LocalTextIndex.Entry(fingerprint: "current", text: "Invoice", formatVersion: 2)
+        XCTAssertFalse(selection.shouldIncludeImageNow(id, for: a))
+        XCTAssertNil(selection.endScan(cancelledB))
+        XCTAssertNil(selection.endScan(previousA))
+
+        let indexed = try XCTUnwrap(selection.endScan(currentA))
+        XCTAssertEqual(indexed, Set([id]))
+        selection.replaceRows([], variant: nil, input: a)
+        if indexed.contains(id) { selection.includeRecognizedImage(image, entry: entry, term: a.term) }
+        XCTAssertEqual(selection.rows.map(\.id), [id])
+        XCTAssertTrue(selection.shouldIncludeImageNow(id, for: a))
+    }
+
     @MainActor func testLateOCRRespectsLimitOrderAndKeyboardSelection() async throws {
         var replica = Replica(device: "local")
         for offset in 0..<105 {

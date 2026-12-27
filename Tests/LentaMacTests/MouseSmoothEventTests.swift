@@ -48,6 +48,107 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertFalse(mouse.healthTimerActive)
     }
 
+    @MainActor func testStableHealthChecksReuseSnapshotUntilContextOrSettingsChange() throws {
+        let name = "Lenta.MouseSnapshot.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        let app = NSRunningApplication.current
+        let target = WheelInputTap.Target(application: app, pid: app.processIdentifier,
+                                          bundleID: "test.canvas", canPostFrames: false)
+        func snapshot(_ pid: Int32?, health: Bool = true) -> WheelInputTap.Options {
+            mouse.inputOptions(target: target, healthCheck: health, frontPID: pid, applications: [])
+        }
+        for _ in 0..<30 {
+            XCTAssertTrue(snapshot(target.pid).profile(for: target.pid).smooth)
+        }
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 1)
+        XCTAssertNil(snapshot(nil).frontPID)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 2)
+        _ = snapshot(nil, health: false)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 3)
+        mouse.applicationProfiles = [target.bundleID: .precise]
+        XCTAssertFalse(snapshot(nil).profile(for: target.pid).smooth)
+        mouse.excludedApps = target.bundleID
+        XCTAssertTrue(snapshot(nil).excluded.contains(target.pid))
+        mouse.stopForTermination()
+        _ = snapshot(nil)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 6)
+        let granted = WheelInputTap.Target(application: app, pid: target.pid, bundleID: target.bundleID,
+                                           canPostFrames: true)
+        _ = mouse.inputOptions(target: granted, healthCheck: true, frontPID: nil, applications: [])
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 7)
+        XCTAssertTrue(mouse.inputOptions(target: nil, healthCheck: true, frontPID: nil, applications: []).running.isEmpty)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 8)
+    }
+
+    @MainActor func testWorkspaceChangeForcesNextHealthCheckToReadApplications() throws {
+        let name = "Lenta.MouseWorkspace.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        _ = mouse.inputOptions(target: nil)
+        XCTAssertEqual(mouse.workspaceReads, 1)
+        _ = mouse.inputOptions(target: nil, healthCheck: true)
+        XCTAssertEqual(mouse.workspaceReads, 1)
+        mouse.invalidateWorkspaceSnapshot()
+        _ = mouse.inputOptions(target: nil, healthCheck: true)
+        XCTAssertEqual(mouse.workspaceReads, 2)
+        _ = mouse.inputOptions(target: nil)
+        XCTAssertEqual(mouse.workspaceReads, 3)
+        mouse.stopForTermination()
+        _ = mouse.inputOptions(target: nil, healthCheck: true)
+        XCTAssertEqual(mouse.workspaceReads, 4)
+        mouse.stopForTermination()
+    }
+
+    @MainActor func testHealthChecksDetectHelperChangesWithoutActivation() throws {
+        let name = "Lenta.MouseHelper.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        let own = NSRunningApplication.current
+        guard let helper = NSWorkspace.shared.runningApplications.first(where: {
+            $0.processIdentifier > 0 && $0 != own && !$0.isTerminated && $0.activationPolicy == .regular
+        }) else { throw XCTSkip("Needs another running application as a process identity") }
+        func snapshot(_ apps: [NSRunningApplication]) -> WheelInputTap.Options {
+            mouse.inputOptions(target: nil, healthCheck: true, frontPID: own.processIdentifier, applications: apps)
+        }
+        XCTAssertTrue(snapshot([own]).running.isEmpty)
+        let stable = [own, helper]
+        for _ in 0..<30 {
+            XCTAssertEqual(snapshot(stable).running, [helper.processIdentifier])
+        }
+        XCTAssertEqual(snapshot([helper, own]).applications[helper.processIdentifier], helper)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 2)
+        XCTAssertTrue(snapshot([own]).profiles.isEmpty)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 3)
+    }
+
+    func testIsolatedStepAt60HzWithAndWithoutSynchronousFirstPixel() {
+        for (distance, duration, legacy, scoped, single) in [
+            (90.72, 4.35, [73, 23], [73, 24], 91),
+            (22.0, 1.75, [12, 5], [11, 5], 22),
+            (24.0, 2.0, [13, 5], [13, 6], 24)
+        ] {
+            XCTAssertEqual(Int(distance.rounded()), single)
+            for first in 0...1 {
+                var motion = ScrollMotion()
+                motion.add(ScrollVector(y: distance - Double(first)))
+                var points = first, events = first
+                var fraction = 0.0
+                for _ in 0..<120 where !motion.pending.isEmpty {
+                    fraction += motion.advance(seconds: 1.0 / 60, response: WheelTuning.response(forDuration: duration)).y
+                    let step = Int(fraction)
+                    fraction -= Double(step)
+                    if step != 0 { events += 1; points += step }
+                }
+                XCTAssertTrue(motion.pending.isEmpty)
+                XCTAssertEqual([points, events], first == 0 ? legacy : scoped)
+            }
+        }
+    }
+
     @MainActor func testNewDefaultsPreserveExistingTuples() throws {
         let name = "Lenta.MouseDefaults.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

@@ -1,9 +1,10 @@
-Lenta 0.5.50 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.51 · macOS 14+ · Apple Silicon and Intel
 
-• If another Mac disconnects this device, the sync button opens reconnection settings. Lenta shows a waiting status when offline.
-• After an interrupted folder move, Lenta checks the selected location with Google Drive before resuming sync. A fallback sign-out record handles a failed local write.
-• Protected sync requests IDs for up to 20 changes at once and checks stored receipts in the background.
-• Lenta briefly checks for new copies more often after a copy and slows down when the display sleeps. Quick search can narrow matches using terms from different fields.
-• Local scrolling respects the app profile. Lenta cancels remaining wheel motion when the receiving process goes away.
+• Quick Search reuses a temporary index as you type. Closing the panel releases the index.
+• Lenta retries Google Drive sync when the network returns. Local edits no longer trigger frequent retries while offline.
+• Cancelling the first Drive folder selection signs you out and clears sync status. Your local history stays on this Mac.
+• Try “mouse speed”, “hot corner” or “how long to keep” in Settings search. Press Return to jump to the matching control.
+• In Sync, you can sign out of Google or disconnect an individual Mac. See how much space each device’s history uses in Data and backups.
+• Wheel checks reuse information about apps and displays when nothing has changed. Your scrolling preferences stay the same.
 
 macOS may ask for confirmation on first launch. Sparkle verifies in-app updates.

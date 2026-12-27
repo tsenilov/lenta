@@ -9,7 +9,7 @@ package struct HistorySearchIndex: Sendable {
     // consider contiguous runs of ASCII alphanumerics or Russian letters under English/Russian
     // collation. Other scripts, combining marks, ignorable controls and
     // alternate representations go to Foundation without negative filtering.
-    private struct Signature: Sendable {
+    fileprivate struct Signature: Sendable {
         var words = SIMD4<UInt64>(repeating: 0)
 
         mutating func add(_ text: String) -> Bool {
@@ -74,14 +74,53 @@ package struct HistorySearchIndex: Sendable {
             self.required = required
         }
 
-        /// Both layout variants search the same fields and OCR snapshot.
-        /// An unsupported query still goes through the full predicate.
-        package static func permits(_ clip: Clip, primary: Self?, alternate: Self?,
-                                    recognized: (Clip) -> String?) -> (primary: Bool, alternate: Bool) {
+        fileprivate func permits(_ signature: Signature) -> Bool {
+            signature.permits(required)
+        }
+    }
+
+    /// One panel, one history revision. Offsets are hints only since switching
+    /// scopes can put another clip at the same offset without a history edit.
+    package struct CandidateCache: Sendable {
+        private struct Entry: Sendable {
+            let id: UUID
+            let signature: Signature
+        }
+
+        private let limit: Int
+        private var slots: [Entry?] = []
+        package var slotCount: Int { slots.count }
+
+        package init(limit: Int = 100_000) {
+            self.limit = max(0, min(limit, 100_000))
+        }
+
+        package mutating func permits(_ clip: Clip, at offset: Int, primary: CandidateFilter?,
+                                      alternate: CandidateFilter?, recognized: (Clip) -> String?)
+            -> (primary: Bool, alternate: Bool) {
             guard primary != nil || alternate != nil else { return (true, true) }
-            let signature = Signature.record(clip, recognized: recognized)
-            return (primary.map { signature.permits($0.required) } ?? true,
-                    alternate.map { signature.permits($0.required) } ?? true)
+            var signature: Signature
+            if slots.indices.contains(offset), let entry = slots[offset], entry.id == clip.id {
+                signature = entry.signature
+            } else {
+                signature = Signature.record(clip, recognized: { _ in nil })
+                if (0..<limit).contains(offset) {
+                    let entry = Entry(id: clip.id, signature: signature)
+                    if offset == slots.count {
+                        slots.append(entry)
+                    } else if offset < slots.count {
+                        slots[offset] = entry
+                    } else {
+                        // A smart rule can skip a range of records.
+                        slots.append(contentsOf: repeatElement(nil, count: offset - slots.count))
+                        slots.append(entry)
+                    }
+                }
+            }
+            // OCR can arrive within the same generation. Only extend the local
+            // copy so neither a stale miss nor an old OCR signature survives.
+            if let text = recognized(clip), !signature.add(text) { return (true, true) }
+            return (primary?.permits(signature) ?? true, alternate?.permits(signature) ?? true)
         }
     }
 

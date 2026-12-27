@@ -39,7 +39,7 @@ struct PastePreferencesView: View {
     @ObservedObject var permission: PastePermission
     @State var inspected = false
     @State private var confirmReset = false
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -54,8 +54,8 @@ struct PastePreferencesView: View {
                     : L10n.tr("Доступ для {0} не выдан", arguments: [target.name]))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            primaryAction
             PreferenceActions {
-                primaryAction
                 checkButton.settingsRow(L10n.tr("Проверить доступ"))
                 if PastePermission.usesScopedAccess ? permission.snapshot.accessibility : !permission.allowed {
                     Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
@@ -71,15 +71,30 @@ struct PastePreferencesView: View {
             }
             Divider()
             PreferenceActions {
-                Button(L10n.tr("Копировать диагностику")) { permission.copyDiagnostics() }.settingsRow(L10n.tr("Копировать диагностику"))
-                Button(L10n.tr("Показать Lenta в Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }.settingsRow(L10n.tr("Показать Lenta в Finder"))
-            }
+                Button { permission.copyDiagnostics() } label: {
+                    PreferenceActionLabel(title: L10n.tr("Копировать диагностику"))
+                }.settingsRow(L10n.tr("Копировать диагностику"))
+                Button { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) } label: {
+                    PreferenceActionLabel(title: L10n.tr("Показать Lenta в Finder"))
+                }.settingsRow(L10n.tr("Показать Lenta в Finder"))
+            }.font(.callout).controlSize(.small).buttonStyle(.link)
             if !PastePermission.usesScopedAccess {
                 resetButton.settingsRow(L10n.tr("Сбросить разрешение только Lenta"))
             }
         }
         .onAppear { permission.refresh() }
-        .onReceive(timer) { _ in permission.refresh() }
+        // The permissions page may remain open behind other windows for hours.
+        // Update on reactivation and only refresh while this window is active.
+        .task(id: activeState) {
+            guard activeState != .inactive else { return }
+            permission.refresh()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(ready ? 10 : 2), tolerance: .milliseconds(400)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                permission.refresh()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await permission.checkAgain() } }
     }
 
@@ -88,7 +103,7 @@ struct PastePreferencesView: View {
     }
 
     private var status: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
                 .foregroundStyle(ready ? Color.green : Color.secondary)
                 .accessibilityHidden(true)

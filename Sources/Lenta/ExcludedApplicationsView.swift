@@ -48,8 +48,11 @@ struct ExcludedApplicationsView: View {
                     if !expanded { draft = value; message = ""; expanded = true }
                     editing = true
                 } label: {
-                    PreferenceActionLabel(title: L10n.tr("Ввести идентификаторы вручную"))
+                    PreferenceActionLabel(title: L10n.tr("Ввести ID…"))
                 }
+                .buttonStyle(.link)
+                .help(L10n.tr("Ввести идентификаторы вручную"))
+                .accessibilityLabel(L10n.tr("Ввести идентификаторы вручную"))
                 .settingsRow(L10n.tr("Ввести идентификаторы вручную"))
             }
             if expanded {

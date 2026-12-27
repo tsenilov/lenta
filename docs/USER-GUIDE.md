@@ -94,6 +94,8 @@ The optional mouse module’s own smoothed wheel frames also follow this routing
 
 Available settings are visible on their pages. Press **⌘F** to focus the local search in the left pane. Type “plain text”, choose the paste action or slots 1–9 with the arrow keys and press **Return**. The matching row is highlighted without starting shortcut recording. General queries still lead to groups. Escape clears the search.
 
+If you forget the exact name, try “hot corner”, “mouse speed”, “how long to keep” or “ignore app”. Jumping to a control leaves its value unchanged.
+
 Hover over **?** next to a settings group for a short tip. Click **?** for the full explanation. Press Esc or click outside to close it.
 
 ## 4. Preview and compound content
@@ -336,6 +338,8 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history stays available offline.
 
+Keep copying while offline. Lenta retries Drive sync when the network returns. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
+
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
 On a fresh connection, signing into the same Google account starts ordinary
@@ -382,8 +386,9 @@ access. Existing protected entries stay on their devices and in the protected
 stream. Other Macs in the group can choose the switch on their own settings
 pages. The same group can be used again if you re-enable protection on this Mac.
 
-The Sync page also shows the Mac name and device storage. Ordinary sync uses the
-hidden **appDataFolder**, outside My Drive. Existing manually selected folders
+In **Sync**, you can change the name of this Mac. **Sign out of Google** ends Lenta’s session on this Mac. Open **Data and backups → Device storage** to see how much local space each history uses. The eye button hides a history in the sidebar while keeping the device connected.
+
+Ordinary sync uses the hidden **appDataFolder**, outside My Drive. Existing manually selected folders
 keep their current connection. If you choose a folder during initial setup,
 Google grants limited access to that folder.
 

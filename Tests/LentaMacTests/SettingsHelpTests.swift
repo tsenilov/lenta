@@ -8,6 +8,11 @@ final class SettingsHelpTests: XCTestCase {
     func testHoverPreviewsOneParagraph() {
         XCTAssertEqual(SettingsHelp.preview("First\n\nSecond"), "First")
         XCTAssertEqual(SettingsHelp.preview("First"), "First")
+        let long = String(repeating: "Detail ", count: 40)
+        XCTAssertEqual(SettingsHelp.preview("One sentence. " + long), "One sentence.")
+        XCTAssertEqual(SettingsHelp.preview("検索。" + long), "検索。")
+        XCTAssertLessThanOrEqual(SettingsHelp.preview(long).count, 140)
+        XCTAssertTrue(SettingsHelp.preview(long).hasSuffix("…"))
     }
 
     @MainActor func testEveryPageOffersContextualHelp() async throws {

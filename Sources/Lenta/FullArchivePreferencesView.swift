@@ -30,7 +30,7 @@ struct FullArchivePreferencesView: View {
 
     private var busy: Bool { model.archiveBusy || task != nil }
     private var driveReady: Bool {
-        !busy && model.canUseGoogleDrive && !model.sharedFolderNeedsConsent &&
+        !busy && model.backupConnectionHint == nil &&
             !model.syncing && !model.changingDriveLocation && !model.settingsCloudBusy
     }
     private var validPassword: Bool { password.count >= 12 && password.utf8.count <= 1024 }
@@ -110,6 +110,7 @@ struct FullArchivePreferencesView: View {
                 else { model.automaticArchiveBackups = false }
             }
         ), hint: L10n.tr("Ежедневная копия на Google Drive"), context: L10n.tr("Архив истории")).disabled(busy)
+        BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticArchiveBackups)
         PreferenceActions {
             Button(L10n.tr("Копии на Google Drive…")) {
                 perform {
@@ -123,9 +124,6 @@ struct FullArchivePreferencesView: View {
             }.disabled(!driveReady)
                 .accessibilityLabel(L10n.tr("Архив истории") + " · " + L10n.tr("Копии на Google Drive…"))
                 .settingsRow(L10n.tr("Копии на Google Drive…"))
-        }
-        if !model.canUseGoogleDrive {
-            Text(L10n.tr("Подключите Google Drive.")).font(.caption).foregroundStyle(.secondary)
         }
         Divider()
         Button { confirmingForget = true } label: {

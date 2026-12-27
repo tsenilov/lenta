@@ -92,7 +92,7 @@ struct ThemePreferences: View {
     var body: some View {
         Button { choosing = true } label: {
             HStack(spacing: 8) {
-                Text(theme.catalogLabel).lineLimit(1)
+                Text(theme.catalogLabel).lineLimit(1).frame(minWidth: 115, alignment: .leading)
                 Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
             }
         }

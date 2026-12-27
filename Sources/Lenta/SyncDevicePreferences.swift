@@ -122,22 +122,17 @@ struct SyncDevicePreferences: View {
         let button = Button(L10n.tr("Отключить"), action: action)
             .accessibilityLabel(L10n.tr("Отключить") + " · " + name + (current ? " · " + L10n.tr("Этот Mac") : ""))
             .disabled(blocked)
-        return ViewThatFits(in: .horizontal) {
-            HStack {
-                deviceLabel(name, current: current, date: date)
-                Spacer(minLength: 8)
-                button
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                deviceLabel(name, current: current, date: date)
-                button
-            }
+        return HStack(spacing: 10) {
+            deviceLabel(name, current: current, date: date)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            button.fixedSize()
         }
     }
 
     private func deviceLabel(_ name: String, current: Bool, date: Date?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name + (current ? " · " + L10n.tr("Этот Mac") : "")).fixedSize(horizontal: false, vertical: true)
+                .privacySensitive()
             if let date {
                 note(L10n.tr("Последний обмен: ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)))
             } else {
@@ -171,31 +166,32 @@ struct SyncDevicePreferences: View {
     private var protection: some View {
         SettingsCard(L10n.tr("Защищённая синхронизация"), icon: "lock.shield", help:
             L10n.tr("Google Drive доставляет зашифрованные записи и подтверждения отзыва. Каждое устройство прекращает отправку отключённому Mac и подтверждает смену ключа. Офлайн-устройства подтвердят переход после подключения.")) {
-            if let notice = model.protectedInvitationNotice { note(notice) }
-            switch model.syncEnrollment {
-            case .unresolved: EmptyView()
-            case .simple:
-                modeButton(.protect)
-            case .legacy:
-                if model.canEnableSimpleSync { modeButton(.simple) }
-                compatibility
-            case .waitingForProtected:
-                guest
-                if model.protectedPairingReview == nil { compatibility }
-            case .protectedGroup:
-                if let state = model.protectedSyncState {
-                    if model.driveLocation.folderID == nil { host }
-                    groupDetails(state)
-                    if model.canConvertProtectedSyncToSimple {
-                        Divider()
-                        modeButton(.convert)
+            Group {
+                if let notice = model.protectedInvitationNotice { note(notice) }
+                switch model.syncEnrollment {
+                case .unresolved: EmptyView()
+                case .simple:
+                    modeButton(.protect)
+                case .legacy:
+                    if model.canEnableSimpleSync { modeButton(.simple) }
+                    compatibility
+                case .waitingForProtected:
+                    guest
+                    if model.protectedPairingReview == nil { compatibility }
+                case .protectedGroup:
+                    if let state = model.protectedSyncState {
+                        if model.driveLocation.folderID == nil { host }
+                        groupDetails(state)
+                        if model.canConvertProtectedSyncToSimple {
+                            Divider()
+                            modeButton(.convert)
+                        }
+                    } else if model.protectedInvitationNotice == nil {
+                        note(model.syncSummary)
                     }
-                } else if model.protectedInvitationNotice == nil {
-                    note(model.syncSummary)
                 }
-            }
+            }.disabled(blocked)
         }
-        .disabled(blocked)
         .alert(change == .legacyGroup ? L10n.tr("Создать отдельную группу?") : change?.title ?? "",
                isPresented: $changingMode, presenting: change) { action in
             Button(L10n.tr("Отмена"), role: .cancel) {}

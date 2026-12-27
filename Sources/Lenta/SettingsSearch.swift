@@ -17,6 +17,12 @@ struct SettingsDestination: Identifiable, Equatable {
     }
     var rowID: Row? { row.map { Row(heading: heading, label: $0) } }
 
+    // Keep the search result compact when the group repeats the page name.
+    var context: String {
+        let section = L10n.tr(page.rawValue)
+        return heading == section || label == heading ? section : section + " · " + heading
+    }
+
     struct Jump: Equatable {
         let target: SettingsDestination
         let request = UUID()
@@ -24,26 +30,27 @@ struct SettingsDestination: Identifiable, Equatable {
 
     // A synonym identifies a built-in control, even if the group also matches.
     private static let rowAliases: [String: [String]] = [
-        "Запускать Lenta при входе в систему": ["автозапуск", "автозагрузка", "login", "startup", "launch"],
+        "Запускать Lenta при входе в систему": ["автозапуск", "автозагрузка", "запуск при включении", L10n.tr("запуск при включении"), "login", "startup", "launch"],
         "Записывать историю": ["пауза", "pause", "recording"],
         "Сохранять повторные копии отдельно": ["дубликаты", L10n.tr("Дубликаты"), "duplicates"],
         "Показывать левое меню": ["sidebar", "боковая панель"],
-        "Открывать панель из угла экрана": ["активный угол", "hot corner"],
+        "Открывать панель из угла экрана": ["активный угол", "горячий угол", L10n.tr("горячий угол"), "hot corner"],
         "Тема": ["оформление", "цвет", "theme"],
         "Язык интерфейса": ["language"],
         "Общие настройки на всех Mac": ["синхронизация настроек", "shared settings"],
+        "Выйти из Google": ["отключить Google", "выйти из аккаунта", "sign out", "disconnect google", L10n.tr("Отключить") + " Google"],
         "Код группы": ["group code"],
         "Создать защищённую группу": ["create group"],
         "Подключиться к группе": ["join group"],
         "Пропускать ключи и токены известных форматов": ["секреты", "secrets", "pem"],
-        "Ввести идентификаторы вручную": ["bundle id", "идентификатор приложения"],
+        "Ввести идентификаторы вручную": ["bundle id", "идентификатор приложения", L10n.tr("Ввести ID…")],
         "Находить текст внутри изображений": ["ocr", "распознавание", "фото", "screenshot"],
         "Показывать историю в Spotlight": ["спотлайт", "системный поиск", "spotlight"],
         "Область индексации": ["индексация", "indexing"],
         "Реверс колеса мыши": ["инверсия", "направление", "reverse"],
-        "Скорость колеса": ["speed"],
+        "Скорость колеса": ["speed", "скорость мыши", L10n.tr("скорость мыши"), "mouse speed"],
         "Плавная прокрутка колесом": ["smooth"],
-        "Хранить историю": ["срок хранения", "автоочистка", "retention"],
+        "Хранить историю": ["срок хранения", "автоочистка", "сколько хранить", L10n.tr("сколько хранить"), "retention"],
         "Место на диске и корзина…": ["корзина", "trash", "storage"],
         "Создать копию": [L10n.tr("Создать копию") + "…", "Полная резервная копия", L10n.tr("Полная резервная копия")],
         "Выгрузить в файл…": ["экспорт", "export"],
@@ -61,9 +68,12 @@ struct SettingsDestination: Identifiable, Equatable {
         let labels: [(key: String, title: String, terms: [String])]
         let titles: [String]
         let words: String
+        let groupQueries: [String]
 
-        init(_ page: PreferencesView.Page, _ title: String, _ labels: [String], _ aliases: String = "") {
+        init(_ page: PreferencesView.Page, _ title: String, _ labels: [String], _ aliases: String = "",
+             groupQueries: [String] = []) {
             self.page = page
+            self.groupQueries = groupQueries
             heading = L10n.tr(title)
             self.labels = labels.map { key in
                 let title = L10n.tr(key)
@@ -71,7 +81,7 @@ struct SettingsDestination: Identifiable, Equatable {
             }
             titles = [heading, title, page.rawValue, L10n.tr(page.rawValue)]
             let searchable = self.labels.flatMap { $0.terms }
-            words = (titles + [aliases] + searchable)
+            words = (titles + [aliases] + searchable + groupQueries)
                 .joined(separator: " ").lowercased()
         }
     }
@@ -88,9 +98,9 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.general, "Внешний вид", ["Тема", "Язык интерфейса"]),
         Group(.general, "История", ["Показывать историю по новизне", "Вернуть мою сортировку"]),
         Group(.sync, "Google Drive", ["Войти через Google", "Синхронизировать сейчас", "Переподключить Google Drive…",
-            "Отключить", "Доверять этой папке", "Подключиться снова"],
+            "Выйти из Google", "Доверять этой папке", "Подключиться снова"],
             ["Код этого Mac", "Разрешить доступ к истории"].map { $0 + " " + L10n.tr($0) }.joined(separator: " ")
-                + " аккаунт облако обмен account cloud login"),
+                + " аккаунт обмен account login", groupQueries: ["облако", "cloud", L10n.tr("облако")]),
         Group(.sync, "Устройства Ленты", [], "устройства отключить mac последний обмен devices disconnect " + L10n.tr("Отключить") + " " + L10n.tr("Последний обмен: ")),
         Group(.sync, "Защищённая синхронизация", ["Код группы", "Создать защищённую группу", "Подключиться к группе",
             "Включить защиту…", "Пригласить Mac", "Найти приглашение", "Завершить подключение", "Включить простой вход…",
@@ -100,9 +110,10 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.sync, "Настройки", ["Общие настройки на всех Mac"]),
         Group(.sync, "Имя этого Mac", ["Сохранить имя Mac"], "название компьютера device name"),
         Group(.sync, "Папка Google Drive", ["Синхронизировать конкретную папку…", "Подключить с выбором папки…"], "folder"),
-        Group(.sync, "Хранилище устройств", [], "устройства скрыть devices"),
         Group(.privacy, "Запись истории", ["Записывать историю", "Пропускать ключи и токены известных форматов"]),
-        Group(.privacy, "Исключённые приложения", ["Добавить приложение…", "Ввести идентификаторы вручную"], "исключения пароли exclusions passwords"),
+        Group(.privacy, "Исключённые приложения", ["Добавить приложение…", "Ввести идентификаторы вручную"],
+            "исключения пароли exclusions passwords",
+            groupQueries: ["не копировать из приложения", "ignore app", L10n.tr("не копировать из приложения")]),
         Group(.privacy, "Поиск по фотографиям", ["Находить текст внутри изображений", "Удалить распознанный индекс"],
             "картинок"),
         Group(.privacy, "Поиск Spotlight", ["Показывать историю в Spotlight", "Область индексации", "Этот Mac", "Избранное", "Все устройства"],
@@ -125,6 +136,7 @@ struct SettingsDestination: Identifiable, Equatable {
             "Забыть сохранённый пароль копий", "Создать копию", "Копии на Google Drive…"], "экспорт импорт восстановление backup restore"),
         Group(.data, "Только настройки", ["Каждый день на Google Drive", "Создать копию сейчас", "Копии на Google Drive…",
             "Выгрузить в файл…", "Восстановить из файла…"], "резервная копия экспорт импорт backup restore"),
+        Group(.data, "Хранилище устройств", [], "устройства скрыть devices " + L10n.tr("Скрыть из бокового меню") + " " + L10n.tr("Вернуть в боковое меню")),
         Group(.updates, "Обновления", ["Проверять автоматически", "Проверить обновления"], "версия updates version")
     ]
 
@@ -148,9 +160,15 @@ struct SettingsDestination: Identifiable, Equatable {
         func find(_ text: String) -> [Self] {
             let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
             var hits: [Self] = []
+            var preferred: [Self] = []
             for group in groups {
                 guard manualOrder || group.page != .general || group.heading != L10n.tr("История"),
                       tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { continue }
+                // A whole group synonym outranks incidental matches in unrelated rows.
+                if group.groupQueries.contains(where: { $0.localizedCaseInsensitiveCompare(text) == .orderedSame }) {
+                    preferred.append(Self(page: group.page, heading: group.heading, label: group.heading))
+                    continue
+                }
                 var matches = group.labels.filter { entry in
                     entry.terms.contains { $0.localizedStandardContains(text) }
                 }
@@ -184,7 +202,7 @@ struct SettingsDestination: Identifiable, Equatable {
                     hits.append(Self(page: group.page, heading: group.heading, label: group.heading))
                 }
             }
-            return hits.sorted { left, right in
+            return preferred + hits.sorted { left, right in
                 if (left.row != nil) != (right.row != nil) { return left.row != nil }
                 return left.label.localizedStandardContains(text) && !right.label.localizedStandardContains(text)
             }
@@ -264,9 +282,7 @@ struct SettingsFindField: View {
                                     Image(systemName: icon(item.page)).frame(width: 16).accessibilityHidden(true).foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(item.label).font(.callout).fixedSize(horizontal: false, vertical: true)
-                                        Text(item.label == item.heading
-                                             ? L10n.tr(item.page.rawValue)
-                                             : L10n.tr(item.page.rawValue) + " · " + item.heading)
+                                        Text(item.context)
                                             .font(.caption).foregroundStyle(.secondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }

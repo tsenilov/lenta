@@ -66,20 +66,44 @@ enum QuickSearch {
 
     static func results(_ records: [Clip], matching search: AppModel.TextSearch,
                         scope: Scope = .all, filter: SmartFilter? = nil) async -> [Clip] {
-        scan(records, matching: search, alternate: nil, scope: scope, filter: filter).rows
+        var cache = HistorySearchIndex.CandidateCache(limit: 0)
+        return scan(records, matching: search, alternate: nil, scope: scope, filter: filter, cache: &cache).rows
     }
 
     static func results(_ records: [Clip], request: Request,
                         entries: [UUID: LocalTextIndex.Entry]) async -> (rows: [Clip], variant: String?) {
+        var cache = HistorySearchIndex.CandidateCache(limit: 0)
+        return scan(records, request: request, entries: entries, cache: &cache)
+    }
+
+    // Serialized off the main actor. A cancelled scan may leave complete,
+    // individually valid signatures, never a partial result list.
+    actor Session {
+        private var revision: Int?
+        private var cache = HistorySearchIndex.CandidateCache()
+
+        func results(_ records: [Clip], request: Request, entries: [UUID: LocalTextIndex.Entry])
+            -> (rows: [Clip], variant: String?) {
+            guard !Task.isCancelled else { return ([], nil) }
+            if revision != request.revision {
+                cache = HistorySearchIndex.CandidateCache()
+                revision = request.revision
+            }
+            return QuickSearch.scan(records, request: request, entries: entries, cache: &cache)
+        }
+    }
+
+    private static func scan(_ records: [Clip], request: Request, entries: [UUID: LocalTextIndex.Entry],
+                             cache: inout HistorySearchIndex.CandidateCache) -> (rows: [Clip], variant: String?) {
         guard request.available, !Task.isCancelled else { return ([], nil) }
         let search = request.search(request.term, entries: entries)
         return scan(records, matching: search, alternate: request.allWords ? nil : search.alternate(),
-                    scope: request.scope, filter: request.rule?.smartFilter)
+                    scope: request.scope, filter: request.rule?.smartFilter, cache: &cache)
     }
 
     private static func scan(_ records: [Clip], matching search: AppModel.TextSearch,
-                             alternate: AppModel.TextSearch?, scope: Scope,
-                             filter: SmartFilter?) -> (rows: [Clip], variant: String?) {
+                             alternate: AppModel.TextSearch?, scope: Scope, filter: SmartFilter?,
+                             cache: inout HistorySearchIndex.CandidateCache) -> (rows: [Clip], variant: String?) {
         let now = Date()
         var result: [Clip] = [], fallback: [Clip] = []
         // The delimiter resets the trigram window so words may match different fields.
@@ -92,8 +116,8 @@ enum QuickSearch {
         for (index, clip) in records.enumerated() {
             if index.isMultiple(of: 32), Task.isCancelled { return ([], nil) }
             guard scope.contains(clip, filter: filter, now: now) else { continue }
-            let allowed = HistorySearchIndex.CandidateFilter.permits(clip, primary: primary, alternate: secondary,
-                                                                     recognized: search.recognizedText)
+            let allowed = cache.permits(clip, at: index, primary: primary, alternate: secondary,
+                                        recognized: search.recognizedText)
             if allowed.primary && search.matches(clip) {
                 result.append(clip)
                 if result.count == limit { break }
@@ -105,6 +129,7 @@ enum QuickSearch {
                 if fallback.count == limit { secondary = nil }
             }
         }
+        guard !Task.isCancelled else { return ([], nil) }
         if result.isEmpty && !fallback.isEmpty { return (fallback, alternate?.query) }
         return (result, nil)
     }
@@ -279,7 +304,34 @@ enum QuickCommand: Equatable {
     @Published var completed: QuickSearch.Request?
     @Published var alternative: String?
     let commands = PassthroughSubject<QuickCommand, Never>()
-    var indexedDuringSearch = Set<UUID>()
+    let searchSession = QuickSearch.Session()
+    private var activeScan: (token: UUID, input: QuickSearch.Request)?
+    private var indexedDuringSearch = Set<UUID>()
+
+    func beginScan(_ input: QuickSearch.Request) -> UUID {
+        let token = UUID()
+        activeScan = (token, input)
+        indexedDuringSearch.removeAll()
+        return token
+    }
+
+    func shouldIncludeImageNow(_ id: UUID, for input: QuickSearch.Request) -> Bool {
+        // Returning to A before B finishes leaves completed == A. Rows from
+        // the new A snapshot still need every OCR update received in flight.
+        if activeScan?.input == input {
+            indexedDuringSearch.insert(id)
+            return false
+        }
+        return completed == input
+    }
+
+    func endScan(_ token: UUID) -> Set<UUID>? {
+        // A cancelled task can resume after its successor took a snapshot.
+        guard activeScan?.token == token else { return nil }
+        activeScan = nil
+        defer { indexedDuringSearch.removeAll() }
+        return indexedDuringSearch
+    }
 
     func replaceRows(_ replacement: [Clip], variant: String?, input: QuickSearch.Request) {
         let sameSearch = input.term == completed?.term && input.scope == completed?.scope && input.allWords == completed?.allWords
@@ -549,8 +601,7 @@ struct QuickSearchView: View {
         .onReceive(index.indexed) { id in
             let current = request
             guard current.available, current.indexGeneration != nil else { return }
-            if selection.completed == current { includeImage(id, input: current) }
-            else { selection.indexedDuringSearch.insert(id) }
+            if selection.shouldIncludeImageNow(id, for: current) { includeImage(id, input: current) }
         }
         .task(id: input) {
             slow = false
@@ -612,13 +663,12 @@ struct QuickSearchView: View {
     private func refresh(_ input: Request) async {
         if !input.term.isEmpty && input.term != selection.completed?.term { try? await Task.sleep(for: .milliseconds(65)) }
         guard !Task.isCancelled, input == request else { return }
-        selection.indexedDuringSearch.removeAll()
+        let token = selection.beginScan(input)
         let records = input.scope.candidates(in: model.library)
-        let (rows, variant) = await QuickSearch.results(records, request: input, entries: index.entries)
-        guard !Task.isCancelled, input == request else { return }
+        let (rows, variant) = await selection.searchSession.results(records, request: input, entries: index.entries)
+        guard let indexed = selection.endScan(token), !Task.isCancelled, input == request else { return }
         selection.replaceRows(rows, variant: variant, input: input)
-        for id in selection.indexedDuringSearch { includeImage(id, input: input) }
-        selection.indexedDuringSearch.removeAll()
+        for id in indexed { includeImage(id, input: input) }
         selection.selectFirstIfNeeded()
         selection.completed = input
     }

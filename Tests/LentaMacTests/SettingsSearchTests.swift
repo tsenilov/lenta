@@ -64,6 +64,24 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertNil(pairing?.row)
     }
 
+    @MainActor func testEverydayPhrasesFindTheOwningControl() {
+        for (alias, label) in [("горячий угол", "Открывать панель из угла экрана"),
+                               ("скорость мыши", "Скорость колеса"),
+                               ("сколько хранить", "Хранить историю"),
+                               ("запуск при включении", "Запускать Lenta при входе в систему")] {
+            for query in [alias, L10n.tr(alias)] {
+                XCTAssertEqual(SettingsDestination.results(query).first?.row, L10n.tr(label), query)
+            }
+        }
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("облако")).first?.page, .sync)
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("не копировать из приложения")).first?.page, .privacy)
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("Хранилище устройств")).first?.page, .data)
+        XCTAssertEqual(SettingsDestination.results(L10n.tr("Устройства Ленты")).first?.page, .sync)
+        XCTAssertEqual(SettingsDestination.results("отключить Google").first?.row, L10n.tr("Выйти из Google"))
+        let updates = SettingsDestination.results(L10n.tr("Проверять автоматически")).first
+        XCTAssertEqual(updates?.context, L10n.tr("Обновления"))
+    }
+
     @MainActor func testSpotlightScopeChoicesRevealTheScopeControl() {
         for key in ["Этот Mac", "Избранное", "Все устройства"] {
             let results = SettingsDestination.results(L10n.tr(key)).filter {
@@ -200,6 +218,23 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, 100)
         if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
             try captureSettingsPreview(host, name: "settings-jump")
+        }
+        let speed = model.mouse.speed
+        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        try await Task.sleep(for: .milliseconds(120))
+        let search = try XCTUnwrap(window.firstResponder as? NSTextView)
+        search.insertText(L10n.tr("скорость мыши"), replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await Task.sleep(for: .milliseconds(160))
+        search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitForSettingsLayout {
+            children(host).compactMap { $0 as? NSScrollView }.contains {
+                $0.identifier?.rawValue == "lenta.settings.content" && $0 !== scroll && $0.contentView.bounds.origin.y > 0
+            }
+        }
+        XCTAssertFalse(children(host).contains { $0 === scroll })
+        XCTAssertEqual(model.mouse.speed, speed)
+        if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
+            try captureSettingsPreview(host, name: "settings-mouse-speed")
         }
     }
 

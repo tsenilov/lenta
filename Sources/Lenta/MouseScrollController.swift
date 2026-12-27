@@ -140,7 +140,7 @@ import LentaCore
         healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.healthTimerActive else { return }
-                self.update()
+                self.update(healthCheck: true)
             }
         }
         healthTimer?.tolerance = 0.5
@@ -156,7 +156,9 @@ import LentaCore
         stop(); framePump?.shutdown(); framePump = nil; clockScreen = nil
         update()
     }
-    func update() {
+    func update() { update(healthCheck: false) }
+
+    private func update(healthCheck: Bool) {
         reconcileHealthTimer()
         guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Выключено")); return }
         guard hasWheelEffect else {
@@ -167,7 +169,7 @@ import LentaCore
             let full = WheelInputTap.Target.hasFrameAccess(.read())
             if !full { sessionDeclined = false }
             if full && !sessionDeclined {
-                if activate(nil, session: WheelInputTap.Session()) { return }
+                if activate(nil, session: WheelInputTap.Session(), healthCheck: healthCheck) { return }
                 // Do not retry a refused global tap on every health tick.
                 sessionDeclined = true
             }
@@ -193,12 +195,12 @@ import LentaCore
             }
             target = nil
         }
-        _ = activate(target, session: nil)
+        _ = activate(target, session: nil, healthCheck: healthCheck)
     }
 
-    private func activate(_ target: WheelInputTap.Target?, session: WheelInputTap.Session?) -> Bool {
+    private func activate(_ target: WheelInputTap.Target?, session: WheelInputTap.Session?, healthCheck: Bool) -> Bool {
         if inputTap?.target != target { stop() }
-        let options = inputOptions(target: target)
+        let options = inputOptions(target: target, healthCheck: healthCheck)
         if let inputTap {
             guard inputTap.update(options) else { tapUnavailable(target); return false }
             return true
@@ -230,22 +232,110 @@ import LentaCore
     func excludesWheel(for bundleID: String?) -> Bool {
         bundleID.map { excludedBundleIDs.contains($0.lowercased()) } ?? false
     }
-    private func inputOptions(target: WheelInputTap.Target?) -> WheelInputTap.Options {
+    private struct InputSnapshot {
+        let target: WheelInputTap.Target?
+        let options: WheelInputTap.Options
+        let applications: [NSRunningApplication]
+        let pids: [Int32]
+
+        // Automatic termination may change an existing object's PID without
+        // replacing the workspace array, including transitions to/from -1.
+        var hasStablePIDs: Bool {
+            guard applications.count == pids.count else { return false }
+            for i in applications.indices {
+                let app = applications[i]
+                guard app.processIdentifier == pids[i], !app.isTerminated else { return false }
+            }
+            return true
+        }
+
+        func matches(_ current: [NSRunningApplication], excluding ownPID: Int32) -> Bool {
+            // Workspace often returns the same array. Even then, validate mutable
+            // process state against the PID values captured when building options.
+            if current == applications { return hasStablePIDs }
+            // Reordering and transient invalid entries need a membership check.
+            var remaining = options.running
+            for app in current {
+                let pid = app.processIdentifier
+                guard pid > 0, pid != ownPID, !app.isTerminated else { continue }
+                guard options.applications[pid] == app, remaining.remove(pid) != nil else { return false }
+            }
+            return remaining.isEmpty
+        }
+    }
+
+    private var cachedInput: InputSnapshot?
+    private var workspaceObservation: NSKeyValueObservation?
+    private var lastWorkspaceRead: ContinuousClock.Instant?
+    private(set) var workspaceReads = 0
+    private(set) var inputSnapshotBuilds = 0
+
+    func invalidateWorkspaceSnapshot() {
+        lastWorkspaceRead = nil
+    }
+
+    func inputOptions(target: WheelInputTap.Target?, healthCheck: Bool = false) -> WheelInputTap.Options {
+        let workspace = NSWorkspace.shared
+        let frontPID = workspace.frontmostApplication?.processIdentifier
+        guard target == nil else {
+            workspaceObservation = nil
+            invalidateWorkspaceSnapshot()
+            return inputOptions(target: target, healthCheck: healthCheck, frontPID: frontPID, applications: [])
+        }
+        // File panels can launch without activating an app. Watch the full
+        // list and retain a bounded rescan even when no notification arrives.
+        if workspaceObservation == nil {
+            workspaceObservation = workspace.observe(\.runningApplications, options: []) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.invalidateWorkspaceSnapshot() }
+            }
+        }
+        let now = ContinuousClock.now
+        if healthCheck, let lastWorkspaceRead, now - lastWorkspaceRead < .seconds(10),
+           let cachedInput, cachedInput.target == nil, cachedInput.options.frontPID == frontPID,
+           cachedInput.hasStablePIDs {
+            return cachedInput.options
+        }
+        workspaceReads += 1
+        lastWorkspaceRead = now
+        return inputOptions(target: nil, healthCheck: healthCheck, frontPID: frontPID,
+                            applications: workspace.runningApplications)
+    }
+
+    func inputOptions(target: WheelInputTap.Target?, healthCheck: Bool,
+                      frontPID: Int32?, applications: [NSRunningApplication]) -> WheelInputTap.Options {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        // File panels can appear or disappear without an activation notification.
+        // Compare process identities, not just PIDs, before reusing a session snapshot.
+        if healthCheck, let cachedInput, cachedInput.target == target,
+           cachedInput.options.frontPID == frontPID,
+           target != nil || cachedInput.matches(applications, excluding: ownPID) {
+            return cachedInput.options
+        }
+
+        var options = WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed,
+            minimumStep: minimumStep, frontPID: frontPID, running: [], excluded: [],
+            displays: target?.canPostFrames == false ? [] : displays)
+        var pids: [Int32] = []
         if let target {
-            return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
-                frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, running: [target.pid],
-                excluded: excludesWheel(for: target.bundleID) ? [target.pid] : [], displays: target.canPostFrames ? displays : [],
-                profiles: [target.pid: effectiveWheelProfile(for: target.bundleID)])
+            options.running.insert(target.pid)
+            if excludesWheel(for: target.bundleID) { options.excluded.insert(target.pid) }
+            options.profiles[target.pid] = effectiveWheelProfile(for: target.bundleID)
+        } else {
+            pids.reserveCapacity(applications.count)
+            for app in applications {
+                let pid = app.processIdentifier
+                pids.append(pid)
+                guard pid > 0, pid != ownPID, !app.isTerminated else { continue }
+                options.applications[pid] = app
+                options.running.insert(pid)
+                let bundle = app.bundleIdentifier
+                if excludesWheel(for: bundle) { options.excluded.insert(pid) }
+                options.profiles[pid] = effectiveWheelProfile(for: bundle)
+            }
         }
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            !$0.isTerminated && $0.processIdentifier > 0 && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
-        }
-        let applications = Dictionary(apps.map { ($0.processIdentifier, $0) }, uniquingKeysWith: { _, latest in latest })
-        return WheelInputTap.Options(reverse: reverse, smooth: smooth, response: response, speed: speed, minimumStep: minimumStep,
-            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            running: Set(apps.map(\.processIdentifier)), excluded: Set(apps.filter { excludesWheel(for: $0.bundleIdentifier) }.map(\.processIdentifier)),
-            displays: displays, applications: applications,
-            profiles: applications.mapValues { effectiveWheelProfile(for: $0.bundleIdentifier) })
+        inputSnapshotBuilds += 1
+        cachedInput = InputSnapshot(target: target, options: options, applications: applications, pids: pids)
+        return options
     }
     private var displays: [WheelInputTap.Display] {
         NSScreen.screens.compactMap { screen in
@@ -260,6 +350,8 @@ import LentaCore
         clockScreen = id
     }
     private func stop() {
+        workspaceObservation = nil
+        invalidateWorkspaceSnapshot()
         inputTap?.shutdown(); inputTap = nil; resetMotion()
         if #available(macOS 27.3, *) {
             // The poster captures the exact NSRunningApplication instance.
@@ -343,6 +435,7 @@ import LentaCore
         }
     }
     private func resetMotion() {
+        cachedInput = nil
         framePump?.cancel()
         if let inputTap { inputTap.update(inputOptions(target: inputTap.target), reset: true) }
     }

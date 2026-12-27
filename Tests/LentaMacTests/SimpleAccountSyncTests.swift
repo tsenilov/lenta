@@ -4,7 +4,7 @@ import LentaCore
 import XCTest
 @testable import Lenta
 
-private final class SimpleAccountHTTP: URLProtocol {
+final class SimpleAccountHTTP: URLProtocol {
     static var reply: ((URLRequest) throws -> Data)?
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -22,7 +22,7 @@ private final class SimpleAccountHTTP: URLProtocol {
 }
 
 final class SimpleAccountSyncTests: XCTestCase {
-    private final class DriveFixture {
+    final class DriveFixture {
         private struct File {
             var metadata: [String: Any]
             var data: Data

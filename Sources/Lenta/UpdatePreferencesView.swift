@@ -61,7 +61,8 @@ struct UpdatePreferencesView: View {
 
     private var status: some View {
         HStack {
-            Text(updater.status).fixedSize(horizontal: false, vertical: true)
+            Text(updater.status == L10n.tr("Обновления из GitHub Releases") ? "GitHub Releases" : updater.status)
+                .fixedSize(horizontal: false, vertical: true).accessibilityLabel(updater.status)
             if busy && updater.progress == nil { ProgressView().controlSize(.small) }
         }
     }
@@ -75,7 +76,8 @@ struct UpdatePreferencesView: View {
                     .help(updater.installHint)
                     .accessibilityHint(updater.installHint)
             } else if !busy {
-                Button(L10n.tr("Проверить обновления")) { Task { await updater.check() } }
+                Button(L10n.tr("Проверить")) { Task { await updater.check() } }
+                    .accessibilityLabel(L10n.tr("Проверить обновления"))
                     .buttonStyle(.borderedProminent).settingsRow(L10n.tr("Проверить обновления"))
             }
             if updater.canCancelUpdate {
