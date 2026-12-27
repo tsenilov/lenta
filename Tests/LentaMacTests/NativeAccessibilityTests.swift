@@ -70,7 +70,8 @@ final class NativeAccessibilityTests: XCTestCase {
             ("AXStaticText", L10n.tr("Лента отправит историю этого Mac на Google Drive. На других Mac для доступа к ней будет достаточно войти в тот же аккаунт Google.")),
             ("AXButton", L10n.tr("Войти через Google")),
             ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
-            ("AXStaticText", L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
+            ("AXButton", L10n.tr("Справка") + " · " + L10n.tr("Настройки")),
+            ("AXButton:help", L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
         ])
         let updates = UpdatePreferencesView(updater: model.updates)
         try await inspect(updates, name: "updates", helper: helper, expecting: [
@@ -156,6 +157,11 @@ final class NativeAccessibilityTests: XCTestCase {
                 let role = attribute(node, "accessibilityRole") as? String ?? ""
                 var attributes = ["accessibilityTitle", "accessibilityLabel"]
                 if role == "AXStaticText" { attributes.append("accessibilityValue") }
+                if role == "AXButton", let help = attribute(node, "accessibilityHelp") as? String {
+                    for (roles, expected) in controls where roles == "AXButton:help" && expected == help {
+                        found.insert(expected)
+                    }
+                }
                 for key in attributes {
                     if let label = attribute(node, key) as? String {
                         for (roles, expected) in controls where roles.components(separatedBy: "|").contains(role) && expected == label {
