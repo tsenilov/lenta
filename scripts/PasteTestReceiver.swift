@@ -54,17 +54,36 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(25)) { NSApp.terminate(nil) }
         // Activation is asynchronous. Do not tell the sender to paste until a
         // real key window and text responder are ready to receive its shortcut.
+        let started = ProcessInfo.processInfo.systemUptime
+        var retries = [0.5, 1.5, 3.5, 6.5][...]
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self, weak text] timer in
             MainActor.assumeIsolated {
-            guard let self, let text else { timer.invalidate(); return }
-            let state: [String: Any] = ["active": NSApp.isActive, "keyWindow": self.window.isKeyWindow,
-                                       "textFocused": self.window.firstResponder === text]
-            if let data = try? JSONSerialization.data(withJSONObject: state) {
-                try? data.write(to: self.directory.appendingPathComponent("receiver-state.json"), options: .atomic)
-            }
-            guard NSApp.isActive, self.window.isKeyWindow, self.window.firstResponder === text else { return }
-            try? Data(String(ProcessInfo.processInfo.processIdentifier).utf8).write(to: self.directory.appendingPathComponent("receiver-ready"), options: .atomic)
-            timer.invalidate()
+                guard let self, let text else { timer.invalidate(); return }
+                let state = ["active": NSApp.isActive, "keyWindow": self.window.isKeyWindow,
+                             "textFocused": self.window.firstResponder === text]
+                if let data = try? JSONSerialization.data(withJSONObject: state) {
+                    try? data.write(to: self.directory.appendingPathComponent("receiver-state.json"), options: .atomic)
+                }
+                guard NSApp.isActive, self.window.isKeyWindow, self.window.firstResponder === text else {
+                    // A launch under load can leave the editor focused in an inactive
+                    // window. Retry only activation, never the sender or the paste.
+                    let elapsed = ProcessInfo.processInfo.systemUptime - started
+                    guard let next = retries.first, elapsed >= next, elapsed < 8,
+                          FileManager.default.fileExists(atPath: self.directory.path) else { return }
+                    retries = retries.drop(while: { $0 <= elapsed })
+                    if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+                    if !self.window.isKeyWindow { self.window.makeKeyAndOrderFront(nil) }
+                    if self.window.firstResponder !== text { self.window.makeFirstResponder(text) }
+                    return
+                }
+                let ready = self.directory.appendingPathComponent("receiver-ready")
+                do {
+                    try Data(String(ProcessInfo.processInfo.processIdentifier).utf8).write(to: ready, options: .atomic)
+                    timer.invalidate()
+                } catch {
+                    timer.invalidate()
+                    NSApp.terminate(nil)
+                }
             }
         }
     }
