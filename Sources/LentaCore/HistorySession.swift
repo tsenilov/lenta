@@ -197,6 +197,18 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         else { try (journal as? any CompactableJournal)?.discard(pending) }
         pendingCompactionIDs.subtract(pending)
     }
+    // Clip IDs and journal operation IDs are distinct. A metadata operation
+    // alone cannot establish that the current content is in this journal.
+    package func hasCurrentInsertion(for clipID: UUID, in operationIDs: Set<UUID>) -> Bool {
+        guard !operationIDs.isEmpty, let content = replica.clips[clipID]?.content else { return false }
+        for id in replica.operationIDs(for: clipID) where operationIDs.contains(id) {
+            guard let operation = replica.operations[id], operation.stamp == content.stamp,
+                  case .insert(let value) = operation.change, value == content.value else { continue }
+            return true
+        }
+        return false
+    }
+
     // A partial purge clears Clip.content. Keep its newest insertion in the last
     // batch so normal retention can still identify the owner after a restart.
     private func purgePlan(for clipID: UUID) -> (ids: [UUID], needsDelete: Bool) {

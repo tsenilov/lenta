@@ -236,6 +236,17 @@ final class SimpleAccountSyncTests: XCTestCase {
         XCTAssertEqual(work.replica.clips[ordinary.clipID]?.content?.value.text, "New ordinary card")
         XCTAssertFalse(fixture.names.contains("lenta-simple-data-" + OperationCodec.filename(privateRecord.id)))
 
+        let peer = try insert("Work ordinary card", on: work)
+        await work.synchronize()
+        await home.synchronize()
+        XCTAssertEqual(home.replica.clips[peer.clipID]?.content?.value.text, "Work ordinary card")
+        XCTAssertTrue(home.change(.favorite(true), clip: peer.clipID))
+        XCTAssertTrue(home.change(.favorite(true), clip: privateRecord.clipID))
+        await home.synchronize()
+        await work.synchronize()
+        XCTAssertEqual(work.replica.clips[peer.clipID]?.isFavorite, true)
+        XCTAssertNil(work.replica.clips[privateRecord.clipID], "Private metadata must stay outside ordinary sync")
+
         XCTAssertTrue(home.change(.delete, clip: ordinary.clipID))
         XCTAssertTrue(home.change(.purge([ordinary.id]), clip: ordinary.clipID))
         await home.synchronize()

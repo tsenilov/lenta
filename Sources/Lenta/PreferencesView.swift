@@ -602,10 +602,10 @@ struct PreferencesView: View {
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
             }
             driveAction
-            if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive && !model.simpleDeviceDisconnected {
+            if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive {
                 Divider()
                 PreferenceActions {
-                    if model.canUseGoogleDrive {
+                    if model.canUseGoogleDrive && !model.simpleDeviceDisconnected {
                         Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Переподключить Google Drive…")) }
                             .disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Переподключить Google Drive…"))
                     }

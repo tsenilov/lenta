@@ -3086,9 +3086,11 @@ import UniformTypeIdentifiers
             else { return false }
             if cutoff == 0 { return true }
             if case .purge(let ids) = operation.change { return ids.contains(where: ordinaryIDs.contains) }
-            return session.replica.clips[operation.clipID]?.content.map {
-                $0.stamp.device == author && $0.stamp.counter > cutoff
-            } ?? false
+            guard let content = session.replica.clips[operation.clipID]?.content else { return false }
+            if content.stamp.device == author && content.stamp.counter > cutoff { return true }
+            // A converted Mac can edit cards another Mac already shared in this journal.
+            if case .insert = operation.change { return false }
+            return session.hasCurrentInsertion(for: operation.clipID, in: ordinaryIDs)
         }
     }
 
