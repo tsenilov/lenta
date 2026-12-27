@@ -93,8 +93,8 @@ final class ExternalDragTests: XCTestCase {
             let expectedImages = batch && mode.contains("image")
                 ? model.markedClips.compactMap { $0.content?.value.representations["public.png"] } : [png]
             print("LENTA_DRAG_STAGE model-ready"); fflush(stdout)
-            let host = NSHostingView(rootView: ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})); host.sizingOptions = []
             let window = ClipboardPanel(contentRect: NSRect(x: 50, y: screen.visibleFrame.minY + 30, width: 1100, height: 313), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let host = NSHostingView(rootView: ClipboardView(model: model, panelState: window.panelState, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {})); host.sizingOptions = []
             window.isFloatingPanel = true; window.level = .floating; window.contentView = host
             print("LENTA_DRAG_STAGE host-ready"); fflush(stdout)
             window.makeKeyAndOrderFront(nil); window.orderFrontRegardless(); NSApp.activate(ignoringOtherApps: true)

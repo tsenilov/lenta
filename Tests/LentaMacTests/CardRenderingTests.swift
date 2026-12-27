@@ -1,10 +1,33 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 import LentaCore
 @testable import Lenta
 
 final class CardRenderingTests: XCTestCase {
+    @MainActor func testRelativeDatesPauseWhileThePanelIsHidden() throws {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { throw XCTSkip("Requires a screen") }
+        let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer { panel.orderOut(nil) }
+        XCTAssertFalse(panel.panelState.isVisible)
+        var states: [Bool] = []
+        let token = panel.panelState.$isVisible.sink { states.append($0) }
+        defer { token.cancel() }
+        panel.orderFront(nil)
+        XCTAssertTrue(panel.panelState.isVisible)
+        panel.orderFront(nil)
+        panel.orderOut(nil)
+        XCTAssertFalse(panel.panelState.isVisible)
+        panel.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(panel.panelState.isVisible)
+        panel.hideForPrivacy()
+        panel.hideForPrivacy()
+        XCTAssertEqual(states, [false, true, false, true, false])
+    }
+
     @MainActor func testCardEqualityTracksVisualChangesIncludingSameID() throws {
         var replica = Replica(device: "test")
         let id = UUID()
@@ -18,6 +41,13 @@ final class CardRenderingTests: XCTestCase {
         XCTAssertNotEqual(first, ClipCard(clip: clip, index: 1, selected: false, actions: actions))
         XCTAssertNotEqual(first, ClipCard(clip: clip, index: 0, selected: false, actions: CardButtonActions()))
         var other = first
+        other.panelState = ClipboardPanelState()
+        XCTAssertNotEqual(first, other)
+        var samePanel = other
+        XCTAssertEqual(samePanel, other)
+        samePanel.panelState = ClipboardPanelState()
+        XCTAssertNotEqual(samePanel, other)
+        other = first
         other.pinned = true
         XCTAssertNotEqual(first, other)
         other = first

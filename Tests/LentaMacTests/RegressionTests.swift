@@ -338,10 +338,10 @@ final class RegressionTests: XCTestCase {
             var value = content("Native drag card \(index)"); value.copiedAt = Date(timeIntervalSince1970: Double(index + 1))
             model.change(.insert(value), clip: id)
         }
-        let host = NSHostingView(rootView: ClipboardView(model: model, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {}))
-        host.sizingOptions = []
         let window = ClipboardPanel(contentRect: NSRect(x: 100, y: 100, width: 1100, height: 313),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ClipboardView(model: model, panelState: window.panelState, paste: { _, _ in }, settings: {}, connectMac: {}, synchronize: {}))
+        host.sizingOptions = []
         window.isFloatingPanel = true; window.level = .floating
         window.contentView = host; window.makeKeyAndOrderFront(nil); window.orderFrontRegardless(); NSApp.activate(ignoringOtherApps: true)
         defer { window.orderOut(nil) }

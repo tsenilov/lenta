@@ -311,11 +311,11 @@ enum DragPanelVisibility {
 
     init(_ window: NSWindow) {
         self.window = window
-        generation = (window as? ClipboardPanel)?.privacyGeneration
+        generation = (window as? ClipboardPanel)?.panelState.privacyGeneration
     }
 
     var current: NSWindow? {
-        guard (window as? ClipboardPanel)?.privacyGeneration == generation else { return nil }
+        guard (window as? ClipboardPanel)?.panelState.privacyGeneration == generation else { return nil }
         return window
     }
 }

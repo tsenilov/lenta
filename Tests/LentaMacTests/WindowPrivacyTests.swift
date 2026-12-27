@@ -4,6 +4,20 @@ import LentaCore
 @testable import Lenta
 
 final class WindowPrivacyTests: XCTestCase {
+    @MainActor func testLateNearbyPreviewCannotReopenAfterPrivacyDismissal() {
+        let state = ClipboardPanelState()
+        state.setVisible(true)
+        let request = ClipboardPanelState.PreviewRequest(id: UUID(), generation: state.privacyGeneration)
+        XCTAssertTrue(request.canPresent(in: state))
+        state.setVisible(false)
+        XCTAssertFalse(request.canPresent(in: state))
+        state.invalidateReturns()
+        state.setVisible(true)
+        XCTAssertFalse(request.canPresent(in: state))
+        let fresh = ClipboardPanelState.PreviewRequest(id: UUID(), generation: state.privacyGeneration)
+        XCTAssertTrue(fresh.canPresent(in: state))
+    }
+
     @MainActor func testPrivacyHideInvalidatesDragEvenWhenPanelWasAlreadyConcealed() {
         _ = NSApplication.shared
         let panel = ClipboardPanel(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80),

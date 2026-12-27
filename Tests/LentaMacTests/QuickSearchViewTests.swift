@@ -96,7 +96,7 @@ final class QuickSearchViewTests: XCTestCase {
         model.query = "на завтра"
         let panel = ClipboardPanel(contentRect: NSRect(x: 60, y: 70, width: 990, height: 313),
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: ClipboardView(model: model, paste: { _,_ in XCTFail() },
+        let host = NSHostingView(rootView: ClipboardView(model: model, panelState: panel.panelState, paste: { _,_ in XCTFail() },
             settings: {}, connectMac: {}, synchronize: {}, searchFocusChanged: { [weak panel] in panel?.searchFocused = $0 }))
         host.sizingOptions = []
         panel.contentView = host
@@ -124,6 +124,7 @@ final class QuickSearchViewTests: XCTestCase {
             timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "н", charactersIgnoringModifiers: "н",
             isARepeat: false, keyCode: 16))
         XCTAssertTrue(PanelSearchPreview.handle(command, editor: editor, model: model))
+        XCTAssertFalse(panel.panelState.isVisible)
         let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === preview })
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
@@ -132,6 +133,7 @@ final class QuickSearchViewTests: XCTestCase {
             charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(panel.isKeyWindow)
+        XCTAssertTrue(panel.panelState.isVisible)
         XCTAssertTrue(panel.searchFocused)
         XCTAssertEqual(model.query, "на завтра")
         XCTAssertEqual(model.focusedClip?.id, item.id)

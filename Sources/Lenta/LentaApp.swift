@@ -43,13 +43,62 @@ import ServiceManagement
     }
 }
 
-final class ClipboardPanel: NSPanel {
-    var searchFocused = false
+// Only the relative-date leaf observes window visibility. Its hosting view
+// sits inside a native card and cannot inherit the outer SwiftUI environment.
+@MainActor final class ClipboardPanelState: ObservableObject {
     private(set) var privacyGeneration: UInt64 = 0
+    @Published private(set) var isVisible = false
+
+    func invalidateReturns() { privacyGeneration &+= 1 }
+
+    struct PreviewRequest {
+        let id: UUID
+        let generation: UInt64?
+
+        @MainActor func canPresent(in panel: ClipboardPanelState?) -> Bool {
+            panel?.isVisible != false && panel?.privacyGeneration == generation
+        }
+    }
+
+    func setVisible(_ value: Bool) {
+        if isVisible != value { isVisible = value }
+    }
+}
+
+private struct CardRelativeDate: View {
+    @ObservedObject var visibility: ClipboardPanelState
+    let date: Date
+
+    var body: some View {
+        if visibility.isVisible {
+            Text(date, style: .relative)
+        } else {
+            // Reserve a single line without scheduling date updates.
+            Text(verbatim: "\u{00A0}").accessibilityHidden(true)
+        }
+    }
+}
+
+final class ClipboardPanel: NSPanel {
+    let panelState = ClipboardPanelState()
+
+    override func orderFront(_ sender: Any?) {
+        panelState.setVisible(true)
+        super.orderFront(sender)
+        panelState.setVisible(isVisible)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        panelState.setVisible(true)
+        super.makeKeyAndOrderFront(sender)
+        panelState.setVisible(isVisible)
+    }
+
+    var searchFocused = false
 
     func hideForPrivacy() {
         // A drag cancellation can arrive after the panel has already been hidden.
-        privacyGeneration &+= 1
+        panelState.invalidateReturns()
         orderOut(nil)
     }
 
@@ -61,6 +110,7 @@ final class ClipboardPanel: NSPanel {
         restoringSelection?.cancel()
         restoringSelection = nil
         super.orderOut(sender)
+        panelState.setVisible(isVisible)
     }
 
     func restoreSearchSelection(_ range: NSRange, query: String) {
@@ -308,7 +358,7 @@ final class ClipboardPanel: NSPanel {
         panel.isFloatingPanel = true; panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true
-        panel.contentView = NSHostingView(rootView: ClipboardView(model: model,
+        panel.contentView = NSHostingView(rootView: ClipboardView(model: model, panelState: panel.panelState,
             paste: { [weak self] in self?.paste($0, plain: $1) }, settings: { [weak self] in self?.settings() },
             connectMac: { [weak self] in self?.googleDriveSettings() },
             synchronize: { [weak self] in Task { await self?.model.synchronize() } },
@@ -972,6 +1022,7 @@ struct ClipboardView: View {
     private var panelRadius: CGFloat { model.theme == .eleven ? 8 : 24 }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: AppModel
+    var panelState: ClipboardPanelState? = nil
     let paste: (Clip, Bool) -> Void
     let settings: () -> Void
     let connectMac: () -> Void
@@ -982,7 +1033,7 @@ struct ClipboardView: View {
     var pasteSeparated: (([UUID], String) -> Void)? = nil
     @State private var showingTrash = false
     @State private var nearby: Clip?
-    @State private var nearbyPreviewID: UUID?
+    @State private var nearbyPreview: ClipboardPanelState.PreviewRequest?
     @State private var newCollectionName = ""
     @State private var creatingCollection = false
     @State private var collectionError = ""
@@ -1188,11 +1239,15 @@ struct ClipboardView: View {
         .environment(\.locale, L10n.locale)
         .sheet(item: $nearby, onDismiss: {
             // The preview hides the panel. Wait for its sheet to detach first.
-            defer { nearbyPreviewID = nil }
-            guard let id = nearbyPreviewID, let card = model.replica.clips[id], !card.deleted else { return }
+            defer { nearbyPreview = nil }
+            guard let request = nearbyPreview, request.canPresent(in: panelState),
+                  let card = model.replica.clips[request.id], !card.deleted else { return }
             model.previewRequested?(card, "")
         }) { clip in
-            NearbyCardsView(model: model, clip: clip) { nearbyPreviewID = $0 }
+            NearbyCardsView(model: model, clip: clip) { id in
+                guard panelState?.isVisible != false else { return }
+                nearbyPreview = .init(id: id, generation: panelState?.privacyGeneration)
+            }
         }
         .sheet(item: $model.editingRule) { rule in SmartCollectionEditor(model: model, draft: rule) }
         .sheet(isPresented: $showingTrash) { StorageManagementView(model: model, showTrash: true) }
@@ -1312,7 +1367,7 @@ struct ClipboardView: View {
         }, groupedDrag: { model.marked.contains(clip.id) && model.marked.count > 1 }, click: {
             model.selectCard(clip.id,modifiers:NSEvent.modifierFlags); searchFocused = false
         }, favorite: { model.requestToggleFavorite(clip.id) }) { actions in
-        ClipCard(theme: model.theme, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
+        ClipCard(theme: model.theme, panelState: panelState, clip: clip, index: index, selected: highlighted, collectionColor: model.collectionColor(model.collectionName(clip.collection?.value ?? "")), collectionLabel: model.collectionName(clip.collection?.value ?? ""),
                                         pinned: model.isPinned(clip.id), actions: actions, slotHint: model.shortcuts.binding(.slots).title.replacingOccurrences(of: "1–9", with: String(index + 1)), cardWidth: width, originLabel: model.isGlobalSearch || model.section == AppModel.inbox || model.section == AppModel.frequent || (clip.content?.stamp.device != model.deviceID && (model.selectedRule != nil || model.section == "История")) ? clip.content?.value.deviceName : nil,
                                         nextInQueue: model.nextMarkedCardID == clip.id, searchQuery: model.highlightQuery(for: clip), recognized: model.textIndex.enabled ? model.textIndex.entries[clip.id] : nil)
                                         .equatable()
@@ -1543,7 +1598,7 @@ struct ClipboardView: View {
 
 struct ClipCard: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.actions === rhs.actions && lhs.selected == rhs.selected &&
+        lhs.actions === rhs.actions && lhs.panelState === rhs.panelState && lhs.selected == rhs.selected &&
         lhs.index == rhs.index && lhs.theme == rhs.theme && lhs.cardWidth == rhs.cardWidth &&
         lhs.pinned == rhs.pinned && lhs.nextInQueue == rhs.nextInQueue &&
         lhs.collectionColor == rhs.collectionColor && lhs.collectionLabel == rhs.collectionLabel &&
@@ -1559,6 +1614,7 @@ struct ClipCard: View, Equatable {
 
     // The native drag target hosts every card in its own SwiftUI tree.
     var theme: LentaTheme = .system
+    var panelState: ClipboardPanelState? = nil
     @Environment(\.colorScheme) private var scheme
     private var style: ThemeAppearance { ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast) }
     @Environment(\.colorSchemeContrast) private var contrast
@@ -1644,7 +1700,11 @@ struct ClipCard: View, Equatable {
             HStack {
                 VStack(alignment:.leading,spacing:2) {
                     if let originLabel { Text(originLabel).lineLimit(1).help(originLabel) }
-                    Text(clip.lastUsed, style: .relative).lineLimit(1)
+                    if let panelState {
+                        CardRelativeDate(visibility: panelState, date: clip.lastUsed).lineLimit(1)
+                    } else {
+                        Text(clip.lastUsed, style: .relative).lineLimit(1)
+                    }
                 }
                 Spacer()
                 if nextInQueue {
