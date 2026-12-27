@@ -85,6 +85,7 @@ import XCTest
             fields["snapshot_count"] = ticks
             fields["snapshot_builds"] = model.mouse.inputSnapshotBuilds
             fields["workspace_reads"] = model.mouse.workspaceReads
+            fields["idle_foreground_reads"] = model.idleForegroundReads
             fields["seconds"] = ProcessInfo.processInfo.systemUptime - start
             let cpu = (after.ri_user_time - before.ri_user_time) + (after.ri_system_time - before.ri_system_time)
             fields["cpu_ms"] = Double(cpu) * Double(timebase.numer) / Double(timebase.denom) / 1e6

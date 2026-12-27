@@ -130,6 +130,23 @@ final class QuickScopeTests: XCTestCase {
                 isARepeat: false, keyCode: code))
             return QuickCommand.resolve(event, shortcuts: keys)
         }
+        XCTAssertEqual(try command(8, .command, "с"), .copy)
+        XCTAssertNil(try command(8, [.command, .shift], "С"))
+        let copy = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "с", charactersIgnoringModifiers: "с",
+            isARepeat: false, keyCode: 8))
+        let editor = NSTextView()
+        editor.string = "запрос"
+        editor.setSelectedRange(NSRange(location: 1, length: 2))
+        XCTAssertNil(QuickCommand.resolve(copy, shortcuts: keys, editor: editor))
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        XCTAssertEqual(QuickCommand.resolve(copy, shortcuts: keys, editor: editor), .copy)
+        XCTAssertNil(QuickCommand.resolve(copy, shortcuts: keys, editor: editor, choosingScope: true))
+        editor.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertNil(QuickCommand.resolve(copy, shortcuts: keys, editor: editor))
+        XCTAssertTrue(PanelSearchPreview.available(keys))
         XCTAssertEqual(try command(16, .command, "н"), .preview)
         XCTAssertNil(try command(49, [], " "))
         XCTAssertEqual(try command(36, [], "\r"), .paste)
@@ -138,5 +155,12 @@ final class QuickScopeTests: XCTestCase {
         XCTAssertNil(try command(36, .shift, "\r"))
         XCTAssertEqual(try command(16, .command, "y"), .plain)
         XCTAssertFalse(QuickCommand.previewAvailable(keys))
+        XCTAssertFalse(PanelSearchPreview.available(keys))
+        try keys.set(QuickCommand.copyKey, for: .plainPaste)
+        XCTAssertFalse(QuickCommand.copyAvailable(keys))
+        XCTAssertEqual(try command(8, .command, "с"), .plain)
+        editor.unmarkText()
+        editor.setSelectedRange(NSRange(location: 0, length: 1))
+        XCTAssertNil(QuickCommand.resolve(copy, shortcuts: keys, editor: editor))
     }
 }

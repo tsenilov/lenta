@@ -24,9 +24,54 @@ import ServiceManagement
     }
 }
 
+@MainActor enum PanelSearchPreview {
+    static func available(_ shortcuts: KeyboardShortcuts) -> Bool {
+        !ShortcutAction.allCases.contains { action in
+            let key = shortcuts.binding(action)
+            return action != .preview && key.code == QuickCommand.previewKey.code && key.flags == .command
+        }
+    }
+
+    static func handle(_ event: NSEvent, editor: NSTextView, model: AppModel) -> Bool {
+        guard QuickCommand.previewKey.matches(event), available(model.shortcuts),
+              !editor.hasMarkedText() else { return false }
+        guard !event.isARepeat, editor.string == model.query, !model.searching,
+              let selected = model.focusedClip, let current = model.replica.clips[selected.id],
+              !current.deleted, current.content != nil, current.content?.stamp == selected.content?.stamp else { return true }
+        model.previewRequested?(current, model.highlightQuery(for: current))
+        return true
+    }
+}
+
 final class ClipboardPanel: NSPanel {
+    var searchFocused = false
+    private var restoringSelection: Task<Void, Never>?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func orderOut(_ sender: Any?) {
+        restoringSelection?.cancel()
+        restoringSelection = nil
+        super.orderOut(sender)
+    }
+
+    func restoreSearchSelection(_ range: NSRange, query: String) {
+        restoringSelection?.cancel()
+        // SwiftUI can install its field editor after the panel becomes key.
+        // Limit retries to the opening frames and never replace marked input.
+        restoringSelection = Task { @MainActor [weak self] in
+            for attempt in 0..<6 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(16)) }
+                guard !Task.isCancelled, let self, self.isKeyWindow else { return }
+                guard self.searchFocused, let editor = self.firstResponder as? NSTextView else { continue }
+                guard !editor.hasMarkedText(), editor.string == query,
+                      range.location != NSNotFound, NSMaxRange(range) <= editor.string.utf16.count else { return }
+                editor.setSelectedRange(range)
+                editor.scrollRangeToVisible(range)
+                return
+            }
+        }
+    }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -260,6 +305,7 @@ final class ClipboardPanel: NSPanel {
             connectMac: { [weak self] in self?.googleDriveSettings() },
             synchronize: { [weak self] in Task { await self?.model.synchronize() } },
             showUpdates: { [weak self] in self?.showSettings(.updates) }, sequencePaste: { [weak self] in self?.pasteNextInHistory() },
+            searchFocusChanged: { [weak self] in self?.panel.searchFocused = $0 },
             pasteSeparated: { [weak self] ids, separator in
                 guard let self else { return }
                 let cards = self.model.markedClips
@@ -297,7 +343,11 @@ final class ClipboardPanel: NSPanel {
             guard clip.content != nil, !self.previewController.resumeEditedDraft() else { return }
             let returnToSearch = self.quickSearch.isKeyWindow
             if returnToSearch { self.quickSearch.suspendForPreview(target: self.pasteTargetGeneration) }
-            let returnToPanel = self.panel.isVisible; self.panel.orderOut(nil)
+            let returnToPanel = self.panel.isVisible
+            let searchEditor = self.panel.searchFocused ? self.panel.firstResponder as? NSTextView : nil
+            let range = searchEditor?.selectedRange()
+            let query = self.model.query
+            self.panel.orderOut(nil)
             let generation = self.pasteTargetGeneration
             self.previewController.show(clip, model: self.model, searchQuery: searchQuery, paste: { [weak self] item, plain in
                 guard let self, self.pasteTargetGeneration == generation,
@@ -314,7 +364,10 @@ final class ClipboardPanel: NSPanel {
                 guard let self else { return }
                 if returnToSearch {
                     self.quickSearch.resumeAfterPreview(target: self.pasteTargetGeneration, targetValid: self.quickTargetValid)
-                } else if returnToPanel { self.panel.makeKeyAndOrderFront(nil) }
+                } else if returnToPanel {
+                    self.panel.makeKeyAndOrderFront(nil)
+                    if let range { self.panel.restoreSearchSelection(range, query: query) }
+                }
             })
         }
         model.shortcuts.validateGlobals = { [weak self] proposed in
@@ -336,6 +389,10 @@ final class ClipboardPanel: NSPanel {
             if self.model.editingCollectionName { return event }
             if event.keyCode == 0 && event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command,
                !(self.panel.firstResponder is NSTextView) { self.model.markAll(); return nil }
+            if self.panel.searchFocused, let editor = self.panel.firstResponder as? NSTextView {
+                if editor.hasMarkedText() { return event }
+                if PanelSearchPreview.handle(event, editor: editor, model: self.model) { return nil }
+            }
             let editingText = self.panel.firstResponder is NSTextView
             if !editingText, event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command {
                 if event.keyCode == 9 { if !event.isARepeat { self.pasteSelected() }; return nil }
@@ -848,7 +905,9 @@ private struct PanelShortcutHelp: View {
                 shortcutRow(ShortcutAction.open.title, keys: shortcuts.binding(.open).title)
                 shortcutRow(L10n.tr("Выбрать"), keys: "← →")
                 ForEach([ShortcutAction.paste, .slots, .preview, .plainPaste, .plainSlots], id: \.self) { action in
-                    shortcutRow(action.title, keys: shortcuts.binding(action).title)
+                    let key = shortcuts.binding(action).title
+                    let showSearchKey = action == .preview && PanelSearchPreview.available(shortcuts) && key != "⌘Y"
+                    shortcutRow(action.title, keys: showSearchKey ? key + " · ⌘Y" : key)
                 }
             }
             .padding(14)
@@ -883,6 +942,7 @@ struct ClipboardView: View {
     let synchronize: () -> Void
     var showUpdates: (() -> Void)? = nil
     var sequencePaste: (() -> Void)? = nil
+    var searchFocusChanged: ((Bool) -> Void)? = nil
     var pasteSeparated: (([UUID], String) -> Void)? = nil
     @State private var showingTrash = false
     @State private var nearby: Clip?
@@ -918,6 +978,7 @@ struct ClipboardView: View {
                         TextField(model.activeRule == nil ? L10n.tr("Поиск везде") : L10n.tr("Поиск в коллекции"), text: $model.query)
                             .textFieldStyle(.plain).font(model.theme.typeface(14)).focused($searchFocused)
                             .accessibilityLabel(searchLabel)
+                            .onChange(of: searchFocused, initial: true) { _, value in searchFocusChanged?(value) }
                         if !model.query.isEmpty {
                             Button { model.query = ""; searchFocused = true } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(searchGlyph)

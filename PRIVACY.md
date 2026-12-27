@@ -23,9 +23,10 @@ Spotlight search is optional and disabled by default on each Mac. Choose the sco
 the selected scope to a protected Core Spotlight index on this Mac. Apple
 manages that system index. The index does not sync through Lenta or iCloud.
 macOS can show matches and use indexed content for system search experiences.
-For a recognized HTTP or HTTPS URL that fills a field, Lenta omits the username,
-password, query and fragment from Spotlight. The saved card retains the full URL.
-Links embedded in prose or OCR passages may still contain sensitive information.
+Before indexing recognized HTTP and HTTPS links, including those in prose,
+titles and OCR passages, Lenta removes the username, password, query and
+fragment. The saved card retains the full URL. Hosts, paths, unrecognized
+links and surrounding text may still contain sensitive information.
 Your macOS search settings govern online suggestions and search requests.
 Removing a card, changing scope or turning off the integration queues
 the corresponding index cleanup. Settings and backups do not transfer the
@@ -50,6 +51,8 @@ Manual deletion from the shelf keeps an encrypted recovery copy in local Trash
 for seven days. Lenta checks expiry at launch and during maintenance while running.
 Trash stays out of Drive and Lenta archives. Other Macs receive the deletion.
 Automatic cleanup, permanent deletion and temporary in-memory history bypass Trash.
+When excluding a source app, you can separately opt to permanently delete
+the selected card. Other cards from that app remain in the history.
 Restoring an item creates a new history entry and it can sync again.
 
 Saved searches include the query text, source and filters in the encrypted collection

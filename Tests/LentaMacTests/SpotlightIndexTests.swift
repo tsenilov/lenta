@@ -169,8 +169,37 @@ final class SpotlightIndexTests: XCTestCase {
         replica.make(.insert(content), clipID: id)
         replica.make(.title(title), clipID: id)
         let plain = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
-        XCTAssertEqual(plain.text, content.text)
+        XCTAssertEqual(plain.text, "Ordinary notes with http://example.org/extra")
         XCTAssertEqual(plain.title, "https://example.org/title")
+    }
+
+    func testEmbeddedLinksInProseTitleAndOCR() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        let body = "行 (https://a,b:p%40ss@example.org/path?secret=1#anchor), <http://example.org/b#secret> end"
+        let title = "Read «https://user@example.com:8443/path%3Fpart?secret=2»"
+        let ocr = LocalTextIndex.Entry(fingerprint: "fp", text: "Scan HTTPS://example.org/c?secret=3. Next", formatVersion: 2)
+        replica.make(.insert(ClipContent(kind: .text, text: body, source: "fixture", deviceName: "local",
+                                         fingerprint: "fp")), clipID: id)
+        replica.make(.title(title), clipID: id)
+        let clip = try XCTUnwrap(replica.clips[id])
+        let record = try XCTUnwrap(SpotlightRecord(clip, recognized: ocr))
+        XCTAssertEqual(record.title, "Read «https://example.com:8443/path%3Fpart»")
+        XCTAssertEqual(record.text.lowercased(), "行 (https://example.org/path), <http://example.org/b> end\nscan https://example.org/c. next")
+        XCTAssertEqual(clip.content?.value.text, body)
+        XCTAssertEqual(clip.title?.value, title)
+        XCTAssertTrue(ocr.text.contains("secret"))
+    }
+
+    func testIncompleteAuthorityAtScanBoundaryIsOmitted() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        let body = "Keep https://secret:" + String(repeating: "x", count: 17000) + "@example.org"
+        replica.make(.insert(ClipContent(kind: .text, text: body, source: "fixture", deviceName: "local",
+                                         fingerprint: "fp")), clipID: id)
+        let record = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+        XCTAssertEqual(record.text, "Keep")
+        XCTAssertEqual(record.title, "Keep")
     }
 
     func testWholeURLFieldsHideParametersAndFragmentsOnlyInSystemSearch() throws {
@@ -197,7 +226,7 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertEqual(clip.content?.value.representations["public.url"], Data(extra.utf8))
         XCTAssertEqual(clip.title?.value, name)
         let notes = LocalTextIndex.Entry(fingerprint: "fp", text: "See " + extra, formatVersion: 2)
-        XCTAssertTrue(try XCTUnwrap(SpotlightRecord(clip, recognized: notes)).text.hasSuffix(notes.text))
+        XCTAssertTrue(try XCTUnwrap(SpotlightRecord(clip, recognized: notes)).text.hasSuffix("See https://example.org/extra"))
     }
 
     @MainActor func testSelectScopeBeforeFirstEnableAndBeforeReenable() async {
@@ -627,7 +656,15 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertNil(try f.store?.get("spotlight-checkpoint"))
     }
 
+    @MainActor func testPreviousProjectionClearsDomainOnceBeforeReusingNewProjection() async throws {
+        try await checkProjectionUpgrade(from: 2)
+    }
+
     @MainActor func testUnversionedCheckpointClearsDomainOnceBeforeReusingNewProjection() async throws {
+        try await checkProjectionUpgrade(from: nil)
+    }
+
+    @MainActor private func checkProjectionUpgrade(from version: Int?) async throws {
         let f = SpotlightFixture(self)
         try f.useTemporaryStore(self)
         let id = f.add("HTTPS://example.org/path?query#fragment")
@@ -638,7 +675,9 @@ final class SpotlightIndexTests: XCTestCase {
         let store = try XCTUnwrap(f.store)
         let data = try XCTUnwrap(store.get("spotlight-checkpoint"))
         var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertNotNil(legacy.removeValue(forKey: "projectionVersion"))
+        XCTAssertEqual(legacy["projectionVersion"] as? Int, 3)
+        if let version { legacy["projectionVersion"] = version }
+        else { legacy.removeValue(forKey: "projectionVersion") }
         try store.set(JSONSerialization.data(withJSONObject: legacy), account: "spotlight-checkpoint")
         for _ in 0..<2 {
             let restarted = f.makeIndex()

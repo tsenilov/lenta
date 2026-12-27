@@ -47,6 +47,37 @@ import LentaCore
         XCTAssertTrue(ready())
     }
 
+    func testEmptyDrivePollsBackOffAndLocalEditRestoresRegularInterval() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let name = "Lenta.IdleDrive." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.set(false, forKey: "mouse.enabled")
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "mac",
+                             settingsDefaults: defaults, updateChannelEnabled: false)
+        let drive = RecoveryDrive()
+        model.provider = drive
+        model.auth.connected = true
+        model.start()
+        defer { model.beginTermination() }
+        await model.waitForPendingEdits()
+        for delay: TimeInterval in [40, 80, 160, 300, 300] {
+            await model.synchronize(automaticPoll: true, previousDelay: model.syncDelay)
+            XCTAssertEqual(model.syncDelay, delay)
+            XCTAssertTrue(model.hasScheduledSync)
+        }
+        XCTAssertTrue(drive.uploads.isEmpty)
+        let content = ClipContent(kind: .text, text: "test", source: "Test", deviceName: "Mac", fingerprint: "test")
+        XCTAssertTrue(model.change(.insert(content), clip: UUID()))
+        await model.waitForPendingEdits()
+        XCTAssertLessThanOrEqual(model.syncDelay, 20)
+    }
+
     func testOneRecoveryPollPreservesBackoffAndLocalEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

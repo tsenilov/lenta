@@ -3,10 +3,13 @@ import LentaCore
 
 /// Membership is independent of the local device storage list, which can
 /// include restored archives, hidden histories and devices from older syncs.
-struct SyncDevicePreferences: View {
+struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     @ObservedObject var model: AppModel
     let busy: Bool
     let jump: SettingsDestination.Jump?
+    let connected: Bool
+    let nameEditor: NameEditor
+    let sharedControls: SharedControls
     @State private var changingMode = false
     @State private var change: Change?
     @State private var showingCompatibility = false
@@ -25,11 +28,21 @@ struct SyncDevicePreferences: View {
     }
 
     var body: some View {
-        if model.syncEnrollment != .unresolved {
-            if model.syncEnrollment == .simple || model.protectedSyncState != nil {
-                devices
-            }
-            protection
+        let enrolled = connected && !model.simpleDeviceDisconnected && !model.sharedFolderNeedsConsent &&
+            model.syncEnrollment != .unresolved
+        if enrolled && (model.syncEnrollment == .simple || model.protectedSyncState != nil) {
+            devices
+        } else {
+            nameEditor
+        }
+        SettingsCard(L10n.tr("Настройки"), icon: "slider.horizontal.3", help: [
+            L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."),
+            L10n.tr("Без подключения к Google Drive настройки хранятся на этом Mac.")
+        ]) {
+            sharedControls
+            if enrolled {
+                Divider()
+                protection
                 .onChange(of: jump, initial: true) {
                     if let target = jump?.target, target.page == .sync,
                        target.heading == L10n.tr("Защищённая синхронизация"),
@@ -38,6 +51,7 @@ struct SyncDevicePreferences: View {
                         showingCompatibility = true
                     }
                 }
+            }
         }
     }
 
@@ -67,6 +81,8 @@ struct SyncDevicePreferences: View {
                 Label(operationError, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
+            nameEditor
         }
         .alert(disconnectTitle(selectedMember.map(memberName)), isPresented: $disconnecting, presenting: selectedMember) { member in
             Button(L10n.tr("Отмена"), role: .cancel) {}

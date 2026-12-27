@@ -122,6 +122,7 @@ extension View {
 }
 
 struct SettingsCard<Content: View>: View {
+    @Environment(\.settingsHeading) private var parentHeading
     @Environment(\.settingsHighlight) private var highlight
     @AccessibilityFocusState private var found
     @Environment(\.settingsTheme) private var theme
@@ -148,11 +149,14 @@ struct SettingsCard<Content: View>: View {
     var body: some View {
         let style = ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast)
         let heading = searchHeading ?? title
+        let nested = !parentHeading.isEmpty
         let selected = highlight?.heading == heading && highlight?.row == nil
         let shape = RoundedRectangle(cornerRadius: theme.cardRadius * 0.75, style: .continuous)
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
-                Image(systemName: icon).foregroundStyle(style.accent).frame(width: 16).accessibilityHidden(true)
+                if !nested {
+                    Image(systemName: icon).foregroundStyle(style.accent).frame(width: 16).accessibilityHidden(true)
+                }
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($found)
                     .onChange(of: highlight, initial: true) {
@@ -161,15 +165,17 @@ struct SettingsCard<Content: View>: View {
                 Spacer(minLength: 0)
                 if let help { SettingsHelp(title: title, message: help) }
             }
-            .font(theme.typeface(13, weight: .semibold)).frame(minHeight: 22)
-            .padding(.leading, 3).padding(.trailing, 9)
+            .font(theme.typeface(nested ? 12 : 13, weight: .semibold))
+            .foregroundStyle(nested ? Color.secondary : Color.primary)
+            .frame(minHeight: nested && help == nil ? 0 : 22)
+            .padding(.leading, nested ? 0 : 3).padding(.trailing, nested ? 0 : 9)
             VStack(alignment: .leading, spacing: 8) { content }
                 .environment(\.settingsHeading, heading)
                 .font(theme.typeface(13, weight: .regular))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(style.surface, in: shape)
-                .overlay(shape.strokeBorder(selected ? style.accent : style.border,
+                .padding(.horizontal, nested ? 0 : 14).padding(.vertical, nested ? 0 : 11)
+                .background(nested ? Color.clear : style.surface, in: shape)
+                .overlay(shape.strokeBorder(selected ? style.accent : (nested ? Color.clear : style.border),
                                             lineWidth: selected ? 2 : 1).allowsHitTesting(false))
         }
         .toggleStyle(.switch)

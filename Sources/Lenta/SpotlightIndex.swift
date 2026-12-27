@@ -29,15 +29,14 @@ struct SpotlightRecord: Equatable, Sendable {
         guard !clip.deleted, let content = clip.content?.value else { return nil }
         id = clip.id
         func field(_ value: String, bytes: Int) -> String {
-            let link = Self.webLink(value)
-            return Self.prefix(link ?? value, bytes: bytes)
+            Self.prefix(Self.redacted(value), bytes: bytes)
         }
         let body = field(content.text, bytes: 8192)
         let name = field(clip.title?.value ?? "", bytes: 256)
         var parts = [body]
         if content.kind == .link, let data = content.representations["public.url"],
            data.count <= 2048, let raw = String(data: data, encoding: .utf8),
-           let link = Self.webLink(raw), !link.isEmpty, link.utf8.count <= 2048, link != body {
+           let link = Self.webLink(raw.trimmingCharacters(in: .whitespacesAndNewlines)), !link.isEmpty, link.utf8.count <= 2048, link != body {
             parts.append(link)
         }
         if let recognized, recognized.fingerprint == content.fingerprint {
@@ -62,22 +61,42 @@ struct SpotlightRecord: Equatable, Sendable {
         Data(SHA256.hash(data: Data((title + "\0" + text).utf8)))
     }
 
-    // Only recognize whole fields. A prose or OCR passage can contain arbitrary
-    // punctuation. Never truncate a URL before checking its full authority.
-    private static func webLink(_ value: String) -> String? {
-        guard let first = value.unicodeScalars.first,
-              first == "h" || first == "H" || CharacterSet.whitespacesAndNewlines.contains(first) else { return nil }
+    // Keep punctuation that can legally occur in credentials (including
+    // apostrophes, commas and parentheses) inside the candidate until parsed.
+    private static let links = try! NSRegularExpression(pattern: #"(?i)https?://[^\s<>"`«»“”]*"#)
+
+    private static func redacted(_ value: String) -> String {
+        // Inspect beyond the output budget. If the end of the token is
+        // unknown, even an apparent host could still be a username.
         let limit = 16 * 1024
-        let oversized = value.utf8.count > limit
-        let address = oversized ? prefix(value, bytes: limit) : value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let start = String(decoding: address.utf8.prefix(8), as: UTF8.self).lowercased()
-        guard start.hasPrefix("https://") || start.hasPrefix("http://"),
-              address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
-        // Credentials may extend beyond the inspected prefix.
-        guard !oversized else { return "" }
-        guard var url = URLComponents(string: address),
+        let truncated = value.utf8.count > limit
+        let bounded = truncated ? utf8Prefix(value, bytes: limit) : value
+        guard bounded.contains("://") else { return bounded }
+        let sample = bounded as NSString
+        var output = ""
+        var offset = 0
+        for match in links.matches(in: bounded, range: NSRange(location: 0, length: sample.length)) {
+            output += sample.substring(with: NSRange(location: offset, length: match.range.location - offset))
+            offset = NSMaxRange(match.range)
+            if truncated && offset == sample.length { break }
+            let token = sample.substring(with: match.range)
+            let punctuation = token.contains("[") ? ".,;:!)}'" : ".,;:!)]}'"
+            let suffix = token.reversed().prefix { punctuation.contains($0) }
+            let address = String(token.dropLast(suffix.count))
+            output += webLink(address) ?? ""
+            output += String(suffix.reversed())
+        }
+        output += sample.substring(from: offset)
+        return output
+    }
+
+    private static func webLink(_ address: String) -> String? {
+        guard address.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              var url = URLComponents(string: address),
               let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
               url.host?.isEmpty == false else { return nil }
+        // A second URL inside the path can have credentials of its own.
+        guard !url.percentEncodedPath.contains("://") else { return nil }
         guard url.percentEncodedUser != nil || url.percentEncodedPassword != nil ||
               url.percentEncodedQuery != nil || url.percentEncodedFragment != nil else { return address }
         url.query = nil
@@ -87,13 +106,17 @@ struct SpotlightRecord: Equatable, Sendable {
         return url.string ?? ""
     }
 
-    private static func prefix(_ value: String, bytes: Int) -> String {
+    private static func utf8Prefix(_ value: String, bytes: Int) -> String {
         // Bound by bytes before scanning grapheme clusters, even for combining marks.
         var data = Data(value.utf8.prefix(bytes))
         while let last = data.last, last >= 0x80, String(data: data, encoding: .utf8) == nil {
             data.removeLast()
         }
-        return String(decoding: data, as: UTF8.self).replacingOccurrences(of: "\0", with: " ")
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func prefix(_ value: String, bytes: Int) -> String {
+        utf8Prefix(value, bytes: bytes).replacingOccurrences(of: "\0", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
@@ -482,7 +505,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     private struct Checkpoint: Codable, Sendable {
         // Older projections may have published URL parameters. Missing or
         // different versions require clearing the domain before any new writes.
-        static let currentVersion = 2
+        static let currentVersion = 3
         let projectionVersion: Int
         let token: String
         let scope: SpotlightScope

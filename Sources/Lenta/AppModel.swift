@@ -327,6 +327,20 @@ import UniformTypeIdentifiers
         }
     }
 
+    func eraseExcludedCard(_ source: CardExclusion) {
+        guard let session else { return }
+        enqueueEdit { [weak self] in
+            guard let self else { return }
+            _ = try await session.purgeAsync(source.card, preservingSaved: false, lastUsedBefore: nil) {
+                guard self.session === session, let clip = session.replica.clips[source.card], !clip.deleted,
+                      clip.content?.stamp == source.stamp, clip.content?.value.sourceBundleID == source.bundleID,
+                      self.settingsDefaults.bool(forKey: "excludedApps.explicit"),
+                      let saved = self.settingsDefaults.string(forKey: "excludedApps") else { return false }
+                return ClipboardSourceGate.exclusions(saved).contains(source.bundleID.lowercased())
+            }
+        }
+    }
+
     func eraseStorageSelection(_ ids: Set<UUID>) {
         guard let session, !temporaryStorage else { return }
         let confirmed = ids.filter { session.replica.clips[$0].map(canClean) == true }
@@ -966,7 +980,7 @@ import UniformTypeIdentifiers
     @Published var excludedApps = "" {
         didSet {
             guard excludedApps != oldValue else { return }
-            if oldValue.isEmpty { captureSource.applicationActivated() }
+            captureSource.applicationActivated()
             invalidateCaptures()
         }
     }
@@ -1083,6 +1097,7 @@ import UniformTypeIdentifiers
     private var localDirectory: URL { file.deletingLastPathComponent().appendingPathComponent("Local", isDirectory: true) }
     private var lastChange: Int
     private var captureSource = ClipboardSourceGate()
+    var idleForegroundReads: Int { captureSource.idleReads }
     private var activationObservation: AnyCancellable?
     private var syncTimer: Timer?
     var hasScheduledSync: Bool { syncTimer?.isValid == true }
@@ -1496,8 +1511,9 @@ import UniformTypeIdentifiers
     private func observeActivations() {
         guard activationObservation == nil else { return }
         // Also catch switches away and back between two identical foreground samples.
-        activationObservation = NSWorkspace.shared.notificationCenter
-            .publisher(for: NSWorkspace.didActivateApplicationNotification)
+        let center = NSWorkspace.shared.notificationCenter
+        activationObservation = center.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didDeactivateApplicationNotification))
             .sink { [weak self] _ in self?.captureSource.applicationActivated() }
     }
 
@@ -1548,7 +1564,7 @@ import UniformTypeIdentifiers
             // Keep the foreground sample required by exclusions, without
             // creating a capture task or reading clipboard contents.
             if !paused, !excludedApps.isEmpty, !captureInProgress, !archiveBusy {
-                captureSource.sample(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+                captureSource.sampleIdle { NSWorkspace.shared.frontmostApplication }
             }
             return
         }
@@ -3986,6 +4002,18 @@ import UniformTypeIdentifiers
         backupStatus = L10n.tr("Настройки восстановлены. Срок хранения применится после перезапуска. Мышь включается отдельно.")
     }
 
+    func appendCardExclusion(_ bundleID: String) -> Bool {
+        let previous = excludedApps
+        excludedApps = previous.isEmpty ? bundleID : previous + "\n" + bundleID
+        saveExcludedApps()
+        guard settingsDefaults.string(forKey: "excludedApps") == excludedApps,
+              settingsDefaults.bool(forKey: "excludedApps.explicit") else {
+            excludedApps = previous
+            return false
+        }
+        return true
+    }
+
     func saveExcludedApps() {
         settingsDefaults.set(excludedApps, forKey: "excludedApps")
         settingsDefaults.set(true, forKey: "excludedApps.explicit")
@@ -4007,9 +4035,25 @@ struct ClipboardSourceGate {
 
     private var previousForeground: String?
 
-    mutating func sample(_ foreground: String?) { previousForeground = foreground }
+    // Only skip redundant lookups on an unchanged clipboard. A changed
+    // pasteboard always goes through captureAsync's live source check.
+    private var sampledApplication: NSRunningApplication?
+    private(set) var idleReads = 0
+    private var sampledAt: ContinuousClock.Instant?
+    mutating func sampleIdle(now: ContinuousClock.Instant = .now,
+                             foreground: () -> NSRunningApplication?) {
+        if let sampledAt, now - sampledAt < .seconds(4),
+           let app = sampledApplication, !app.isTerminated, app.isActive { return }
+        idleReads &+= 1
+        let current = foreground()
+        previousForeground = current?.bundleIdentifier
+        sampledApplication = previousForeground?.isEmpty == false ? current : nil
+        sampledAt = now
+    }
 
     mutating func applicationActivated() {
+        sampledApplication = nil
+        sampledAt = nil
         previousForeground = nil
     }
 
@@ -4020,7 +4064,13 @@ struct ClipboardSourceGate {
 
     mutating func shouldCapture(changeCount: Int, lastChange: inout Int,
                                 foreground: String?, excludedApps: String) -> Bool {
-        defer { previousForeground = foreground }
+        // A live read supersedes any idle sample, including when a source
+        // switch was observed here before its workspace notification.
+        defer {
+            sampledApplication = nil
+            sampledAt = nil
+            previousForeground = foreground
+        }
         guard changeCount != lastChange else { return false }
         // Consume even rejected changes so a later focus switch cannot revive them.
         lastChange = changeCount

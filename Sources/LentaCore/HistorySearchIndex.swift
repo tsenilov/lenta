@@ -14,6 +14,22 @@ package struct HistorySearchIndex: Sendable {
 
         mutating func add(_ text: String) -> Bool {
             guard text.utf8.count <= 16_384 else { return false }
+            // Native UTF-8 needs no scalar decoding for ASCII. On any other
+            // byte replay the field using the original Unicode folding rules.
+            // Re-setting bits from the ASCII prefix is idempotent.
+            if text.utf8.withContiguousStorageIfAvailable({ bytes in
+                var window: UInt32 = 0
+                for byte in bytes {
+                    switch byte {
+                    case 65...90, 97...122, 48...57:
+                        insert(UInt32(byte | 32), into: &window)
+                    case 32...126, 9, 10, 13:
+                        window = 0
+                    default: return false
+                    }
+                }
+                return true
+            }) == true { return true }
             var window: UInt32 = 0
             for scalar in text.unicodeScalars {
                 let value = scalar.value
@@ -30,13 +46,17 @@ package struct HistorySearchIndex: Sendable {
                     continue
                 default: return false
                 }
-                window = (window << 8 | byte) & 0x00ff_ffff
-                if window >= 0x10000 {
-                    let bit = Int((window &* 0x9e37_79b9) >> 24)
-                    words[bit >> 6] |= UInt64(1) << (bit & 63)
-                }
+                insert(byte, into: &window)
             }
             return true
+        }
+
+        private mutating func insert(_ byte: UInt32, into window: inout UInt32) {
+            window = (window << 8 | byte) & 0x00ff_ffff
+            if window >= 0x10000 {
+                let bit = Int((window &* 0x9e37_79b9) >> 24)
+                words[bit >> 6] |= UInt64(1) << (bit & 63)
+            }
         }
 
         static func required(_ query: String, _ rule: String) -> Signature? {
@@ -88,8 +108,11 @@ package struct HistorySearchIndex: Sendable {
         }
 
         private let limit: Int
-        private var slots: [Entry?] = []
-        package var slotCount: Int { slots.count }
+        // Grow by fixed pages without copying the entire prefix during a
+        // cold scan. Smart collections may touch only the last page.
+        private static let pageSize = 256
+        private var pages: [[Entry?]] = []
+        package var slotCount: Int { pages.reduce(0) { $0 + $1.count } }
 
         package init(limit: Int = 100_000) {
             self.limit = max(0, min(limit, 100_000))
@@ -100,22 +123,22 @@ package struct HistorySearchIndex: Sendable {
             -> (primary: Bool, alternate: Bool) {
             guard primary != nil || alternate != nil else { return (true, true) }
             var signature: Signature
-            if slots.indices.contains(offset), let entry = slots[offset], entry.id == clip.id {
-                signature = entry.signature
+            if (0..<limit).contains(offset) {
+                let page = offset / Self.pageSize
+                let index = offset % Self.pageSize
+                while pages.count <= page { pages.append([]) }
+                if pages[page].isEmpty {
+                    let size = min(Self.pageSize, limit - page * Self.pageSize)
+                    pages[page] = Array(repeating: nil, count: size)
+                }
+                if let entry = pages[page][index], entry.id == clip.id {
+                    signature = entry.signature
+                } else {
+                    signature = Signature.record(clip, recognized: { _ in nil })
+                    pages[page][index] = Entry(id: clip.id, signature: signature)
+                }
             } else {
                 signature = Signature.record(clip, recognized: { _ in nil })
-                if (0..<limit).contains(offset) {
-                    let entry = Entry(id: clip.id, signature: signature)
-                    if offset == slots.count {
-                        slots.append(entry)
-                    } else if offset < slots.count {
-                        slots[offset] = entry
-                    } else {
-                        // A smart rule can skip a range of records.
-                        slots.append(contentsOf: repeatElement(nil, count: offset - slots.count))
-                        slots.append(entry)
-                    }
-                }
             }
             // OCR can arrive within the same generation. Only extend the local
             // copy so neither a stale miss nor an old OCR signature survives.

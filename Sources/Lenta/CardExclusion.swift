@@ -6,6 +6,7 @@ import SwiftUI
 /// before offering a rule and check the same source again after confirmation.
 struct CardExclusion: Equatable {
     let card: UUID
+    let stamp: Stamp
     let bundleID: String
     let name: String
     let shared: Bool
@@ -27,8 +28,8 @@ struct CardExclusion: Equatable {
     var title: String { L10n.tr("Не записывать из «{0}»…", arguments: [name]) }
     var explanation: String {
         shared
-            ? L10n.tr("Новые копии из этого приложения не попадут в историю на устройствах с общими настройками. Старые копии сохранятся.")
-            : L10n.tr("Новые копии из этого приложения не попадут в историю на этом Mac. Старые копии сохранятся.")
+            ? L10n.tr("Новые копии из этого приложения не попадут в историю на устройствах с общими настройками.")
+            : L10n.tr("Новые копии из этого приложения не попадут в историю на этом Mac.")
     }
 }
 
@@ -40,18 +41,19 @@ extension AppModel {
               !ClipboardSourceGate.exclusions(excludedApps).contains(source.lowercased()),
               let name = resolve(source), !name.isEmpty, name.count <= 80,
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-        return CardExclusion(card: id, bundleID: source, name: name, shared: sharesSettings)
+        return CardExclusion(card: id, stamp: content.stamp, bundleID: source, name: name, shared: sharesSettings)
     }
 
     @discardableResult
-    func applyCardExclusion(_ suggestion: CardExclusion, resolve: @MainActor (String) -> String? = { CardExclusion.installedName($0) }) -> Bool {
-        guard cardExclusion(for: suggestion.card, resolve: resolve) == suggestion else {
+    func applyCardExclusion(_ suggestion: CardExclusion, deleteCard: Bool = false,
+                            resolve: @MainActor (String) -> String? = { CardExclusion.installedName($0) }) -> Bool {
+        guard cardExclusion(for: suggestion.card, resolve: resolve) == suggestion,
+              appendCardExclusion(suggestion.bundleID) else {
             let path = [L10n.tr("Настройки"), L10n.tr("Приватность"), L10n.tr("Исключённые приложения")]
             error = L10n.tr("Не удалось сохранить: {0}", arguments: [suggestion.name]) + " · " + path.joined(separator: " → ")
             return false
         }
-        excludedApps = excludedApps.isEmpty ? suggestion.bundleID : excludedApps + "\n" + suggestion.bundleID
-        saveExcludedApps()
+        if deleteCard { eraseExcludedCard(suggestion) }
         return true
     }
 }
@@ -65,11 +67,18 @@ struct CardExclusionAction: View {
             Button(source.title) {
                 let alert = NSAlert()
                 alert.messageText = source.title
-                alert.informativeText = source.explanation + "\n\n" + source.bundleID
+                alert.informativeText = [source.bundleID, source.explanation,
+                    L10n.tr("Если поставить флажок, карточка удалится без корзины с этого Mac, а при синхронизации — и с других Mac. Старые архивы не изменятся.")
+                ].joined(separator: "\n\n")
+                let checkbox = NSButton(checkboxWithTitle: L10n.tr("Также удалить эту карточку навсегда"),
+                                        target: nil, action: nil)
+                checkbox.state = .off
+                checkbox.sizeToFit()
+                alert.accessoryView = checkbox
                 alert.addButton(withTitle: L10n.tr("Отмена"))
                 alert.addButton(withTitle: L10n.tr("Исключить"))
                 if alert.runModal() == .alertSecondButtonReturn {
-                    model.applyCardExclusion(source)
+                    model.applyCardExclusion(source, deleteCard: checkbox.state == .on)
                 }
             }
         }

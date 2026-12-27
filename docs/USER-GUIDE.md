@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.46 · build 66**
+**Lenta 0.5.52 · build 72**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -189,7 +189,9 @@ explicitly deleting a card; read the confirmation for the chosen action.
 
 ## 6. Search and filters
 
-In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. When a field contains only a recognized HTTP or HTTPS URL, Spotlight receives the address without the username, password, query or fragment. The full URL stays in the card. Links embedded in longer text or OCR passages may remain visible. Very long URLs may be omitted.
+In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. Before indexing recognized HTTP and HTTPS links in text, titles or OCR, Lenta removes usernames, passwords, queries and fragments. Hosts and paths remain visible. Long or ambiguous links may be omitted. The original card stays intact.
+
+Press **⌘Y** in the main panel’s search field to preview the selected card. **Escape** returns to the query. In Quick Search, **⌘C** copies the card and closes the window without pasting. If part of the query is selected, it copies the selected text instead.
 
 **⌃⇧⌘V** opens Quick search. Use Up and Down to select a card, Return to paste into the previous app and Escape to close. The first 100 matches are shown. Change the shortcut in Shortcuts settings. Use the scope menu to search everywhere, in favorites, in a regular or smart collection, or in a device’s history. Matches are highlighted.
 
@@ -299,7 +301,7 @@ Right-click Pause on the shelf or use the menu bar to pause until local midnight
 The pause menu offers 5/15/60 minutes and automatic resume; the timer survives sleep
 and restart. Copies made while paused are not imported afterwards.
 
-Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. Only future copies are affected. Shared settings apply the rule to other participating devices after sync.
+Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. The rule applies to future copies. Optionally select **Also permanently delete this card** to remove just this entry without using Trash. The box starts unchecked. The deletion reaches other Macs when they sync. Existing archives remain unchanged. Shared settings apply the rule to other participating devices after sync.
 
 No apps are excluded on a fresh install. Existing exclusions are preserved during updates. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
 The shelf and Privacy show when recording resumes. Shortening retention previews

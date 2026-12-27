@@ -171,7 +171,8 @@ enum RecordingPause {
         let area = screen.visibleFrame
         let width = min(620, area.width - 32), height = min(372, area.height - 32)
         let selection = QuickSelection()
-        let root = QuickSearchView(model: model, index: model.textIndex, selection: selection, paste: paste, plainPaste: plainPaste)
+        let root = QuickSearchView(model: model, index: model.textIndex, selection: selection, paste: paste,
+                                   plainPaste: plainPaste, didCopy: { [weak self] in self?.dismiss() })
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
         contentView = host
@@ -212,8 +213,10 @@ enum RecordingPause {
 
     private func handle(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, isKeyWindow, let shortcuts,
-              (firstResponder as? NSTextView)?.hasMarkedText() != true,
-              let command = QuickCommand.resolve(event, shortcuts: shortcuts) else { return false }
+              let command = QuickCommand.resolve(event, shortcuts: shortcuts, editor: firstResponder as? NSTextView,
+                                                 choosingScope: selection?.choosingScope == true) else { return false }
+        if QuickCommand.copyKey.matches(event), let editor = firstResponder as? NSTextView,
+           editor.string != selection?.query { return true }
         if !event.isARepeat { submit?(command) }
         return true
     }
@@ -240,9 +243,17 @@ enum RecordingPause {
 }
 
 enum QuickCommand: Equatable {
-    case paste, plain, cleanLink, preview, move(Int)
+    case paste, plain, cleanLink, preview, copy, move(Int)
 
+    static let copyKey = KeyBinding(code: 8, modifiers: NSEvent.ModifierFlags.command.rawValue, key: "C")
     static let previewKey = KeyBinding(code: 16, modifiers: NSEvent.ModifierFlags.command.rawValue, key: "Y")
+
+    @MainActor static func copyAvailable(_ shortcuts: KeyboardShortcuts) -> Bool {
+        !ShortcutAction.allCases.contains { action in
+            let key = shortcuts.binding(action)
+            return (action.global || action == .plainPaste) && key.code == copyKey.code && key.flags == .command
+        }
+    }
 
     @MainActor static func previewAvailable(_ shortcuts: KeyboardShortcuts) -> Bool {
         !ShortcutAction.allCases.contains { action in
@@ -251,7 +262,14 @@ enum QuickCommand: Equatable {
         }
     }
 
-    @MainActor static func resolve(_ event: NSEvent, shortcuts: KeyboardShortcuts) -> Self? {
+    @MainActor static func resolve(_ event: NSEvent, shortcuts: KeyboardShortcuts,
+                                   editor: NSTextView? = nil, choosingScope: Bool = false) -> Self? {
+        guard editor?.hasMarkedText() != true else { return nil }
+        if copyKey.matches(event) {
+            guard !choosingScope, editor?.selectedRanges.contains(where: { $0.rangeValue.length > 0 }) != true else { return nil }
+            if shortcuts.binding(.plainPaste).matches(event) { return .plain }
+            return copyAvailable(shortcuts) ? .copy : nil
+        }
         let bare = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         if bare && [36, 76].contains(event.keyCode) { return .paste }
         if bare && event.keyCode == 49 { return nil }
@@ -386,6 +404,7 @@ struct QuickSearchView: View {
     @ObservedObject var selection: QuickSelection
     let paste: (Clip) -> Void
     var plainPaste: ((Clip) -> Void)? = nil
+    var didCopy: () -> Void = {}
     private enum Field { case query, scope }
     @FocusState private var focused: Field?
     @State private var slow = false
@@ -640,8 +659,9 @@ struct QuickSearchView: View {
 
     private func footer(_ input: Request, pending: Bool) -> some View {
         let current = pending ? nil : selection.rows.first { $0.id == selection.id }?.content?.value
+        let plain = model.shortcuts.binding(.plainPaste)
         let hint = Self.commandHint(for: current, preview: QuickCommand.previewAvailable(model.shortcuts),
-                                    plainKey: plainPaste == nil ? nil : model.shortcuts.binding(.plainPaste).title)
+                                    plainKey: plainPaste == nil ? nil : plain.title)
         return HStack {
             if input.allWords {
                 Text(L10n.tr("Все слова"))
@@ -656,7 +676,17 @@ struct QuickSearchView: View {
                 Text(L10n.tr("Поиск по изображениям пока неполон"))
             }
             Spacer()
-            Text(hint).layoutPriority(1)
+            if current != nil {
+                if QuickCommand.copyAvailable(model.shortcuts) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.doc")
+                        Text("⌘C")
+                    }.accessibilityElement(children: .ignore)
+                        .accessibilityLabel(L10n.tr("Скопировать") + " ⌘C")
+                        .help(L10n.tr("Скопировать")).fixedSize()
+                }
+                Text(hint).layoutPriority(1)
+            }
         }.lineLimit(1).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 30)
     }
 
@@ -698,6 +728,8 @@ struct QuickSearchView: View {
               let latest = model.replica.clips[clip.id], latest.content?.stamp == clip.content?.stamp,
               input.scope.contains(latest, filter: input.rule?.smartFilter, now: Date()) else { return }
         switch command {
+        case .copy:
+            if model.copy(latest, background: true) { didCopy() }
         case .paste: paste(latest)
         case .plain: if latest.content?.value.supportsPlainText == true { plainPaste?(latest) }
         case .cleanLink:

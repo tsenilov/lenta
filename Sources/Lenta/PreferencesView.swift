@@ -513,11 +513,8 @@ struct PreferencesView: View {
         }
     }
 
-    private var sharedSettings: some View {
-        SettingsCard(L10n.tr("Настройки"), icon: "slider.horizontal.3", help: [
-            L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."),
-            L10n.tr("Без подключения к Google Drive настройки хранятся на этом Mac.")
-        ]) {
+    private var sharedControls: some View {
+        Group {
             Toggle(isOn: Binding(get: { model.sharesSettings }, set: model.setSharesSettings)) {
                 Text(L10n.tr("Общие настройки на всех Mac"))
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
@@ -557,51 +554,52 @@ struct PreferencesView: View {
         model.canUseGoogleDrive || (!auth.connected && auth.configured)
     }
 
-    @ViewBuilder private var driveDetails: some View {
-        Group {
-            SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
-                if model.simpleDeviceDisconnected {
-                    Text(verbatim: model.deviceName)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .privacySensitive()
-                } else {
-                    HStack(spacing: 10) {
-                        deviceName
-                        Button(L10n.tr("Сохранить"), action: saveName)
-                            .fixedSize().disabled(!canSaveName)
-                            .accessibilityLabel(L10n.tr("Сохранить имя Mac"))
-                            .settingsRow(L10n.tr("Сохранить имя Mac"))
-                    }.disabled(auth.signingIn || model.reconnectingGoogleDrive)
-                }
+    private var nameEditor: some View {
+        SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
+            if model.simpleDeviceDisconnected {
+                Text(verbatim: model.deviceName)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .privacySensitive()
+            } else {
+                HStack(spacing: 10) {
+                    deviceName
+                    Button(L10n.tr("Сохранить"), action: saveName)
+                        .fixedSize().disabled(!canSaveName)
+                        .accessibilityLabel(L10n.tr("Сохранить имя Mac"))
+                        .settingsRow(L10n.tr("Сохранить имя Mac"))
+                }.disabled(auth.signingIn || model.reconnectingGoogleDrive)
             }
-            SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: model.syncEnrollment == .simple
-                         ? L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска».")
-                         : L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
-                if model.canUseGoogleDrive {
-                    Label(model.driveLocation.name, systemImage: model.driveLocation.folderID == nil ? "folder.badge.gearshape" : "folder")
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let id = model.driveLocation.folderID, let url = URL(string: "https://drive.google.com/drive/folders/\(id)") {
-                        Link(L10n.tr("Открыть папку в Google Drive"), destination: url)
-                            .disabled(!canConfigureDrive || model.simpleDeviceDisconnected)
-                    }
-                    if model.syncEnrollment == .simple {
-                        caption(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
-                    } else {
-                        Button { Task { await model.chooseDriveFolder() } } label: {
-                            PreferenceActionLabel(title: L10n.tr("Синхронизировать конкретную папку…"))
-                        }.disabled(googleBusy || model.simpleDeviceDisconnected).settingsRow(L10n.tr("Синхронизировать конкретную папку…"))
-                    }
-                    if model.pendingDriveLocation?.folderID != nil && !model.sharedFolderNeedsConsent && !model.simpleDeviceDisconnected {
-                        Button(L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }.disabled(googleBusy)
-                    }
-                } else {
-                    caption(L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска»."))
-                    Button { connectGoogle(selectFolder: true) } label: { PreferenceActionLabel(title: L10n.tr("Подключить с выбором папки…")) }
-                        .disabled(!canConfigureDrive || googleBusy || model.temporaryStorage || model.simpleDeviceDisconnected)
-                        .settingsRow(L10n.tr("Подключить с выбором папки…"))
+        }
+    }
+
+    private var driveDetails: some View {
+        SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: model.syncEnrollment == .simple
+                     ? L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска».")
+                     : L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
+            if model.canUseGoogleDrive {
+                Label(model.driveLocation.name, systemImage: model.driveLocation.folderID == nil ? "folder.badge.gearshape" : "folder")
+                    .fixedSize(horizontal: false, vertical: true)
+                if let id = model.driveLocation.folderID, let url = URL(string: "https://drive.google.com/drive/folders/\(id)") {
+                    Link(L10n.tr("Открыть папку в Google Drive"), destination: url)
+                        .disabled(!canConfigureDrive || model.simpleDeviceDisconnected)
                 }
-                if auth.connected, model.syncEnrollment == .legacy, !model.sharedFolderNeedsConsent, model.pairingReview == nil { trustWarning }
+                if model.syncEnrollment == .simple {
+                    caption(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
+                } else {
+                    Button { Task { await model.chooseDriveFolder() } } label: {
+                        PreferenceActionLabel(title: L10n.tr("Синхронизировать конкретную папку…"))
+                    }.disabled(googleBusy || model.simpleDeviceDisconnected).settingsRow(L10n.tr("Синхронизировать конкретную папку…"))
+                }
+                if model.pendingDriveLocation?.folderID != nil && !model.sharedFolderNeedsConsent && !model.simpleDeviceDisconnected {
+                    Button(L10n.tr("Синхронизировать сейчас")) { Task { await model.synchronize() } }.disabled(googleBusy)
+                }
+            } else {
+                caption(L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска»."))
+                Button { connectGoogle(selectFolder: true) } label: { PreferenceActionLabel(title: L10n.tr("Подключить с выбором папки…")) }
+                    .disabled(!canConfigureDrive || googleBusy || model.temporaryStorage || model.simpleDeviceDisconnected)
+                    .settingsRow(L10n.tr("Подключить с выбором папки…"))
             }
+            if auth.connected, model.syncEnrollment == .legacy, !model.sharedFolderNeedsConsent, model.pairingReview == nil { trustWarning }
         }
     }
 
@@ -648,11 +646,9 @@ struct PreferencesView: View {
     private var synchronization: some View {
         VStack(alignment: .leading, spacing: 16) {
             drivePreferences
-            if auth.connected && !model.simpleDeviceDisconnected && !model.sharedFolderNeedsConsent {
-                SyncDevicePreferences(model: model, busy: googleBusy, jump: jump)
-                    .id(auth.generation)
-            }
-            sharedSettings
+            SyncDevicePreferences(model: model, busy: googleBusy, jump: jump,
+                                  connected: auth.connected, nameEditor: nameEditor, sharedControls: sharedControls)
+                .id(auth.generation)
             driveDetails
         }
     }

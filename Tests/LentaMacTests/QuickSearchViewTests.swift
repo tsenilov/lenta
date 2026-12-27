@@ -41,6 +41,103 @@ final class QuickSearchViewTests: XCTestCase {
         XCTAssertFalse(QuickSearchView.commandHint(for: text, preview: true, plainKey: nil).contains(key))
     }
 
+    @MainActor func testPanelPreviewUsesFocusedMatchWithoutChangingSearch() async throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
+        let model = AppModel(testDirectory: home, pasteboard: board, deviceID: "mac", updateChannelEnabled: false)
+        for text in ["match one", "match two"] {
+            let item = ClipContent(kind: .text, text: text, source: "Notes", deviceName: "Mac", fingerprint: text)
+            XCTAssertTrue(model.change(.insert(item), clip: UUID()))
+        }
+        let editor = NSTextView()
+        model.query = "match"
+        editor.string = model.query
+        editor.setSelectedRange(NSRange(location: 1, length: 2))
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "н", charactersIgnoringModifiers: "н",
+            isARepeat: false, keyCode: 16))
+        var seen = [UUID]()
+        model.previewRequested = { clip, term in
+            seen.append(clip.id)
+            XCTAssertEqual(term, "match")
+        }
+        for _ in 0..<150 where model.searching { try await Task.sleep(for: .milliseconds(20)) }
+        let second = try XCTUnwrap(model.clips.dropFirst().first)
+        model.selectCard(second.id)
+        let version = board.changeCount
+        XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))
+        XCTAssertEqual(model.query, "match")
+        XCTAssertEqual(model.focusedClip?.id, second.id)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 2))
+        editor.string = "unknown"
+        XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))
+        model.query = editor.string
+        XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))
+        for _ in 0..<150 where model.searching { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))
+        XCTAssertEqual(seen, [second.id])
+        XCTAssertEqual(board.changeCount, version)
+    }
+
+    @MainActor func testEscapeReturnsToPanelQueryAndSelection() async throws {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { throw XCTSkip("WindowServer required") }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
+        let model = AppModel(testDirectory: home, pasteboard: board, deviceID: "mac", updateChannelEnabled: false)
+        for i in 0..<8 {
+            let text = "Задача на завтра \(i)"
+            XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: text, source: "Test",
+                deviceName: "Mac", fingerprint: text)), clip: UUID()))
+        }
+        model.query = "на завтра"
+        let panel = ClipboardPanel(contentRect: NSRect(x: 60, y: 70, width: 990, height: 313),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: ClipboardView(model: model, paste: { _,_ in XCTFail() },
+            settings: {}, connectMac: {}, synchronize: {}, searchFocusChanged: { [weak panel] in panel?.searchFocused = $0 }))
+        host.sizingOptions = []
+        panel.contentView = host
+        let preview = QuickPreviewController()
+        defer { model.previewRequested = nil; panel.orderOut(nil) }
+        panel.makeKeyAndOrderFront(nil)
+        try await Task.sleep(for: .milliseconds(350))
+        let item = try XCTUnwrap(model.clips.last)
+        model.selectCard(item.id)
+        let editor = try XCTUnwrap(panel.firstResponder as? NSTextView)
+        XCTAssertTrue(panel.searchFocused)
+        let range = NSRange(location: 3, length: 6)
+        editor.setSelectedRange(range)
+        let version = board.changeCount
+        model.previewRequested = { clip, term in
+            let selection = editor.selectedRange()
+            panel.orderOut(nil)
+            preview.show(clip, model: model, searchQuery: term, paste: { _,_ in XCTFail() }) {
+                panel.makeKeyAndOrderFront(nil)
+                panel.restoreSearchSelection(selection, query: "на завтра")
+            }
+        }
+        let command = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "н", charactersIgnoringModifiers: "н",
+            isARepeat: false, keyCode: 16))
+        XCTAssertTrue(PanelSearchPreview.handle(command, editor: editor, model: model))
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === preview })
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(panel.isKeyWindow)
+        XCTAssertTrue(panel.searchFocused)
+        XCTAssertEqual(model.query, "на завтра")
+        XCTAssertEqual(model.focusedClip?.id, item.id)
+        XCTAssertEqual((panel.firstResponder as? NSTextView)?.selectedRange(), range)
+        XCTAssertEqual(board.changeCount, version)
+    }
+
     @MainActor func testRefinementInSmartScopePreviewAndBothPasteActions() async throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -230,9 +327,10 @@ final class QuickSearchViewTests: XCTestCase {
         }
         let state = QuickSelection()
         state.query = "example.org"
+        var copied = 0
         var pasted = [Clip](), plain = [Clip]()
         let host = NSHostingView(rootView: QuickSearchView(model: model, index: model.textIndex, selection: state,
-            paste: { pasted.append($0) }, plainPaste: { plain.append($0) }))
+            paste: { pasted.append($0) }, plainPaste: { plain.append($0) }, didCopy: { copied += 1 }))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 372),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -267,5 +365,25 @@ final class QuickSearchViewTests: XCTestCase {
         model.capture(sourceApplication: nil)
         XCTAssertEqual(model.replica.visible.count, 3)
         XCTAssertEqual(model.replica.clips[target]?.content?.value.text, original)
+
+        let version = board.changeCount
+        state.query = "unknown"
+        state.commands.send(.copy)
+        for _ in 0..<150 where state.completed?.term != state.query { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(state.rows.isEmpty)
+        state.commands.send(.copy)
+        XCTAssertEqual(board.changeCount, version)
+        XCTAssertEqual(copied, 0)
+        state.query = "example.org"
+        for _ in 0..<150 where state.completed?.term != state.query { try await Task.sleep(for: .milliseconds(20)) }
+        state.id = target
+        model.recordPasted([target])
+        state.commands.send(.copy)
+        XCTAssertEqual(copied, 1)
+        XCTAssertEqual(board.string(forType: .string), original)
+        XCTAssertEqual(board.string(forType: .init("org.lenta.internal")), "1")
+        XCTAssertTrue(model.frequentClips.isEmpty)
+        XCTAssertEqual(pasted.count, 1)
+        XCTAssertEqual(plain.count, 1)
     }
 }

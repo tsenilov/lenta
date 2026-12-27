@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 import LentaCore
@@ -75,6 +76,113 @@ final class QuickSearchSessionTests: XCTestCase {
             XCTAssertTrue(sparse.permits(item, at: offset, primary: filter,
                                          alternate: nil, recognized: { _ in nil }).primary)
             XCTAssertEqual(sparse.slotCount, 4)
+        }
+    }
+
+    func testCacheAllocatesOnlyVisitedPagesAndClampsLimit() throws {
+        guard let filter = HistorySearchIndex.CandidateFilter(query: "report", rule: "") else {
+            throw XCTSkip("Locale does not support trigram filtering")
+        }
+        let item = clip("report")
+        var cache = HistorySearchIndex.CandidateCache(limit: .max)
+        func visit(_ offset: Int) {
+            XCTAssertTrue(cache.permits(item, at: offset, primary: filter,
+                                        alternate: nil, recognized: { _ in nil }).primary)
+        }
+        visit(-1)
+        visit(100_000)
+        XCTAssertEqual(cache.slotCount, 0)
+        for offset in 0..<QuickSearch.limit { visit(offset) }
+        XCTAssertLessThanOrEqual(cache.slotCount, 256)
+        visit(99_999)
+        XCTAssertLessThanOrEqual(cache.slotCount, 512)
+        for offset in stride(from: 0, to: 100_000, by: 256) { visit(offset) }
+        XCTAssertEqual(cache.slotCount, 100_000)
+    }
+
+    func testScopeChangeAfterTruncatedScanAndMixedScriptTail() async {
+        let session = QuickSearch.Session()
+        let records = (0..<300).map { clip("REPORT \($0)") }
+        let tail = clip("Report — отчёт 300")
+        let all = records + [tail]
+        let input = request("report")
+        let first = await session.results(all, request: input, entries: [:])
+        XCTAssertEqual(first.rows.map(\.id), records.prefix(QuickSearch.limit).map(\.id))
+        let device = QuickSearch.Request(term: "отчёт", scope: .device("test"), rule: nil,
+                                         available: true, revision: 1, indexGeneration: nil)
+        let scoped = await session.results([tail], request: device, entries: [:])
+        XCTAssertEqual(scoped.rows.map(\.id), [tail.id])
+        let expanded = await session.results(all, request: request("отчёт"), entries: [:])
+        XCTAssertEqual(expanded.rows.map(\.id), [tail.id])
+        let again = await session.results(all, request: input, entries: [:])
+        XCTAssertEqual(again.rows.map(\.id), first.rows.map(\.id))
+    }
+
+    private func footprintMiB() throws -> Double {
+        var info = rusage_info_v6()
+        let status = withUnsafeMutablePointer(to: &info) { buffer in
+            buffer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V6, $0)
+            }
+        }
+        guard status == 0 else { throw POSIXError(.EIO) }
+        return Double(info.ri_phys_footprint) / 1_048_576
+    }
+
+    func testLatencyDistribution() async throws {
+        guard ProcessInfo.processInfo.environment["LENTA_QUICK_SEARCH_BENCHMARK"] == "1" else {
+            throw XCTSkip("Opt-in release benchmark")
+        }
+        guard HistorySearchIndex.CandidateFilter(query: "inv", rule: "") != nil else {
+            throw XCTSkip("Locale does not support trigram filtering")
+        }
+        let clock = ContinuousClock()
+        func milliseconds(_ duration: Duration) -> Double {
+            let parts = duration.components
+            return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+        }
+        func distribution(_ samples: [Double]) -> String {
+            let sorted = samples.sorted()
+            func percentile(_ p: Double) -> Double { sorted[Int(ceil(p * Double(sorted.count))) - 1] }
+            return String(format: "p50=%.3f p95=%.3f", percentile(0.5), percentile(0.95))
+        }
+        let records = (0..<100_000).map { offset in
+            clip("Quarterly report for department \(offset) with detailed expenses and notes " +
+                (offset.isMultiple(of: 2500) ? "invoice" : "summary"))
+        }
+        for (prefix, expected) in [("rep", 100), ("inv", 40)] {
+            let input = request(prefix)
+            let next = request(prefix + "o")
+            var direct = [Double](), cold = [Double](), warm = [Double]()
+            var before = [Double](), after = [Double]()
+            for iteration in 0..<20 {
+                let session = QuickSearch.Session()
+                // Alternate order to distribute allocator and CPU warm-up effects.
+                func baseline() async -> [UUID] {
+                    let start = clock.now
+                    let result = await QuickSearch.results(records, request: input, entries: [:])
+                    direct.append(milliseconds(clock.now - start))
+                    return result.rows.map(\.id)
+                }
+                let directFirst = iteration.isMultiple(of: 2)
+                var ids = directFirst ? await baseline() : []
+                before.append(try footprintMiB())
+                let start = clock.now
+                let first = await session.results(records, request: input, entries: [:])
+                cold.append(milliseconds(clock.now - start))
+                after.append(try footprintMiB())
+                let middle = clock.now
+                let second = await session.results(records, request: next, entries: [:])
+                warm.append(milliseconds(clock.now - middle))
+                if !directFirst { ids = await baseline() }
+                XCTAssertEqual(ids.count, expected)
+                XCTAssertEqual(first.rows.map(\.id), ids)
+                XCTAssertEqual(second.rows.map(\.id), ids)
+            }
+            print("QuickSearch n=\(records.count) term=\(prefix) samples=\(cold.count) " +
+                  "direct_ms[\(distribution(direct))] cold_ms[\(distribution(cold))] " +
+                  "warm_ms[\(distribution(warm))] footprint_before_MiB[\(distribution(before))] " +
+                  "footprint_after_MiB[\(distribution(after))] first_delta_MiB=\(after[0] - before[0])")
         }
     }
 
