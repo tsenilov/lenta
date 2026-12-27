@@ -147,7 +147,7 @@ struct CornerVisit {
         let delay = model.cornerDelay
         dwell = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-            guard let self, self.currentFrame(refresh: true) == frame,
+            guard !Task.isCancelled, let self, self.currentFrame(refresh: true) == frame,
                   let session = CGSessionCopyCurrentDictionary() as? [String: Any],
                   session[kCGSessionOnConsoleKey as String] as? Bool == true,
                   session[kCGSessionLoginDoneKey as String] as? Bool == true,

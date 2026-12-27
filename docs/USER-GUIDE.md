@@ -344,7 +344,7 @@ Google Drive sync is optional. The official release supports direct Google sign-
 
 When you update Lenta, an existing connection with valid authorization continues working. If sign-in is unavailable in a local build, [download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history stays available offline.
 
-You can keep copying while offline. Sync settings show “Offline. We’ll retry automatically”. Lenta retries Drive sync when the network returns. Choose **Retry** to try immediately. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
+You can keep copying while offline. If Drive is connected and no other warning needs attention, Sync settings show “Offline. We’ll retry automatically”. Lenta retries Drive sync when the network returns. When available, choose **Retry** to try immediately. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
 
 Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
 
