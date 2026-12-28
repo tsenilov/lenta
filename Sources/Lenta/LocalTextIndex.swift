@@ -4,8 +4,8 @@ import SwiftUI
 import ImageIO
 import LentaCore
 
-/// Opt-in local OCR. Only one utility worker runs; original images never leave
-/// this process. Derived text uses the same encrypted local store as history.
+/// Opt-in local OCR. A stalled Vision request can use an isolated copy of
+/// Lenta for a bounded grayscale thumbnail. Only encrypted text is stored.
 @MainActor final class LocalTextIndex: ObservableObject {
 
     private struct SaveBatch {
@@ -21,6 +21,7 @@ import LentaCore
         let fingerprint: String
         let text: String
         let formatVersion: Int?
+        var retryAfter: Date? = nil
     }
     nonisolated private static let confirmedEntryVersion = 2
 
@@ -74,14 +75,14 @@ import LentaCore
         didSet { oversized.removeAll() }
     }
     private var textBytes = 0
-    private let recognizeImages: @Sendable ([Data]) async throws -> String
+    private let recognizeImages: @Sendable ([Data]) async throws -> LocalOCR.Recognition
     private let isLowPower: () -> Bool
     private let saveNow: () -> ContinuousClock.Instant
     private let sleepUntilSave: (ContinuousClock.Instant) async throws -> Void
     private let encodeSnapshot: ([UUID: Entry]) async throws -> Data
     private var powerChanges: AnyCancellable?
 
-    init(store: any SecretStore, recognize: @escaping @Sendable ([Data]) async throws -> String = { try await LocalOCR.recognize($0) },
+    init(store: any SecretStore, recognize: (@Sendable ([Data]) async throws -> String)? = nil,
          isLowPower: @escaping () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled },
          powerNotifications: NotificationCenter = .default,
          maxEntries: Int = 20_000, maxTextBytes: Int = 32_000_000,
@@ -92,7 +93,10 @@ import LentaCore
          }) {
         self.maxEntries = maxEntries
         self.maxTextBytes = maxTextBytes
-        self.recognizeImages = recognize
+        self.recognizeImages = { input in
+            if let recognize { return LocalOCR.Recognition(text: try await recognize(input)) }
+            return try await LocalOCR.recognizeWithQuality(input)
+        }
         self.isLowPower = isLowPower
         self.saveNow = saveNow
         self.sleepUntilSave = sleepUntilSave
@@ -126,7 +130,14 @@ import LentaCore
             guard !Task.isCancelled, data.count <= 40_000_000,
                   let saved = try? JSONDecoder().decode([UUID: Entry].self, from: data),
                   saved.count <= 20000 else { return snapshot }
+            let now = Date()
             for (id, entry) in saved {
+                // A fast fallback may not support the original script. Retry on
+                // a later launch, never on a timer or every clipboard change.
+                if let date = entry.retryAfter, date <= now {
+                    snapshot.discardedAmbiguousBlank = true
+                    continue
+                }
                 // Older versions stored the same blank after failure and successful recognition.
                 if entry.text.isEmpty && entry.formatVersion != Self.confirmedEntryVersion {
                     snapshot.discardedAmbiguousBlank = true
@@ -256,15 +267,16 @@ import LentaCore
                 self.status = L10n.tr("Распознаём изображения… {0}", arguments: [String(describing: self.entries.count)])
                 let bytes = RichClipboard.imageBytes(content)
                 do {
-                    let text = try await self.recognizeImages(bytes)
+                    let recognized = try await self.recognizeImages(bytes)
                     guard !Task.isCancelled, self.enabled, self.generation == token,
                           self.liveFingerprints[clip.id] == content.fingerprint else { continue }
-                    let value = String(text.prefix(8192))
+                    let value = String(recognized.text.prefix(8192))
                     if self.textBytes + value.utf8.count > self.maxTextBytes {
                         self.oversized.insert(clip.id)
                     } else {
                         self.entries[clip.id] = Entry(fingerprint: content.fingerprint, text: value,
-                                                      formatVersion: Self.confirmedEntryVersion)
+                                                      formatVersion: Self.confirmedEntryVersion,
+                                                      retryAfter: recognized.provisional ? Date().addingTimeInterval(86400) : nil)
                         self.unindexedImageIDs.remove(clip.id)
                         self.textBytes += value.utf8.count
                         self.saveSoon(); self.changed?(.indexed(clip.id))

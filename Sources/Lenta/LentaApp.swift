@@ -10,6 +10,11 @@ import ServiceManagement
 
 @main @MainActor enum LentaApp {
     static func main() {
+        // An isolated recognizer. Never initialize application state in this process.
+        if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--local-fast-ocr" {
+            Task.detached { await LocalOCR.runFastHelper() }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains("--smoke-test-output"), AppDelegate.smokeOutput == nil {
             fputs("LENTA_SMOKE_REQUIRES_DISPOSABLE_PROFILE\n", stderr)
             Darwin.exit(1)

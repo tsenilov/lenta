@@ -3,6 +3,21 @@ import XCTest
 @testable import Lenta
 
 final class LocalOCRFallbackTests: XCTestCase {
+    @MainActor func testProvisionalTextExpiresAtReopenWithoutDiscardingConfirmedResults() throws {
+        let store = MemorySecretStore()
+        let old = UUID(), fresh = UUID(), confirmed = UUID()
+        let entries = [
+            old: LocalTextIndex.Entry(fingerprint: "a", text: "partial", formatVersion: 2, retryAfter: .distantPast),
+            fresh: LocalTextIndex.Entry(fingerprint: "b", text: "recent", formatVersion: 2, retryAfter: .distantFuture),
+            confirmed: LocalTextIndex.Entry(fingerprint: "c", text: "точный", formatVersion: 2)
+        ]
+        try store.set(JSONEncoder().encode(entries), account: "ocr-index")
+        let reopened = LocalTextIndex(store: store)
+        XCTAssertNil(reopened.entries[old])
+        XCTAssertEqual(reopened.entries[fresh]?.text, "recent")
+        XCTAssertEqual(reopened.entries[confirmed]?.text, "точный")
+    }
+
     func testAccurateTextAndConfirmedBlankTakePriority() async throws {
         for expected in ["Точный текст", ""] {
             let text = try await LocalOCR.preferAccurate({ expected }, fallback: {
