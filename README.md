@@ -26,7 +26,7 @@ Use **Settings → Updates** for subsequent releases. Sparkle verifies the updat
 
 ## Quick start
 
-Copied over a link you still need? Press <kbd>⌃⌘V</kbd>, type part of the address and press <kbd>Return</kbd> to paste it.
+Copied over a link you still need? Press <kbd>⌃⌘V</kbd>, type part of the address and press <kbd>Return</kbd>. If the link stays on the clipboard, press <kbd>⌘V</kbd> in the destination window.
 
 | Action | Default shortcut |
 | --- | --- |
@@ -38,9 +38,9 @@ Copied over a link you still need? Press <kbd>⌃⌘V</kbd>, type part of the ad
 
 ## Dictation
 
-Enable local speech recognition in Settings → Shortcuts and choose a language. Once the model downloads, press the microphone key without Fn. Allow microphone access on first use. The Lenta icon appears beside the insertion point. Press again to insert or Esc to cancel. Recording stops after one minute. Inserted text is saved to history unless paused or excluded.
+In **Settings → Shortcuts → Dictation**, choose a language, enable speech recognition and wait for the model to download. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press <kbd>F5</kbd>. Allow microphone access on first use. Press the same key again to finish or <kbd>Esc</kbd> to cancel.
 
-If insertion is unavailable or focus changes, an editor opens. Audio is processed locally. Lenta does not automatically add the transcript to clipboard history.
+Audio stays on your Mac. After confirming insertion, Lenta saves the text if history recording is active and the destination app is allowed. In 0.5.58 the key and token filter also applies. Saved cards can sync to other Macs. [Learn how to review the text and paste manually](docs/USER-GUIDE.md#dictation).
 
 ## Smart collections
 
@@ -57,7 +57,7 @@ To keep a clip beyond automatic cleanup, pin it, mark it as a favorite or move i
 - **On this Mac.** Lenta encrypts your history and stores it locally. Pause recording from the menu bar at any time.
 - **App exclusions.** No apps are excluded by default. Passwords copied as plain text can enter history. Choose apps to exclude in **Settings → Privacy**.
 - **Spotlight.** Enable cards in macOS search results in Privacy settings. The index is local, with a scope set independently for each Mac.
-- **Across Macs.** [Google Drive sync](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac) is optional. Lenta encrypts history before uploading it. To customize each Mac independently, turn off shared settings before signing in.
+- **Across Macs.** [Google Drive sync](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac) is optional. Standard sync stores encrypted records and their keys in Drive. To require approval from a trusted Mac, [enable protection](docs/USER-GUIDE.md#optional-protected-sync).
 
 ## Resources
 

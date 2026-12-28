@@ -2,9 +2,9 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.56 · build 76**
+**Lenta 0.5.58 · build 78**
 
-[Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
+[Shortcuts](#2-open-select-and-paste) · [Dictation](#dictation) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
 ## 1. Start with local history
 
@@ -40,8 +40,10 @@ unmarked text cannot reliably be identified as a password.
 | Open Settings | ⌘, | When Lenta is active, or choose Lenta → Settings… |
 | Close Settings | ⌘W | When Settings is the active window. Lenta keeps running |
 | Quick search | ⌃⇧⌘V | Global |
-| Open favorites | ⌘⌥⇧F | Global |
-| Pause/resume recording | ⌘⌥⇧P | Global |
+| Open favorites | ⌥⇧⌘F | Global |
+| Pause or resume history recording | ⌥⇧⌘P | Global |
+| Start or finish dictation | Microphone key or F5 | When dictation is enabled |
+| Cancel dictation | Esc | During speech capture or recognition |
 | Paste selected card | Return | Shelf |
 | Paste plain text | ⇧Return | Shelf, when the card contains text |
 | Paste card 1–9 | ⌘1–9 | Shelf |
@@ -64,6 +66,21 @@ Earlier macOS versions use Accessibility. If access or the app’s Paste command
 with its filename by a plain-text shortcut.
 
 If Lenta detects that the target window changed before a paste, the card stays on the clipboard. Select the intended window and press ⌘V. When macOS does not identify a window, Lenta can check only the target application.
+
+### Dictation
+
+1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
+2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
+3. A preview beside the cursor or pointer shows up to two lines of your draft. Words can change as you speak. The field stays unchanged during recording.
+4. Press the same key again to finish. Recording stops automatically after one minute. Press **Esc** to cancel during recording or recognition. Pausing history leaves the microphone running during dictation.
+
+**Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
+
+**Manual paste.** If the field changes or Lenta cannot confirm insertion, the Dictation window opens. Check the field first to avoid pasting twice. Lenta won’t retry automatically. If needed, edit the text, choose **Copy** and paste with **⌘V**. If final recognition fails, you may still have a draft to review. Close the window before starting another recording.
+
+**History.** After confirming insertion, Lenta saves the text subject to recording pauses, destination app exclusions, the [key and token filter](#9-pause-exclusions-and-retention) and duplicate settings. Saved cards sync like other text when sync is enabled. Audio stays on this Mac. Drafts stay out of history. If you choose **Copy**, normal clipboard rules apply.
+
+**Alternative shortcut.** Under **Dictation shortcut**, choose **Microphone · ⌃⌥D**. On compatible keyboards Lenta temporarily maps the microphone key to F5. Custom mappings take priority. Turning off dictation or quitting Lenta releases the mapping.
 
 ## 3. Adjust the shelf
 
@@ -151,16 +168,6 @@ and pressing ⌘V manually do not count. To start over, right-click the section
 and choose **Reset paste counts**. Your cards stay in history.
 
 Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** moves a card to the top of the history of the Mac where it was copied. On other Macs, it stays in that device’s section and does not appear in local History. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
-
-### Dictation
-
-Enable local speech recognition in Settings → Shortcuts and choose a language. Once the model downloads, press the microphone key without Fn. Allow microphone access on first use. The Lenta icon appears beside the insertion point. Press again to insert or Esc to cancel. Recording stops after one minute.
-
-If focus changes or the field is unavailable, Lenta opens a preview. Successful insertion adds the text to history, respecting pause, app exclusions and duplicate settings. The card syncs like any other text. Audio stays on the Mac. The clipboard stays unchanged.
-
-While dictation is on, Lenta temporarily maps the microphone key on compatible Apple keyboards to F5. Turning dictation off or quitting Lenta releases the mapping. Custom mappings take priority. If the key is unavailable, choose ⌃⌥D.
-
-If insertion is unavailable or focus changes, an editor opens. Audio is processed locally. Lenta does not automatically add the transcript to clipboard history.
 
 ### Smart collections
 
@@ -317,7 +324,10 @@ and restart. Copies made while paused are not imported afterwards.
 
 Right-click a card to exclude its source app from recording. This is available for local cards when Lenta can match an identifier to an installed app. Check the app name, identifier and scope before confirming. Lenta infers the source from the active window, which can be inaccurate. The rule applies to future copies. Optionally select **Also permanently delete this card** to remove just this entry without using Trash. The box starts unchecked. If deletion fails, check History and Trash. A changed card is preserved. The deletion reaches other Macs when they sync. Existing archives remain unchanged. Shared settings apply the rule to other participating devices after sync.
 
-No apps are excluded on a fresh install. Existing exclusions are preserved during updates. In **Settings → Privacy**, add any apps whose copied content should stay out of history. Review this list after updating, especially if you copy passwords.
+No apps are excluded on a fresh install. Add apps in **Settings → Privacy**. Updates preserve your exclusions.
+
+Under **History recording**, **Skip recognized keys and tokens** is on by default. A match keeps the entire copy or inserted transcript out of history. The filter leaves text entry and manual copying unchanged. Plain-text passwords and one-time codes can still enter history. Pause history recording before handling sensitive data.
+
 The shelf and Privacy show when recording resumes. Shortening retention previews
 the affected local records. When connected, Lenta waits for remote favorites
 and collection changes before cleanup.
@@ -346,7 +356,9 @@ Manual deletion from the shelf keeps an encrypted copy on this Mac for seven day
 
 When macOS marks a clipboard item as coming from another device, Lenta skips recording it on the receiving Mac. You can still paste it. Update both Macs to keep their histories separate. Existing entries stay intact.
 
-Google Drive sync is optional. The official release supports direct Google sign-in.
+Google Drive sync is optional. Standard sync stores encrypted records and separate sync keys in Drive. To require a trusted Mac to approve new devices, [enable protection](#optional-protected-sync).
+
+Settings sync by default. To customize this Mac independently, turn off **Sync settings** before signing in.
 
 1. Open **Settings → Sync**. Give your Mac a recognizable name directly on the page.
 2. Choose **Sign in with Google**.
@@ -358,9 +370,9 @@ When you update Lenta, an existing connection with valid authorization continues
 
 You can keep copying while offline. If Drive is connected and no other warning needs attention, Sync settings show “Offline. We’ll retry automatically”. Lenta retries Drive sync when the network returns. When available, choose **Retry** to try immediately. If you cancel the first folder selection during setup, Lenta signs out of Google on this Mac and keeps your local history.
 
-Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read them. Each sender keeps its most recent 50 deliveries.
+Choose **Send to Mac** on a card, then select a connected device. The recipient sees the card in **Inbox** after sync. Their clipboard is unchanged. Right-click a card and choose **Remove from Inbox on this Mac** to dismiss it locally. History and other devices stay unchanged. Sending the card again brings it back to Inbox. All Macs with access to synced history can still read the card. Each sender keeps its most recent 50 deliveries.
 
-On a fresh connection, signing into the same Google account starts ordinary
+On a fresh connection, signing into the same Google account starts standard
 sync in Lenta’s private application folder. The first Mac can be offline when
 another Mac connects. **History** shows this Mac’s copies. Other Macs have
 separate histories and favorites are shared.
@@ -372,15 +384,15 @@ explicitly can register it again. Google account access is managed in Google.
 
 If you see “Mac disconnected”, click the sync icon and choose the reconnect action. Opening settings alone will not start sign-in. While waiting for the network, local history remains available and Lenta retries automatically.
 
-### Shared settings across all Macs
+### Sync settings
 
 This switch under **Settings → Sync** is on by default. Connect the Mac with your preferred settings first and let it sync. When you sign in on another Mac, Lenta applies the shared profile after connecting to the selected sync mode. The first Mac creates the profile if none exists. Older settings backups remain available for manual restore.
 
-Turn the switch off on any Mac to keep its current settings and customize it independently. History and collections continue to sync. You can also switch sharing off before signing in. Turning it back on loads the Drive profile first.
+Turn the switch off on any Mac to keep its current settings and customize it independently. History and collections continue to sync. Turning it back on loads the Drive profile first.
 
-- Shared preferences include the theme, language, shelf and sidebar dimensions, hot corner, shortcuts, collection sorting, wheel tuning and app exclusions. Language changes take effect after restart.
+- Shared preferences include the theme, language, shelf and sidebar dimensions, hot corner, shelf shortcuts, collection sorting, wheel tuning and app exclusions. Language changes take effect after restart.
 - Joining combines the clipboard exclusion lists to preserve existing protections. Newly excluded apps are excluded on the other Macs after sync.
-- Each Mac keeps its own name, login item, recording and pause state, system permissions, wheel and text recognition activation, retention period, manual card order and backup schedules.
+- Each Mac keeps its own name, login item, recording and pause state, system permissions, dictation preferences, wheel and text recognition activation, retention period, manual card order and backup schedules.
 
 ### Sync status and folder
 
@@ -388,7 +400,7 @@ The sidebar uses a clock for waiting, circular arrows for syncing, and a triangl
 
 ### Optional protected sync
 
-Choose **Turn on protection…** to make access depend on approval by a trusted
+Choose **Enable protection…** to make access depend on approval by a trusted
 Mac. Existing protected groups keep their keys and mode after updating.
 
 On an approved Mac choose **Invite a Mac**. On the new Mac sign into the same
@@ -398,15 +410,14 @@ invitation expires. A group with several Macs still uses a separate trust
 relationship for each sender. The older group-code flow remains available for
 older clients and manually selected folders.
 
-To return to ordinary sync in private Drive storage, choose **Switch to ordinary
-sync…** and confirm the change. New entries from this Mac use account-based
+To return to standard sync in private Drive storage, choose **Switch to standard sync…** and confirm the change. New entries from this Mac use account-based
 access. Existing protected entries stay on their devices and in the protected
 stream. Other Macs in the group can choose the switch on their own settings
 pages. The same group can be used again if you re-enable protection on this Mac.
 
-In **Sync**, you can change the name of this Mac. **Sign out of Google** ends Lenta’s session on this Mac. Open **Data and backups → Device storage** to see how much local space each history uses. The eye button hides a history in the sidebar while keeping the device connected.
+**Sign out of Google** in **Sync** ends Lenta’s session on this Mac. Open **Data and backups → Device storage** to see how much local space each history uses. The eye button hides a history in the sidebar while keeping the device connected.
 
-Ordinary sync uses the hidden **appDataFolder**, outside My Drive. Existing manually selected folders
+Standard sync uses the hidden **appDataFolder**, outside My Drive. Existing manually selected folders
 keep their current connection. If you choose a folder during initial setup,
 Google grants limited access to that folder.
 
@@ -521,7 +532,8 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 | Symptom | What to do |
 |---|---|
 | Card copies but does not paste | Check access for the target app in General settings, focus it, release shortcut keys or press ⌘V manually |
-| A feature is missing | Compare the version in Settings → Updates with `Config/Version.json` in the source you built |
+| Dictation reopens the previous text | Close the Dictation window and press the microphone key again |
+| A feature is missing | Compare the installed version in **Settings → Updates** with the version at the top of this guide |
 | Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |
 | Google 403 | Status alone does not reveal the reason. Record app version and the visible message; do not assume reconnecting solves it |

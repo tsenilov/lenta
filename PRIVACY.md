@@ -5,6 +5,8 @@ application name, copy time and device name. History, favorites and collections
 work without an account. Lenta has no built-in analytics or automatic reporting
 of clipboard contents or crashes.
 
+[Dictation](#optional-dictation) · [History filters](#clipboard-source-exclusions) · [Google Drive](#optional-google-drive-connection) · [Updates](#checking-for-updates)
+
 ## On your Mac
 
 Lenta hides the history panel, Quick Search and preview when the display or
@@ -73,18 +75,18 @@ as transient. Other programs may still read it.
 
 New profiles have no preselected apps. Upgrading preserves saved exclusions. Add any app that handles sensitive text
 under **Settings → Privacy**. Clipboard markers for concealed and temporary
-content still apply. The local filter in **Settings → Privacy → History
-recording** skips the whole copy when its text or URL matches a recognized
-private key or credential format. This includes common tokens and explicit
-API-key fields. The filter leaves the current clipboard available for pasting.
-Review the setting if legitimate input is skipped. A password copied as ordinary
-text or shown in an image can still enter history.
+content still apply. Under **Settings → Privacy → History recording**, **Skip recognized keys
+and tokens** is on by default. Lenta checks copied text and URLs locally.
+In 0.5.58 it also checks dictated text before saving it to history.
+A match skips the entire history entry. The filter leaves text entry,
+manual copying and pasting unchanged. One-time codes, ordinary passwords
+and text in images can still enter history.
 
 macOS does not provide an authenticated writer identity for each pasteboard change. The frontmost application at polling time is not necessarily the application that copied the data. When the exclusion list is nonempty, Lenta checks the foreground bundle identifier across consecutive polls and observes application activations. It skips a change if the source is excluded, unknown, or not stable across the interval, including a switch away and back observed between polls. Skipped changes are not retried when focus changes. This can also skip legitimate copies, for example immediately after switching applications or before the first baseline poll.
 
 Background writers, helpers and delayed or missed activation notifications can cause incorrect attribution. Pause recording before copying sensitive data if you need to avoid capture. An empty exclusion list does not require a stable foreground application. Lenta checks the clipboard generation even with an empty list and drops the entire capture if the clipboard changes while it is being read. macOS independently controls background clipboard reading. If reading is denied, Lenta skips clipboard changes and displays the permission status.
 
-On macOS 27.3 and later, automatic paste and app-specific mouse control use separate capability checks. Lenta requests only access to an individually selected application. If a target is unavailable or the system rejects the action, the card is available for manual paste and native scrolling remains available. System permissions are managed per Mac and are not synchronized.
+On macOS 27.3 and later, automatic paste and app-specific mouse control use separate capability checks. You can choose individual apps or open macOS settings to grant access to all apps. If a target is unavailable or the system rejects the action, the card is available for manual paste and native scrolling remains available. System permissions are managed per Mac and are not synchronized.
 
 ## Checking for updates
 
@@ -101,8 +103,8 @@ with these requests. Sparkle system profile reporting is disabled.
 
 ## Optional Google Drive connection
 
-The official signed release includes a Google OAuth Desktop app configuration
-during packaging. The source repository contains no client configuration or user tokens.
+The official release includes a Google OAuth desktop app configuration.
+The source repository contains no client configuration or user tokens.
 To enable sync, choose [Sign in with Google](docs/USER-GUIDE.md#10-connect-google-drive-and-another-mac)
 in Settings → Sync and authorize access in your browser. Google handles account
 authentication. The app stores the resulting access and refresh tokens in its
@@ -112,21 +114,22 @@ continue working after an update.
 | Action | What leaves your Mac |
 |---|---|
 | Connect Google | Browser sign-in, an authorization code and token exchange with Google. Drive requests use the access token. Refresh tokens go to Google’s token endpoint |
-| Sync with Drive | Encrypted clipboard records and collection metadata. Ordinary sync stores the keys for those records in Lenta’s private application storage. Protected sync sends public identities and wrapped keys. Device names, sizes and timing remain visible to Google |
+| Sync with Drive | Encrypted clipboard records and collection metadata. Standard sync stores the keys for those records in Lenta’s private application storage. Protected sync sends public identities and wrapped keys. Device names, sizes and timing remain visible to Google |
 | Share settings across Macs | Encrypted preferences including app exclusions, shortcuts, appearance and wheel tuning. Drive can see opaque device identifiers, revision numbers, file sizes and timing |
 | Back up settings | Encrypted preferences including device name, exclusions, shortcuts and manual order. The Drive description may identify the device. Clipboard payloads, OAuth tokens and keys are excluded |
 | Full archive | A separately password-protected archive, uploaded to Drive only by choice |
 
-Drive remains disconnected until you connect it. Ordinary sync uses the app’s
-hidden storage, with access controlled by Google authorization. Device
-registrations include a local device identifier, name and last exchange date.
+Drive stays disconnected until you sign in. Standard sync uses the app’s
+hidden storage. Google authorization that grants access to this storage also
+gives access to the sync keys. Device registrations include a local device
+identifier, name and last exchange date.
 Disconnecting a device adds a stop record for participating clients. Existing
 copies on that Mac remain there. In protected groups, only approved peers get
 wrapped keys. Existing manually selected folders use their separately granted
 access. [Trust boundaries](SECURITY.md#trust-boundaries)
 
 Shared settings are on by default when you connect Drive. To customize a Mac
-independently, turn off **Settings → Sync → Shared settings across all Macs**
+independently, turn off **Settings → Sync → Sync settings**
 before connecting or at any later time. Existing copies stay on Drive. Each Mac
 keeps up to two recent profile revisions after successful cleanup. Each revision
 also contains the preceding shared settings for merging concurrent edits.
@@ -134,7 +137,8 @@ The local login item, recording state, permissions, history retention and backup
 schedules stay outside this profile. Clipboard exclusions are combined on joining.
 
 Daily settings backup is opt-in. An explicit previous choice is preserved.
-The app retains up to seven encrypted settings backups per Mac after cleanup.
+Outside protected groups, Lenta keeps up to seven encrypted settings backups
+per Mac after cleanup. Protected Drive backups are not deleted automatically.
 Local export uses a separately password-protected settings file. Older JSON
 backups remain readable. New full archives omit the payloads and titles of
 deleted cards and retain deletion markers.
@@ -163,17 +167,32 @@ not raw Google response bodies that may include file or account identifiers.
 
 ## Optional dictation
 
-Dictation stays off until you enable it on this Mac. Enabling it or selecting a
+[Dictation](docs/USER-GUIDE.md#dictation) stays off until you enable it on this Mac. Enabling it or selecting a
 new language while enabled may contact raw.githubusercontent.com to download
 the chosen model and the voice detector. The server sees a normal HTTPS
 request including your IP address and the requested model file. Lenta verifies
 file sizes and SHA-256 digests and caches the files locally. The operating
 system can clear this cache.
 
-Lenta requests microphone access when you first start a recording. Audio
-stays in memory during local processing for up to 60 seconds of speech per
-recording. Escape cancels. Lenta attempts direct insertion through Accessibility
-only if the original field is still focused and eligible. Otherwise it shows
-an editable transcript. Lenta does not post an Enter key, put dictated text on
-the clipboard or sync recordings. If you copy text yourself, your normal
-clipboard settings apply. The destination app may save or sync inserted text.
+Lenta requests microphone access on first use. Each recording lasts up to
+60 seconds. Audio is processed in memory on this Mac and is never uploaded by
+Lenta. Draft words can appear on screen while you speak. Press Esc to cancel
+recording or recognition. Pausing history alone does not stop dictation.
+
+Direct insertion uses Accessibility to check the original field, selection
+and inserted text. This can involve reading the field’s contents locally.
+For supported web editors, Lenta can send text input directly to the app.
+It does not press Return or change the clipboard. The destination app can
+save or sync the text independently.
+
+If insertion is unavailable or unconfirmed, Lenta opens an editable transcript.
+Check the field before pasting manually. Drafts stay in memory while the editor
+is open. They do not enter history automatically.
+Choosing **Copy** puts the text on the system clipboard, where other apps can
+read it and normal clipboard history rules apply.
+
+After confirming insertion, Lenta can store the final text, destination app,
+time and device as a history card. Recording pauses, destination app exclusions,
+the [key and token filter](#clipboard-source-exclusions) and duplicate settings
+apply. Saved text follows your history sync, backup and Spotlight settings.
+Dictation preferences and microphone permission stay local to each Mac.
