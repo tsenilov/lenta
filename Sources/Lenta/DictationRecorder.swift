@@ -1,0 +1,65 @@
+import AVFoundation
+
+/// Keep only the first channel, bounded by the recording limit. Never write microphone audio to disk.
+final class DictationRecorder {
+    private let audio = AVAudioEngine()
+    private let lock = NSLock()
+    private var samples = [Float]()
+    private var rate = 0.0
+    private var installed = false
+
+    func start() throws {
+        let input = audio.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, (8000...192000).contains(format.sampleRate),
+              format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw Failure.format }
+        rate = format.sampleRate
+        let limit = Int(rate * 60)
+        samples.reserveCapacity(limit)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            guard let self, let channel = buffer.floatChannelData?[0] else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            let length = min(Int(buffer.frameLength), limit - self.samples.count)
+            if length > 0 { self.samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: length)) }
+        }
+        installed = true
+        do { try audio.start() } catch { _ = stop(); throw error }
+    }
+
+    func stop() -> ([Float], Double) {
+        if installed {
+            audio.stop()
+            audio.inputNode.removeTap(onBus: 0)
+            installed = false
+        }
+        lock.lock()
+        defer { samples = []; lock.unlock() }
+        return (samples, rate)
+    }
+
+    enum Failure: Error { case format }
+    static func convert(_ samples: [Float], rate: Double) throws -> [Float] {
+        guard !samples.isEmpty else { return [] }
+        guard rate != 16000 else { return samples }
+        guard (8000...192000).contains(rate),
+              let src = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
+              let dst = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let converter = AVAudioConverter(from: src, to: dst),
+              let input = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(samples.count)),
+              let output = AVAudioPCMBuffer(pcmFormat: dst, frameCapacity: AVAudioFrameCount(Double(samples.count) * 16000 / rate) + 1024),
+              let channel = input.floatChannelData?[0] else { throw Failure.format }
+        input.frameLength = input.frameCapacity
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+        var sent = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, flag in
+            if sent { flag.pointee = .endOfStream; return nil }
+            sent = true
+            flag.pointee = .haveData
+            return input
+        }
+        guard error == nil, status != .error, let result = output.floatChannelData?[0] else { throw Failure.format }
+        return Array(UnsafeBufferPointer(start: result, count: Int(output.frameLength)))
+    }
+}

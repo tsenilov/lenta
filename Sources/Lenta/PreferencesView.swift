@@ -894,6 +894,9 @@ struct PreferencesView: View {
             ]) {
                 shortcutRows(ShortcutAction.allCases.filter { $0.global })
             }
+            #if LENTA_DICTATION
+            DictationSettings()
+            #endif
             SettingsCard(L10n.tr("В открытой ленте"), icon: "rectangle.bottomthird.inset.filled", help:
                 L10n.tr("Нажмите сочетание и введите новое. Для слотов настройте модификаторы с цифрой 1 — они применятся ко всем 1–9. В умной коллекции Esc сначала снимает выделение или очищает поиск. Пробел в строке поиска остаётся пробелом.")
             ) {

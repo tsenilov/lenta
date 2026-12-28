@@ -490,6 +490,9 @@ final class ClipboardPanel: NSPanel {
         }
         do { try model.shortcuts.validateGlobals?(Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.filter(\.global).map { ($0, model.shortcuts.binding($0)) })) }
         catch { model.error = error.localizedDescription }
+        #if LENTA_DICTATION
+        if Self.smokeOutput == nil { _ = DictationController.shared }
+        #endif
         localKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, self.panel.attachedSheet == nil, event.window === self.panel else { return event }
             if self.model.editingCollectionName { return event }
@@ -803,12 +806,20 @@ final class ClipboardPanel: NSPanel {
         DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         cornerMonitor.stop()
+        #if LENTA_DICTATION
+        if Self.smokeOutput == nil { DictationController.shared.shutdown() }
+        #endif
         model.mouse.stopForTermination()
     }
     private var finishingTermination = false
     private var settlingUpdate = false
     private var terminationPrepared = false
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        #if LENTA_DICTATION
+        if Self.smokeOutput == nil, DictationController.shared.busy {
+            DictationController.shared.stopForPrivacy()
+        }
+        #endif
         if terminationPrepared { return .terminateNow }
         if settlingUpdate { return .terminateCancel }
         if finishingTermination { return .terminateLater }

@@ -26,6 +26,9 @@ if previous:
     for path in previous:
         path.rename(backup / path.name)
 PYDIST
+bash scripts/build-dictation.sh
+test -s .build/dictation/libtinyasr.a
+export LENTA_DICTATION=1
 qa_home="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/lenta-tests.XXXXXX")"
 qa_home_contains_only_hosted_metal_mounts() {
   [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && -n "${RUNNER_TEMP:-}" ]] || return 1
@@ -160,6 +163,7 @@ cat > "$app_dir/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>${build_number}</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Lenta transcribes speech on this Mac when you start dictation.</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
@@ -204,6 +208,12 @@ if [[ -n "$desktop_client" ]]; then
   LENTA_GOOGLE_DESKTOP_CLIENT="$desktop_client" python3 -I -B scripts/package-google-client.py "$app_dir"
 fi
 unset desktop_client
+for language in ru en; do
+  mkdir -p "$app_dir/Contents/Resources/$language.lproj"
+  description="Lenta transcribes speech on this Mac when you start dictation."
+  if [[ "$language" == ru ]]; then description="Лента распознаёт речь на этом Mac, когда вы запускаете диктовку."; fi
+  printf '"NSMicrophoneUsageDescription" = "%s";\n' "$description" > "$app_dir/Contents/Resources/$language.lproj/InfoPlist.strings"
+done
 bash scripts/sign-app.sh "$app_dir"
 # Preserve executable modes and app metadata inside a distributable ZIP.
 ditto -c -k --sequesterRsrc --keepParent "$app_dir" "$PWD/dist/Lenta-${version}-macOS.zip"

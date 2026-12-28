@@ -138,7 +138,15 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(plain.compactMap(\.row), plain.map(\.label))
         XCTAssertEqual(Set(plain.map(\.id)).count, 2)
         let keyboard = SettingsDestination.results(L10n.tr("Клавиши")).filter { $0.page == .keyboard }
+        #if LENTA_DICTATION
+        XCTAssertEqual(keyboard.count, 3)
+        XCTAssertEqual(Set(keyboard.map(\.heading)), Set(["В любом приложении", "В открытой ленте", "Диктовка"].map { L10n.tr($0) }))
+        for query in ["микрофон", "dictation", "F5"] {
+            XCTAssertTrue(SettingsDestination.results(query).contains { $0.page == .keyboard && $0.heading == L10n.tr("Диктовка") })
+        }
+        #else
         XCTAssertEqual(keyboard.count, 2)
+        #endif
         XCTAssertTrue(keyboard.allSatisfy { $0.row == nil })
         let titles: [(PreferencesView.Page, String)] = [
             (.general, "Язык интерфейса"), (.sync, "Синхронизировать настройки"),

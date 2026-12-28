@@ -19,10 +19,17 @@ if sum(wanted in pair for pair in valid) != 1:
   version="$framework/Versions/B"
   # Sign inside out. Sparkle ships with entitlements on its helper services.
   for target in "$version/XPCServices/Downloader.xpc" "$version/XPCServices/Installer.xpc" \
-                "$version/Autoupdate" "$version/Updater.app" "$framework" "$app_dir"; do
+                "$version/Autoupdate" "$version/Updater.app" "$framework"; do
     codesign --force --options runtime --timestamp --preserve-metadata=entitlements \
       --sign "$identity" "$target"
     codesign --verify --strict "$target"
   done
+  entitlements="$(cd "$(dirname "$0")/.." && pwd)/Config/Lenta.entitlements"
+  codesign --force --options runtime --timestamp --entitlements "$entitlements" --sign "$identity" "$app_dir"
+  codesign -d --entitlements - "$app_dir" | python3 -c '
+import plistlib, sys
+if plistlib.load(sys.stdin.buffer).get("com.apple.security.device.audio-input") is not True:
+    raise SystemExit("Hardened runtime requires microphone access for dictation.")
+'
 fi
 codesign --verify --deep --strict "$app_dir"

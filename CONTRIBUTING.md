@@ -126,3 +126,22 @@ ZIP and checksum in the printed notary directory. Sign **that exact ZIP** for
 Sparkle and check an upgrade from the previous release before publishing.
 Keep the existing Sparkle public key. Changing the signing identity can require
 macOS permissions to be granted again.
+
+## Building with dictation
+
+The macOS packaging script includes dictation. It downloads the pinned TinyASR
+sources and Rust compiler components to the local build directory and builds
+both architectures. It does not install a global toolchain or download speech
+models. For a development build with the same recognition engine, run these
+commands on macOS from the project root.
+
+```sh
+bash scripts/build-dictation.sh
+export LENTA_DICTATION=1
+swift build --build-tests
+swift test --skip-build --filter Dictation
+```
+
+A plain SwiftPM development build leaves the recording controls out. The
+packaged app supplies the microphone purpose string. Use the packaged app for
+permission checks and an isolated profile for clipboard tests.

@@ -10,8 +10,17 @@ import Carbon
     var action: (() -> Void)?
     var isRegistered: Bool { reference != nil }
     init(id: UInt32 = 1) { identifier = id }
-    func unregister() { if let reference { UnregisterEventHotKey(reference); self.reference = nil } }
+    func unregister() {
+        if let reference { UnregisterEventHotKey(reference); self.reference = nil }
+        current = nil
+    }
     deinit { if let reference { UnregisterEventHotKey(reference) }; if let handler { RemoveEventHandler(handler) } }
+    // Escape cancels an active operation even while editing another shortcut.
+    static func dispatch(_ binding: KeyBinding, action: () -> Void) {
+        if binding.code == UInt16(kVK_Escape) { action() }
+        else { ShortcutCapture.dispatch(binding, otherwise: action) }
+    }
+
     func register(_ binding: KeyBinding = ShortcutAction.open.initial) throws {
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -23,8 +32,8 @@ import Carbon
                 let object = Unmanaged<HotKey>.fromOpaque(userData).takeUnretainedValue()
                 guard id.id == object.identifier else { return OSStatus(eventNotHandledErr) }
                 Task { @MainActor in
-                    if let binding = object.current { ShortcutCapture.dispatch(binding) { object.action?() } }
-                    else { object.action?() }
+                    guard object.isRegistered, let binding = object.current else { return }
+                    HotKey.dispatch(binding) { object.action?() }
                 }; return noErr
             }, 1, &spec, pointer, &handler)
             guard installed == noErr else { throw LentaError.message(L10n.tr("Не удалось зарегистрировать горячую клавишу.")) }

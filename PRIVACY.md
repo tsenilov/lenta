@@ -160,3 +160,20 @@ or diagnostic logs. Error messages should expose allowlisted technical codes,
 not raw Google response bodies that may include file or account identifiers.
 
 [Security model](SECURITY.md) · [Русское описание проекта](README.ru.md).
+
+## Optional dictation
+
+Dictation stays off until you enable it on this Mac. Enabling it or selecting a
+new language while enabled may contact raw.githubusercontent.com to download
+the chosen model and the voice detector. The server sees a normal HTTPS
+request including your IP address and the requested model file. Lenta verifies
+file sizes and SHA-256 digests and caches the files locally. The operating
+system can clear this cache.
+
+Lenta requests microphone access when you first start a recording. Audio
+stays in memory during local processing for up to 60 seconds of speech per
+recording. Escape cancels. Lenta attempts direct insertion through Accessibility
+only if the original field is still focused and eligible. Otherwise it shows
+an editable transcript. Lenta does not post an Enter key, put dictated text on
+the clipboard or sync recordings. If you copy text yourself, your normal
+clipboard settings apply. The destination app may save or sync inserted text.

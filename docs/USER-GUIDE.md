@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.55 · build 75**
+**Lenta 0.5.56 · build 76**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -151,6 +151,12 @@ and pressing ⌘V manually do not count. To start over, right-click the section
 and choose **Reset paste counts**. Your cards stay in history.
 
 Right-click a card and choose **Rename…** to give it a searchable title of up to 120 characters. Clear the title to remove it. Only the original content is pasted. **Pin** moves a card to the top of the history of the Mac where it was copied. On other Macs, it stays in that device’s section and does not appear in local History. **Unpin** returns it to its regular position. Turn on **Keep repeated copies separately** in General to create a new card for each copy. By default copying the same content on the same Mac updates its existing card.
+
+### Dictation
+
+Choose a language and turn on local speech recognition in the keyboard settings. Lenta downloads the model on first use. Press ⌃⌥D, allow microphone access and speak. Press the shortcut again to insert text, or Esc to cancel. Recording stops after one minute. To use the microphone key, choose F5 and hold Fn if required. Lenta leaves system dictation settings unchanged.
+
+If insertion is unavailable or focus changes, an editor opens. Audio is processed locally. Lenta does not automatically add the transcript to clipboard history.
 
 ### Smart collections
 

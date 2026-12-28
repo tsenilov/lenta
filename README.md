@@ -36,6 +36,12 @@ Copied over a link you still need? Press <kbd>⌃⌘V</kbd>, type part of the ad
 | Paste the selection | <kbd>Return</kbd> |
 | Paste one of the first nine cards | <kbd>⌘</kbd> <kbd>1–9</kbd> |
 
+## Dictation
+
+Choose a language and turn on local speech recognition in the keyboard settings. Lenta downloads the model on first use. Press ⌃⌥D, allow microphone access and speak. Press the shortcut again to insert text, or Esc to cancel. Recording stops after one minute. To use the microphone key, choose F5 and hold Fn if required. Lenta leaves system dictation settings unchanged.
+
+If insertion is unavailable or focus changes, an editor opens. Audio is processed locally. Lenta does not automatically add the transcript to clipboard history.
+
 ## Smart collections
 
 Create a smart collection called “Tickets” with the keyword “Ticket”. Lenta gathers matching clips from your history and adds new ones as you copy them. Search for “Porto” within the collection to find tickets for that city.

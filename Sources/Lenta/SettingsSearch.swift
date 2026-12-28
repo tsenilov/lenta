@@ -140,6 +140,8 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.mouse, "Исключения для мыши", ["Добавить приложение…", "Ввести идентификаторы вручную"], "приложения exclusions"),
         Group(.keyboard, "В любом приложении", ShortcutAction.allCases.filter { $0.global }.map(\.titleKey),
               "горячие клавиши сочетания shortcuts hotkeys"),
+        Group(.keyboard, "Диктовка", ["Распознавать речь на этом Mac", "Язык диктовки", "Клавиши диктовки"],
+              "голос речь микрофон диктовать voice dictation microphone F5"),
         Group(.keyboard, "В открытой ленте", ShortcutAction.allCases.filter { !$0.global }.map(\.titleKey),
               "горячие клавиши сочетания слоты поиск и просмотр вставка shortcuts hotkeys"),
         Group(.data, "Хранение на этом Mac", ["Хранить историю", "Лимит обычной истории", "Без лимита", "Бессрочно", "Сутки", "Неделю", "Месяц",
@@ -175,6 +177,9 @@ struct SettingsDestination: Identifiable, Equatable {
             var hits: [Self] = []
             var preferred: [Self] = []
             for group in groups {
+                #if !LENTA_DICTATION
+                if group.heading == L10n.tr("Диктовка") { continue }
+                #endif
                 guard manualOrder || group.page != .general || group.heading != L10n.tr("История"),
                       tokens.allSatisfy({ group.words.localizedStandardContains($0) }) else { continue }
                 // A whole group synonym outranks incidental matches in unrelated rows.
