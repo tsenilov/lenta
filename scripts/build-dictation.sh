@@ -62,6 +62,10 @@ for target in aarch64 x86_64; do
         --remap-path-prefix "$work=/tinyasr" src/lib.rs -o "$target.a"
 done
 xcrun lipo -create aarch64.a x86_64.a -output libtinyasr.a
-xcrun lipo libtinyasr.a -verify_arch arm64 x86_64
+# Xcode and Command Line Tools differ in how they parse -verify_arch.
+case "$(xcrun lipo -archs libtinyasr.a)" in
+    "arm64 x86_64"|"x86_64 arm64") ;;
+    *) echo "Expected both arm64 and x86_64 in TinyASR" >&2; exit 1 ;;
+esac
 xcrun lipo -info libtinyasr.a
 mv libtinyasr.a "$out/libtinyasr.a"
