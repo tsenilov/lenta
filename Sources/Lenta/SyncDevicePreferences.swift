@@ -14,6 +14,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     @State private var changingMode = false
     @State private var change: Change?
     @State private var showingCompatibility = false
+    @FocusState private var editingCode: Bool
     @State private var groupCode = ""
     @State private var selectedMember: SimpleDriveDevices.Member?
     @State private var selectedPeer: CloudTrustV2.Device?
@@ -41,9 +42,9 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
             L10n.tr("Без подключения к Google Drive настройки хранятся на этом Mac.")
         ]) {
             sharedControls
-            if enrolled {
-                Divider()
-                protection
+        }
+        if enrolled {
+            protection
                 .onChange(of: jump, initial: true) {
                     if let target = jump?.target, target.page == .sync,
                        target.heading == L10n.tr("Защищённая синхронизация"),
@@ -52,7 +53,6 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
                         showingCompatibility = true
                     }
                 }
-            }
         }
     }
 
@@ -64,6 +64,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
                 simpleDevices
             } else if let state = model.protectedSyncState {
                 deviceLabel(model.deviceName, current: true, date: model.lastSyncedAt)
+                nameEditor
                 ForEach(state.trusted, id: \.id) { device in
                     Divider()
                     let name = deviceName(device)
@@ -82,8 +83,6 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
                 Label(operationError, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            nameEditor
         }
         .alert(disconnectTitle(selectedMember.map(memberName)), isPresented: $disconnecting, presenting: selectedMember) { member in
             Button(L10n.tr("Отмена"), role: .cancel) {}
@@ -95,7 +94,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
                 }
             }.disabled(blocked || !model.simpleConnectedDevices.contains(member))
         } message: { member in
-            Text(member.isCurrent ? L10n.tr("Отключение не удаляет локальную историю.")
+            Text(member.isCurrent ? L10n.tr("Лента отметит этот Mac как отключённый и выйдет из Google. Для повторного подключения потребуется вход. История останется на этом Mac.")
                  : L10n.tr("Штатная Лента остановит обмен при следующем подключении. История на этом устройстве останется."))
         }
         .alert(disconnectTitle(selectedPeer.map(deviceName)), isPresented: $revoking, presenting: selectedPeer) { peer in
@@ -110,17 +109,20 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
 
     @ViewBuilder private var simpleDevices: some View {
         let members = model.simpleConnectedDevices
-        if members.isEmpty {
+        let hasCurrent = members.contains(where: \.isCurrent)
+        if !hasCurrent {
             deviceLabel(model.deviceName, current: true, date: model.lastSyncedAt)
+            nameEditor
         }
         ForEach(members) { member in
-            if members.first?.id != member.id { Divider() }
+            if !hasCurrent || members.first?.id != member.id { Divider() }
             let name = memberName(member)
             let seen = member.isCurrent ? model.lastSyncedAt ?? member.device.lastSeen : member.device.lastSeen
             deviceRow(name, current: member.isCurrent, date: seen) {
                 selectedMember = member
                 disconnecting = true
             }
+            if member.isCurrent { nameEditor }
         }
     }
 
@@ -179,22 +181,27 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     }
 
     private var protection: some View {
-        SettingsCard(L10n.tr("Защищённая синхронизация"), icon: "lock.shield", help:
-            L10n.tr("Google Drive доставляет зашифрованные записи и подтверждения отзыва. Каждое устройство прекращает отправку отключённому Mac и подтверждает смену ключа. Офлайн-устройства подтвердят переход после подключения.")) {
+        SettingsCard(L10n.tr("Подключение новых Mac"), icon: "lock.shield", help:
+            L10n.tr("Google Drive доставляет зашифрованные записи и подтверждения отзыва. Каждое устройство прекращает отправку отключённому Mac и подтверждает смену ключа. Офлайн-устройства подтвердят переход после подключения."),
+                     searchHeading: L10n.tr("Защищённая синхронизация")) {
             Group {
                 if let notice = model.protectedInvitationNotice { note(notice) }
                 switch model.syncEnrollment {
                 case .unresolved: EmptyView()
                 case .simple:
-                    modeButton(.protect)
+                    PreferenceControlLayout(title: L10n.tr("Достаточно входа через Google")) {
+                        modeButton(.protect).accessibilityHint(L10n.tr("Достаточно входа через Google"))
+                    }
                 case .legacy:
                     if model.canEnableSimpleSync { modeButton(.simple) }
                     compatibility
                 case .waitingForProtected:
+                    note(L10n.tr("Подтверждение на другом Mac"))
                     guest
                     if model.protectedPairingReview == nil { compatibility }
                 case .protectedGroup:
                     if let state = model.protectedSyncState {
+                        note(L10n.tr("Подтверждение на другом Mac"))
                         if model.driveLocation.folderID == nil { host }
                         groupDetails(state)
                         if model.canConvertProtectedSyncToSimple {
@@ -308,6 +315,10 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
             VStack(alignment: .leading, spacing: 8) {
                 note(intro)
                 TextField(L10n.tr("Код группы"), text: $groupCode).textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(L10n.tr("Код группы")).focused($editingCode).privacySensitive()
+                    .task(id: jump?.request) {
+                        if jump?.target.row == L10n.tr("Код группы"), !blocked { editingCode = true }
+                    }
                 Button(L10n.tr("Подключиться к группе")) {
                     guard let groupID else { return }
                     Task {

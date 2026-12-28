@@ -23,6 +23,15 @@ import LentaCore
     private let original: Clip
     private var savedText: String?
     private var invalidated = false
+    // Copy and paste errors can contain arbitrary details. Only show save errors outside the preview.
+    private(set) var saveFailure: String?
+    var needsSaveResolution: Bool { !invalidated && (saving || (saveFailure != nil && hasChanges)) }
+
+    func focusVisibleEditor() {
+        guard let window = editor.window, window.isVisible, !window.isMiniaturized else { return }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(editor)
+    }
     @Published private(set) var saving = false
     @Published private(set) var edited = false
     @Published private(set) var saved = false
@@ -104,28 +113,28 @@ import LentaCore
         return L10n.tr("Вставить")
     }
 
-    func save(to model: AppModel) {
+    func save(to model: AppModel, asNewCard: Bool = false) {
         guard !invalidated, !saving, !editor.hasMarkedText(), differsFromOriginal, !matchesSave else { return }
         let text = editor.string
-        guard CardText.valid(text) else {
-            error = L10n.tr("Нужен непустой текст до 2 МБ.")
-            return
-        }
         saving = true
+        saveFailure = nil
         error = nil
-        model.requestPreviewSave(text, from: original) { [self] result in
+        model.requestPreviewSave(text, from: asNewCard ? nil : original, draft: self) { [self] result in
             defer { saving = false }
             switch result {
+            case .invalidText:
+                saveFailure = L10n.tr("Нужен непустой текст до 2 МБ.")
             case .sourceUnavailable:
-                error = L10n.tr("Выберите доступные карточки.")
+                saveFailure = L10n.tr("Выберите доступные карточки.")
             case .temporaryStorage:
-                error = L10n.tr("История временно хранится в памяти до выхода из Lenta. Локальный архив не изменён. ")
+                saveFailure = L10n.tr("История временно хранится в памяти до выхода из Lenta. Локальный архив не изменён. ")
             case .failed:
-                error = L10n.tr("Не удалось сохранить карточку.")
+                saveFailure = L10n.tr("Не удалось сохранить карточку.")
             case .saved:
                 savedText = text
                 refreshSaveState()
             }
+            error = saveFailure
         }
     }
 

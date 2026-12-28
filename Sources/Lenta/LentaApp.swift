@@ -60,23 +60,57 @@ import ServiceManagement
         }
     }
 
+    let dates = CardDateClock()
+
     func setVisible(_ value: Bool) {
-        if isVisible != value { isVisible = value }
+        guard isVisible != value else { return }
+        isVisible = value
+        dates.setRunning(value)
     }
 }
 
+// One clock per panel. Keep the same text view mounted across orderOut/orderFront.
+@MainActor final class CardDateClock: ObservableObject {
+    @Published private(set) var now = Date()
+    private var timer: Timer?
+    var running: Bool { timer != nil }
+    private let formatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = L10n.locale
+        formatter.unitsStyle = .abbreviated
+        formatter.dateTimeStyle = .named
+        return formatter
+    }()
+
+    func label(_ date: Date) -> String {
+        if abs(date.timeIntervalSince(now)) < 60 {
+            return formatter.localizedString(fromTimeInterval: 0)
+        }
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
+    func setRunning(_ value: Bool) {
+        guard value != running else { return }
+        guard value else { timer?.invalidate(); timer = nil; return }
+        // Preserve the last label for the opening frame, then catch up once.
+        let source = Timer(fire: Date().addingTimeInterval(0.15), interval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self, self.running { self.now = Date() }
+            }
+        }
+        source.tolerance = 0.1
+        timer = source
+        RunLoop.main.add(source, forMode: .common)
+    }
+
+    deinit { timer?.invalidate() }
+}
+
 private struct CardRelativeDate: View {
-    @ObservedObject var visibility: ClipboardPanelState
+    @ObservedObject var clock: CardDateClock
     let date: Date
 
-    var body: some View {
-        if visibility.isVisible {
-            Text(date, style: .relative)
-        } else {
-            // Reserve a single line without scheduling date updates.
-            Text(verbatim: "\u{00A0}").accessibilityHidden(true)
-        }
-    }
+    var body: some View { Text(verbatim: clock.label(date)) }
 }
 
 final class ClipboardPanel: NSPanel {
@@ -120,8 +154,8 @@ final class ClipboardPanel: NSPanel {
         restoringSelection = Task { @MainActor [weak self] in
             for attempt in 0..<6 {
                 if attempt > 0 { try? await Task.sleep(for: .milliseconds(16)) }
-                guard !Task.isCancelled, let self, self.isKeyWindow else { return }
-                guard self.searchFocused, let editor = self.firstResponder as? NSTextView else { continue }
+                guard !Task.isCancelled, let self, self.isVisible else { return }
+                guard self.isKeyWindow, self.searchFocused, let editor = self.firstResponder as? NSTextView else { continue }
                 guard !editor.hasMarkedText(), editor.string == query,
                       range.location != NSNotFound, NSMaxRange(range) <= editor.string.utf16.count else { return }
                 editor.setSelectedRange(range)
@@ -774,7 +808,7 @@ final class ClipboardPanel: NSPanel {
         if settlingUpdate { return .terminateCancel }
         if finishingTermination { return .terminateLater }
         model.updates.revokeRelaunchForQuit()
-        if model.updates.needsUpdateCleanupOnQuit {
+        if model.updates.needsUpdateCleanupOnQuit || model.unresolvedPreviewSave != nil {
             // Sparkle enqueues cancellation on the main queue. A modal termination
             // loop can block that queue, so resume quitting once the reply has run.
             settlingUpdate = true
@@ -784,7 +818,10 @@ final class ClipboardPanel: NSPanel {
                     model.error = L10n.tr("Сначала завершите текущее обновление.")
                     return
                 }
-                await model.prepareForTermination()
+                guard await model.prepareForTermination(resolve: confirmFailedSave) else {
+                    settlingUpdate = false
+                    return
+                }
                 terminationPrepared = true
                 settlingUpdate = false
                 RunLoop.main.perform { sender.terminate(nil) }
@@ -795,11 +832,28 @@ final class ClipboardPanel: NSPanel {
         if !model.hasPendingWrites && !model.spotlightIndex.hasPendingWork { return .terminateNow }
         finishingTermination = true
         Task { @MainActor in
-            await model.prepareForTermination()
-            sender.reply(toApplicationShouldTerminate: true)
+            let prepared = await model.prepareForTermination()
+            finishingTermination = prepared
+            sender.reply(toApplicationShouldTerminate: prepared)
         }
         return .terminateLater
     }
+    private func confirmFailedSave(_ draft: PreviewTextDraft) -> AppModel.PreviewQuitChoice {
+        // A privacy-hidden preview must stay hidden, including its text and title.
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.tr("Не удалось сохранить карточку.")
+        if let error = draft.saveFailure, error != alert.messageText { alert.informativeText = error }
+        alert.addButton(withTitle: L10n.tr("Сохранить весь текст как новую карточку"))
+        alert.addButton(withTitle: L10n.tr("Отмена")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: L10n.tr("Завершить Lenta")).hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .saveCopy
+        case .alertThirdButtonReturn: return .discard
+        default: return .cancel
+        }
+    }
+
     @objc func quit() { NSApp.terminate(nil) }
 
     @objc func checkUpdates() { showSettings(.updates); Task { await model.updates.check() } }
@@ -1468,7 +1522,12 @@ struct ClipboardView: View {
         if model.sectionSearch != nil, let choice = model.sectionSearchChoice { return L10n.tr("Поиск") + " · " + choice.name }
         return L10n.tr("Поиск по всем устройствам и коллекциям")
     }
+    private var searchingEmptyFavorites: Bool {
+        model.hasPanelSearch && model.section == "Избранное" && model.favoriteCount == 0 &&
+            model.activeRule == nil && !model.filter.active && model.sectionSearch != nil
+    }
     private var emptyTitle: String {
+        if searchingEmptyFavorites { return L10n.tr("Избранное пока пусто") }
         if model.activeRule != nil || model.hasPanelSearch || model.filter.active { return L10n.tr("Ничего не найдено") }
         if model.section == "История" { return L10n.tr("Всё нужное — под рукой") }
         if model.section == "Избранное" { return L10n.tr("Избранное пока пусто") }
@@ -1477,6 +1536,7 @@ struct ClipboardView: View {
         return L10n.tr("Коллекция пока пуста")
     }
     private var emptyDescription: String {
+        if searchingEmptyFavorites { return L10n.tr("Нажмите звезду на карточке или перетащите её на «Избранное».") }
         if model.filter.active { return L10n.tr("Измените тип, приложение или период копирования.") }
         if model.hasPanelSearch || (model.activeRule != nil && !model.query.isEmpty) { return L10n.tr("Попробуйте другое слово или источник.") }
         if model.activeRule != nil { return L10n.tr("Новые совпадения со всех устройств появятся здесь автоматически.") }
@@ -1701,7 +1761,7 @@ struct ClipCard: View, Equatable {
                 VStack(alignment:.leading,spacing:2) {
                     if let originLabel { Text(originLabel).lineLimit(1).help(originLabel) }
                     if let panelState {
-                        CardRelativeDate(visibility: panelState, date: clip.lastUsed).lineLimit(1)
+                        CardRelativeDate(clock: panelState.dates, date: clip.lastUsed).lineLimit(1)
                     } else {
                         Text(clip.lastUsed, style: .relative).lineLimit(1)
                     }

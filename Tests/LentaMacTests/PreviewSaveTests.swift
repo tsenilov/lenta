@@ -152,6 +152,75 @@ final class PreviewSaveTests: XCTestCase {
                        ["Saved before quit"])
     }
 
+    @MainActor func testQuitAfterDeletedSourceCanCancelThenSaveOneStandaloneCard() async throws {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else { throw XCTSkip("WindowServer required") }
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Original", device: "test")), clip: id))
+        let controller = QuickPreviewController()
+        controller.show(try XCTUnwrap(model.replica.clips[id]), model: model, paste: { _, _ in XCTFail() })
+        let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === controller })
+        defer { window.close() }
+        let editor = try XCTUnwrap(window.firstResponder as? PreviewEditorTextView)
+        let draft = try XCTUnwrap(editor.delegate as? PreviewTextDraft)
+        let revision = board.changeCount
+        editor.insertText("Keep draft", replacementRange: editor.fullRange)
+        model.requestChange(.delete, clip: id)
+        draft.save(to: model)
+        XCTAssertNotNil(model.updates.restartBlockReason?())
+        window.makeFirstResponder(nil)
+        let first = await model.prepareForTermination()
+        XCTAssertFalse(first)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertNotNil(model.updates.restartBlockReason?())
+        XCTAssertEqual(editor.string, "Keep draft")
+        XCTAssertTrue(model.replica.clips.values.allSatisfy(\.deleted))
+        editor.insertText("Revised", replacementRange: editor.fullRange)
+        controller.hideForPrivacy()
+        let second = await model.prepareForTermination()
+        XCTAssertFalse(second)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(controller.hasHiddenEdits)
+        let third = await model.prepareForTermination { _ in .saveCopy }
+        XCTAssertTrue(third)
+        XCTAssertTrue(draft.saved)
+        XCTAssertNil(model.updates.restartBlockReason?())
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(board.changeCount, revision)
+        let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        XCTAssertNotEqual(reopened.replica.clips[id]?.deleted, false)
+        XCTAssertEqual(reopened.replica.clips.values.filter { !$0.deleted }.map { $0.content?.value.text }, ["Revised"])
+    }
+
+    @MainActor func testJournalWriteFailureAndFailedRecoveryRequireExplicitDiscard() async throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "preview")
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Original", device: "test")), clip: id))
+        let draft = try XCTUnwrap(PreviewTextDraft(try XCTUnwrap(model.replica.clips[id])))
+        defer { draft.invalidate() }
+        let local = root.appendingPathComponent("Local")
+        try FileManager.default.moveItem(at: local, to: root.appendingPathComponent("Offline"))
+        try Data().write(to: local)
+        draft.editor.string = "Keep draft"
+        draft.save(to: model)
+        let first = await model.prepareForTermination { _ in .saveCopy }
+        XCTAssertFalse(first)
+        XCTAssertEqual(draft.error, L10n.tr("Не удалось сохранить карточку."))
+        XCTAssertEqual(draft.editor.string, "Keep draft")
+        XCTAssertTrue(model.unresolvedPreviewSave === draft)
+        let second = await model.prepareForTermination { _ in .discard }
+        XCTAssertTrue(second)
+        XCTAssertEqual(model.replica.clips.count, 1)
+    }
+
     @MainActor func testQueuedDeletionPreventsPreviewSave() async throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()
@@ -213,8 +282,23 @@ final class PreviewSaveTests: XCTestCase {
             XCTAssertNotNil(draft.error)
             XCTAssertEqual(draft.editor.string, value)
         }
+        XCTAssertTrue(model.unresolvedPreviewSave === draft)
+        XCTAssertNotNil(model.updates.restartBlockReason?())
+        let cancelled = await model.prepareForTermination()
+        XCTAssertFalse(cancelled)
+        let retry = await model.prepareForTermination { _ in .saveCopy }
+        XCTAssertFalse(retry)
+        XCTAssertEqual(draft.editor.string, limit + "!")
+        XCTAssertEqual(model.replica.clips.count, 1)
+        draft.editor.string = "Corrected"
+        draft.send { _, _ in throw LentaError.message("private delivery details") }
+        XCTAssertEqual(draft.error, "private delivery details")
+        XCTAssertEqual(model.updates.restartBlockReason?(), L10n.tr("Нужен непустой текст до 2 МБ."))
+        let saved = await model.prepareForTermination { _ in .saveCopy }
+        XCTAssertTrue(saved)
+        XCTAssertNil(model.unresolvedPreviewSave)
+        XCTAssertEqual(model.replica.clips.values.first { $0.id != id }?.content?.value.text, "Corrected")
         draft.editor.string = "New"
-        model.beginTermination()
         draft.save(to: model)
         try await waitForSave(draft)
         XCTAssertEqual(draft.error, L10n.tr("Не удалось сохранить карточку."))
@@ -223,6 +307,6 @@ final class PreviewSaveTests: XCTestCase {
         draft.invalidate()
         draft.save(to: model)
         XCTAssertFalse(draft.saving)
-        XCTAssertEqual(model.replica.clips.count, 1)
+        XCTAssertEqual(model.replica.clips.count, 2)
     }
 }

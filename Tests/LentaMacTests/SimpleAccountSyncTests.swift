@@ -150,6 +150,44 @@ final class SimpleAccountSyncTests: XCTestCase {
         return try XCTUnwrap(model.replica.operations.values.first { $0.clipID == id })
     }
 
+    @MainActor func testProtectedRetentionRunsOnlyAfterCompleteReadEvenWithoutPeers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "retentionDays")
+        let fixture = DriveFixture()
+        SimpleAccountHTTP.reply = fixture.handle
+        defaults.set(30, forKey: "retentionDays")
+        defer {
+            defaults.set(previous, forKey: "retentionDays")
+            SimpleAccountHTTP.reply = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+        let home = try model(at: root, name: "Home")
+        defer { home.pasteboard.releaseGlobally() }
+        await home.createOptionalProtection()
+        XCTAssertEqual(home.syncEnrollment, .protectedGroup)
+        let old = UUID(), saved = UUID(), fresh = UUID()
+        for id in [old, saved, fresh] {
+            let item = ClipContent(kind: .text, text: id.uuidString, source: "Fixture", deviceName: home.deviceName,
+                                   copiedAt: Date().addingTimeInterval(id == fresh ? 0 : -864000), fingerprint: id.uuidString)
+            XCTAssertTrue(home.change(.insert(item), clip: id))
+        }
+        XCTAssertTrue(home.change(.favorite(true), clip: saved))
+        await home.synchronize()
+        home.retentionDays = 1
+        await home.waitForPendingEdits()
+        await home.pruneHistoryAsync()
+        XCTAssertEqual(home.replica.visible.count, 3)
+        SimpleAccountHTTP.reply = { _ in throw URLError(.notConnectedToInternet) }
+        await home.synchronize()
+        XCTAssertEqual(home.replica.visible.count, 3)
+        SimpleAccountHTTP.reply = fixture.handle
+        await home.synchronize()
+        XCTAssertFalse(home.syncFailed)
+        XCTAssertEqual(Set(home.replica.visible.map(\.id)), [saved, fresh])
+        await home.prepareForTermination()
+    }
+
     @MainActor func testGoogleOnlyConnectsAndStopsAnOfflineMacBeforeTransferringHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let fixture = DriveFixture()

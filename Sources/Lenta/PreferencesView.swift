@@ -15,7 +15,7 @@ struct PreferencesView: View {
     @State private var deviceNameDraft = ""
     @State private var message = ""
     @State private var isError = false
-    @State private var showingStorage = false
+    @State private var storageSection: StorageManagementView.Section?
     @State private var confirmCleanup = false
     @State private var keyboardError: (action: ShortcutAction, message: String)?
     @State private var retention = RetentionSelection()
@@ -60,7 +60,7 @@ struct PreferencesView: View {
         }
         .onReceive(model.shortcuts.objectWillChange) { model.objectWillChange.send() }
         .onReceive(model.$error) { error in if let error { feedback(error, error: true) } }
-        .sheet(isPresented: $showingStorage) { StorageManagementView(model: model) }
+        .sheet(item: $storageSection) { StorageManagementView(model: model, section: $0) }
     }
 
     // Conditional actions may be hidden (for example, when signed out).
@@ -154,7 +154,50 @@ struct PreferencesView: View {
         finding = false
         if target.page != page { availableRows[target.page] = nil }
         page = target.page
-        jump = .init(target: target)
+        jump = target.storageSection == nil ? .init(target: target) : nil
+        storageSection = target.storageSection
+    }
+
+    func resolveSearchResult(_ item: SettingsDestination) -> SettingsDestination? {
+        guard item.page == .sync else { return item }
+        let accountVisible = auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive
+        if item.row == L10n.tr("Выйти из Google") && !accountVisible { return nil }
+        if item.row == L10n.tr("Переподключить Google Drive…") &&
+            (!accountVisible || !model.canUseGoogleDrive || model.simpleDeviceDisconnected) { return nil }
+        if item.row == L10n.tr("Войти через Google") && (auth.connected || !auth.configured || auth.signingIn) { return nil }
+        if item.heading == L10n.tr("Папка Google Drive") && inlineFolder {
+            return SettingsDestination(page: .sync, heading: "Google Drive", label: item.heading, row: item.heading)
+        }
+        let protection = L10n.tr("Защищённая синхронизация")
+        guard item.heading == protection || item.heading == L10n.tr("Устройства Ленты") else { return item }
+        func drive(_ action: String? = nil, reason: String? = nil) -> SettingsDestination {
+            SettingsDestination(page: .sync, heading: "Google Drive", label: action ?? "Google Drive",
+                                row: action, reason: reason ?? item.label)
+        }
+        if auth.signingIn || model.reconnectingGoogleDrive { return drive(reason: L10n.tr("Ожидаем подтверждение в браузере")) }
+        if model.temporaryStorage || auth.signInBlock != nil || model.changingDriveLocation { return drive() }
+        if model.simpleDeviceDisconnected { return drive(L10n.tr("Подключиться снова"), reason: L10n.tr("Этот Mac отключён от синхронизации.")) }
+        if !auth.connected {
+            return drive(auth.configured ? L10n.tr("Войти через Google") : nil, reason: L10n.tr("Сначала подключите Google Drive."))
+        }
+        if model.sharedFolderNeedsConsent { return drive(L10n.tr("Доверять этой папке")) }
+        if model.syncEnrollment == .unresolved { return drive() }
+        if item.heading == protection {
+            func step(_ action: String? = nil) -> SettingsDestination {
+                SettingsDestination(page: .sync, heading: protection, label: action ?? protection, row: action, reason: item.label)
+            }
+            switch model.syncEnrollment {
+            case .simple:
+                return SettingsDestination(page: .sync, heading: protection, label: L10n.tr("Включить защиту…"),
+                                           row: L10n.tr("Включить защиту…"), reason: L10n.tr("Достаточно входа через Google"))
+            case .waitingForProtected where model.protectedPairingReview != nil:
+                return step(model.protectedPairingApproved ? L10n.tr("Завершить подключение") : nil)
+            case .protectedGroup where model.protectedSyncState == nil:
+                return step()
+            default: break
+            }
+        }
+        return item
     }
 
     private var sidebar: some View {
@@ -164,7 +207,7 @@ struct PreferencesView: View {
                 Text("Lenta").font(model.theme.typeface(17, weight: .semibold))
             }.padding(.horizontal, 8).padding(.bottom, 8)
             SettingsFindField(query: $settingsQuery, focused: $finding, manualOrder: !model.historyOrder.isEmpty,
-                              icon: pageIcon, reveal: reveal)
+                              resolve: resolveSearchResult, icon: pageIcon, reveal: reveal)
             if settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ScrollView {
                     pages
@@ -259,6 +302,15 @@ struct PreferencesView: View {
         return badge.accessibilityValue
     }
 
+    private func connectionWarning(_ message: String) -> some View {
+        Label {
+            Text(message).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private var googleConnectionStatus: some View {
         if let badge = driveBadge {
             Label {
@@ -272,12 +324,11 @@ struct PreferencesView: View {
         } else if auth.signingIn || model.reconnectingGoogleDrive {
             Label(L10n.tr("Ожидаем подтверждение в браузере"), systemImage: "cloud").foregroundStyle(.secondary)
         } else if model.simpleDeviceDisconnected {
-            Label(L10n.tr("Этот Mac отключён от синхронизации."), systemImage: "exclamationmark.circle.fill")
-                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            connectionWarning(L10n.tr("Этот Mac отключён от синхронизации."))
         } else if model.temporaryStorage || auth.signInBlock != nil || auth.needsFreshSignIn {
-            Label(L10n.tr("Не подключён"), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            connectionWarning(L10n.tr("Не подключён"))
         } else if let recovery = model.googleRecoveryRequired {
-            Label(googleRecoveryTitle(recovery), systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            connectionWarning(googleRecoveryTitle(recovery))
         } else if auth.connected {
             Label(L10n.tr("Защищённая синхронизация"), systemImage: "lock.shield")
         } else {
@@ -289,12 +340,9 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsCard(L10n.tr("Запуск и запись"), icon: "power", help: [
                 L10n.tr("При входе в систему Lenta запускается в строке меню без открытия истории. Автозапуск можно отключить отдельно на каждом Mac."),
-                L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю."),
                 L10n.tr("Сохранять повторные копии отдельно") + ". " + L10n.tr("Если выключить, повторное копирование поднимет прежнюю карточку в начало истории. Если включить, появится ещё одна карточка.")
             ]) {
                 LoginItemPreference().settingsRow(L10n.tr("Запускать Lenta при входе в систему"))
-                Divider()
-                recording
                 Divider()
                 SettingsSwitch(title: L10n.tr("Сохранять повторные копии отдельно"), isOn: $model.keepDuplicates)
             }
@@ -445,7 +493,7 @@ struct PreferencesView: View {
                 }
             }
             Divider()
-            Button { showingStorage = true } label: {
+            Button { storageSection = .history } label: {
                 Label(L10n.tr("Место на диске и корзина…"), systemImage: "internaldrive")
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -543,13 +591,13 @@ struct PreferencesView: View {
     private var sharedControls: some View {
         Group {
             Toggle(isOn: Binding(get: { model.sharesSettings }, set: model.setSharesSettings)) {
-                Text(L10n.tr("Общие настройки на всех Mac"))
+                Text(L10n.tr("Синхронизировать настройки"))
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
-            .accessibilityLabel(L10n.tr("Общие настройки на всех Mac"))
+            .accessibilityLabel(L10n.tr("Синхронизировать настройки"))
             .accessibilityHint(model.sharesSettings ? "" : L10n.tr("Настройки этого Mac не передаются другим устройствам."))
             .accessibilityIdentifier("lenta.settings.shared")
-            .settingsRow(L10n.tr("Общие настройки на всех Mac"))
+            .settingsRow(L10n.tr("Синхронизировать настройки"))
             if let error = model.settingsSyncError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -572,7 +620,6 @@ struct PreferencesView: View {
         do {
             try model.saveDeviceName(deviceNameDraft)
             deviceNameDraft = model.deviceName
-            feedback(L10n.tr("Имя сохранено."))
             if model.canUseGoogleDrive { Task { await model.synchronize() } }
         } catch { feedback(error.localizedDescription, error: true) }
     }
@@ -597,6 +644,11 @@ struct PreferencesView: View {
                 }.disabled(auth.signingIn || model.reconnectingGoogleDrive)
             }
         }
+    }
+
+    private var inlineFolder: Bool {
+        auth.connected && model.canUseGoogleDrive && model.syncEnrollment == .simple &&
+            model.driveLocation.folderID == nil && model.pendingDriveLocation?.folderID == nil
     }
 
     private var driveDetails: some View {
@@ -681,8 +733,14 @@ struct PreferencesView: View {
                 if !model.migrationStatus.isEmpty { Text(model.migrationStatus).font(.caption).textSelection(.enabled) }
             }
             if !compact { driveAction }
+            if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive { Divider() }
+            if inlineFolder {
+                Label(model.driveLocation.name, systemImage: "folder.badge.gearshape")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .help(L10n.tr("Обычная синхронизация использует личное хранилище Google Drive."))
+                    .settingsRow(L10n.tr("Папка Google Drive"))
+            }
             if auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive {
-                Divider()
                 PreferenceActions {
                     if model.canUseGoogleDrive && !model.simpleDeviceDisconnected {
                         Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Переподключить Google Drive…")) }
@@ -701,7 +759,7 @@ struct PreferencesView: View {
                                   connected: auth.connected, driveBadge: driveBadge,
                                   nameEditor: nameEditor, sharedControls: sharedControls)
                 .id(auth.generation)
-            driveDetails
+            if !inlineFolder { driveDetails }
         }
     }
 

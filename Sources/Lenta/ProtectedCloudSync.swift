@@ -392,7 +392,8 @@ import LentaCore
         return state
     }
 
-    func synchronizeHistory(_ session: HistorySession, sharedCollections: Set<String> = []) async throws -> SyncReport {
+    func synchronizeHistory(_ session: HistorySession, sharedCollections: Set<String> = [],
+                            afterDownload: @MainActor (_ stillCurrent: @MainActor () -> Bool) async throws -> Void = { _ in }) async throws -> SyncReport {
         try check()
         let objects = try await transport.list(.history)
         let current = try trust.status()
@@ -407,6 +408,17 @@ import LentaCore
             downloaded += 1
         }
         try check()
+        // A remote favorite must be applied before deciding which local cards may expire.
+        // Recheck the same account and group after waiting for the history writer.
+        func stillCurrent() -> Bool {
+            guard active(), !Task.isCancelled, let latest = try? trust.status() else { return false }
+            return latest.group == current.group && latest.own == current.own &&
+                latest.generation == current.generation && latest.trusted == current.trusted
+        }
+        guard stillCurrent() else { throw CloudTrustV2.Failure.stale }
+        try await afterDownload(stillCurrent)
+        try check()
+        guard stillCurrent() else { throw CloudTrustV2.Failure.stale }
         guard !current.trusted.isEmpty else {
             let eligible = try historyEligibility(session, sharedCollections: sharedCollections)
             let waiting = session.replica.operations.values.reduce(into: 0) { count, operation in

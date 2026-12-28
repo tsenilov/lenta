@@ -48,17 +48,17 @@ final class NativeAccessibilityTests: XCTestCase {
         let general = PreferencesView(model: model, auth: model.auth)
         try await inspect(general, name: "general", helper: helper, expecting: [
             ("AXCheckBox|AXSwitch", L10n.tr("Запускать Lenta при входе в систему")),
-            ("AXCheckBox|AXSwitch", L10n.tr("Записывать историю")),
             ("AXCheckBox|AXSwitch", L10n.tr("Показывать левое меню"))
         ])
         let privacy = PreferencesView(model: model, auth: model.auth, page: .privacy)
         try await inspect(privacy, name: "privacy", helper: helper, expecting: [
+            ("AXCheckBox|AXSwitch", L10n.tr("Записывать историю")),
             ("AXCheckBox|AXSwitch", L10n.tr("Находить текст внутри изображений")),
             ("AXButton", L10n.tr("Справка") + " · " + L10n.tr("Поиск по фотографиям"))
         ])
         let sync = PreferencesView(model: model, auth: model.auth, page: .sync)
         try await inspect(sync, name: "sync", helper: helper, expecting: [
-            ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
+            ("AXCheckBox|AXSwitch", L10n.tr("Синхронизировать настройки")),
             ("AXLink|AXButton", L10n.tr("Для входа через Google установите официальную версию Ленты."))
         ])
         let auth = try bundledGoogleAuth(in: root) { _ in
@@ -69,7 +69,7 @@ final class NativeAccessibilityTests: XCTestCase {
         try await inspect(ready, name: "sync-ready", helper: helper, expecting: [
             ("AXStaticText", L10n.tr("Лента отправит историю этого Mac на Google Drive. На других Mac для доступа к ней будет достаточно войти в тот же аккаунт Google.")),
             ("AXButton", L10n.tr("Войти через Google")),
-            ("AXCheckBox|AXSwitch", L10n.tr("Общие настройки на всех Mac")),
+            ("AXCheckBox|AXSwitch", L10n.tr("Синхронизировать настройки")),
             ("AXButton", L10n.tr("Справка") + " · " + L10n.tr("Настройки")),
             ("AXButton:help", L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."))
         ])

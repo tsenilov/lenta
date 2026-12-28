@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.54 · build 74**
+**Lenta 0.5.55 · build 75**
 
 [Shortcuts](#2-open-select-and-paste) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -321,6 +321,8 @@ sync. This does not erase prior backups, SSD snapshots or other applications'
 copies.
 
 ### Disk space and Trash
+
+Search settings for “Trash” or “Duplicates” and choose the matching action to open that list directly.
 
 Open **Settings → Data and backups → Disk space and Trash…**. The largest items appear first. Click a row to preview. The content sizes exclude overhead and are estimates of space you might reclaim.
 

@@ -7,6 +7,25 @@ import LentaCore
 @testable import Lenta
 
 final class OrganizationTests: XCTestCase {
+    @MainActor func testDeleteCollectionPreservesQueuedMoveAfterReload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "fixture")
+        let id = UUID()
+        XCTAssertTrue(model.change(.insert(CardText.content("Test item", device: "fixture")), clip: id))
+        XCTAssertTrue(model.change(.collection("A"), clip: id))
+        try model.createCollection("B", select: false)
+        XCTAssertTrue(model.requestDrop([id], into: "B"))
+        model.requestClearSection("A", delete: true)
+        await model.waitForPendingEdits()
+        let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "fixture")
+        for current in [model, reopened] {
+            XCTAssertEqual(current.records(in: "B").map(\.id), [id])
+            XCTAssertFalse(current.collections.contains("A"))
+        }
+    }
+
     @MainActor func testQueuedCollectionClearPreservesMovedAndNewCardsAfterRenameAndReload() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

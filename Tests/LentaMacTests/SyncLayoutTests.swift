@@ -102,8 +102,20 @@ import XCTest
 
     private func checkPage(_ model: AppModel, auth: GoogleOAuth, state: String) async throws {
         var rendered = Set<SettingsDestination.Row>()
-        let view = PreferencesView(model: model, auth: auth, page: .sync)
-            .onPreferenceChange(SettingsRowsKey.self) { rendered = $0 }
+        let preferences = PreferencesView(model: model, auth: auth, page: .sync)
+        let code = try XCTUnwrap(SettingsDestination.results("код группы").first)
+        let target = try XCTUnwrap(preferences.resolveSearchResult(code))
+        let signOut = try XCTUnwrap(SettingsDestination.results("выход").first)
+        XCTAssertEqual(preferences.resolveSearchResult(signOut) != nil, auth.connected && !auth.signingIn)
+        XCTAssertNotNil(target.reason)
+        switch state {
+        case "sign-in": XCTAssertEqual(target.row, L10n.tr("Войти через Google"))
+        case "signing-in": XCTAssertNil(target.row)
+        case "devices", "offline": XCTAssertEqual(target.row, L10n.tr("Включить защиту…"))
+        case "disconnected": XCTAssertEqual(target.row, L10n.tr("Подключиться снова"))
+        default: XCTFail(state)
+        }
+        let view = preferences.onPreferenceChange(SettingsRowsKey.self) { rendered = $0 }
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620),

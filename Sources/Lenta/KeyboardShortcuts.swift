@@ -26,7 +26,7 @@ enum ShortcutAction: String, CaseIterable, Codable {
     case open, quickSearch, favorites, pause, queueNext, paste, plainPaste, preview, search, sidebar, slots, plainSlots
     var title: String { L10n.tr(titleKey) }
     var titleKey: String {
-        switch self { case .open: return "Открыть ленту"; case .favorites: return "Открыть избранное"; case .pause: return "Пауза / продолжить запись"
+        switch self { case .open: return "Открыть ленту"; case .favorites: return "Открыть избранное"; case .pause: return "Приостановить / продолжить запись"
         case .quickSearch: return "Быстрый поиск"
         case .queueNext: return "Вставить следующее из очереди"; case .paste: return "Вставить выбранное"; case .plainPaste: return "Вставить обычным текстом"; case .preview: return "Быстрый просмотр"
         case .search: return "Перейти к поиску"; case .sidebar: return "Свернуть / развернуть левое меню"; case .slots: return "Вставить слот 1–9"; case .plainSlots: return "Слот 1–9 обычным текстом" }

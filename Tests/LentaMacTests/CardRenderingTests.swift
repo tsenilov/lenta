@@ -6,6 +6,20 @@ import LentaCore
 @testable import Lenta
 
 final class CardRenderingTests: XCTestCase {
+    @MainActor func testDateClockDefersRefreshAndCancelsHiddenTick() async throws {
+        let clock = CardDateClock()
+        let previous = clock.now
+        clock.setRunning(true)
+        XCTAssertEqual(clock.now, previous)
+        clock.setRunning(false)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(clock.now, previous)
+        clock.setRunning(true)
+        defer { clock.setRunning(false) }
+        for _ in 0..<40 where clock.now == previous { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertGreaterThan(clock.now, previous)
+    }
+
     @MainActor func testRelativeDatesPauseWhileThePanelIsHidden() throws {
         _ = NSApplication.shared
         guard NSScreen.main != nil else { throw XCTSkip("Requires a screen") }
@@ -13,16 +27,20 @@ final class CardRenderingTests: XCTestCase {
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         defer { panel.orderOut(nil) }
         XCTAssertFalse(panel.panelState.isVisible)
+        XCTAssertFalse(panel.panelState.dates.running)
         var states: [Bool] = []
         let token = panel.panelState.$isVisible.sink { states.append($0) }
         defer { token.cancel() }
         panel.orderFront(nil)
         XCTAssertTrue(panel.panelState.isVisible)
+        XCTAssertTrue(panel.panelState.dates.running)
         panel.orderFront(nil)
         panel.orderOut(nil)
         XCTAssertFalse(panel.panelState.isVisible)
+        XCTAssertFalse(panel.panelState.dates.running)
         panel.makeKeyAndOrderFront(nil)
         XCTAssertTrue(panel.panelState.isVisible)
+        XCTAssertTrue(panel.panelState.dates.running)
         panel.hideForPrivacy()
         panel.hideForPrivacy()
         XCTAssertEqual(states, [false, true, false, true, false])

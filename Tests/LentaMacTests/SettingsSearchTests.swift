@@ -39,14 +39,14 @@ final class SettingsSearchTests: XCTestCase {
     @MainActor func testAliasesPrioritizeControlsAndAllowPageQualifiers() {
         let cases: [(String, PreferencesView.Page, String)] = [
             ("автозапуск", .general, "Запускать Lenta при входе в систему"),
-            ("дубликаты", .general, "Сохранять повторные копии отдельно"),
+            ("дубликаты", .data, "Найти дубликаты"),
             ("активный угол", .general, "Открывать панель из угла экрана"),
             ("OCR", .privacy, "Находить текст внутри изображений"),
             ("индексация", .privacy, "Область индексации"),
             ("мышь bundle id", .mouse, "Ввести идентификаторы вручную"),
             ("приватность bundle id", .privacy, "Ввести идентификаторы вручную"),
             ("колеса скорость", .mouse, "Скорость колеса"),
-            ("корзина", .data, "Управление диском"),
+            ("корзина", .data, "Корзина"),
             ("автопроверка", .updates, "Проверять автоматически"),
             ("join group", .sync, "Подключиться к группе"),
             ("код группы", .sync, "Код группы")
@@ -62,6 +62,31 @@ final class SettingsSearchTests: XCTestCase {
         let pairing = SettingsDestination.results("сопряжение").first
         XCTAssertEqual(pairing?.heading, L10n.tr("Защищённая синхронизация"))
         XCTAssertNil(pairing?.row)
+    }
+
+    @MainActor func testStorageAndPrivacySearchTargets() {
+        for query in ["корзина", "удалённые карточки", "trash", L10n.tr("Корзина")] {
+            XCTAssertEqual(SettingsDestination.results(query).first?.storageSection, .trash, query)
+        }
+        for query in ["дубликаты", "найти дубликаты", "duplicates", L10n.tr("Дубликаты")] {
+            XCTAssertEqual(SettingsDestination.results(query).first?.storageSection, .duplicates, query)
+        }
+        let keep = SettingsDestination.results("сохранять дубликаты").first
+        XCTAssertEqual(keep?.row, L10n.tr("Сохранять повторные копии отдельно"))
+        XCTAssertNil(keep?.storageSection)
+        XCTAssertEqual(SettingsDestination.results("Записывать историю").map(\.page), [.privacy])
+        let history = SettingsDestination.results("история", manualOrder: false)
+        XCTAssertTrue(history.contains { $0.row == L10n.tr("Записывать историю") })
+        XCTAssertTrue(history.contains { $0.row == L10n.tr("Хранить историю") })
+        for query in ["защита", "безопасность"] {
+            XCTAssertTrue(SettingsDestination.results(query).contains { $0.page == .privacy })
+            XCTAssertTrue(SettingsDestination.results(query).contains { $0.page == .sync })
+        }
+        XCTAssertEqual(SettingsDestination.results("выход").first?.row, L10n.tr("Выйти из Google"))
+        XCTAssertTrue(SettingsDestination.results("уведомления").isEmpty)
+        let reset = SettingsDestination.results("сброс")
+        XCTAssertTrue(reset.contains { $0.page == .mouse && $0.row == L10n.tr("По умолчанию") })
+        XCTAssertTrue(reset.allSatisfy { $0.page == .mouse || $0.row == L10n.tr("Сбросить разрешение только Lenta") })
     }
 
     @MainActor func testEverydayPhrasesFindTheOwningControl() {
@@ -116,7 +141,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(keyboard.count, 2)
         XCTAssertTrue(keyboard.allSatisfy { $0.row == nil })
         let titles: [(PreferencesView.Page, String)] = [
-            (.general, "Язык интерфейса"), (.sync, "Общие настройки на всех Mac"),
+            (.general, "Язык интерфейса"), (.sync, "Синхронизировать настройки"),
             (.privacy, "Находить текст внутри изображений"), (.privacy, "Показывать историю в Spotlight"),
             (.privacy, "Область индексации"), (.mouse, "Скорость колеса"),
             (.keyboard, "Слот 1–9 обычным текстом"), (.data, "Хранить историю"),

@@ -1174,6 +1174,9 @@ import UniformTypeIdentifiers
             guard let self, !self.temporaryStorage, self.fatalError == nil else {
                 return L10n.tr("Дождитесь завершения обмена и проверьте локальное хранилище.")
             }
+            if let draft = self.unresolvedPreviewSave {
+                return draft.saveFailure ?? L10n.tr("Дождитесь завершения другой операции с хранилищем.")
+            }
             if self.archiveBusy || self.changingDriveLocation || self.settingsCloudBusy {
                 return L10n.tr("Дождитесь завершения другой операции с хранилищем.")
             }
@@ -1294,7 +1297,15 @@ import UniformTypeIdentifiers
         await session?.waitForWrites()
     }
     var hasPendingWrites: Bool { pendingEdit != nil || captureInProgress || !startupCopies.isEmpty || startupWriter != nil || session?.hasPendingWrites == true }
+    // Quick Preview owns one editor. Never retain its text after an explicit close.
+    private weak var previewSaveDraft: PreviewTextDraft?
+    var unresolvedPreviewSave: PreviewTextDraft? {
+        guard let draft = previewSaveDraft, draft.needsSaveResolution else { return nil }
+        return draft
+    }
+
     func beginTermination() {
+        guard unresolvedPreviewSave == nil else { return }
         acceptingEdits = false
         capturePhase = .stopped
         updateCaptureTimer()
@@ -1309,10 +1320,34 @@ import UniformTypeIdentifiers
         syncTimer?.invalidate(); syncTimer = nil
         maintenanceTimer?.invalidate(); maintenanceTimer = nil
     }
-    func prepareForTermination() async {
+    enum PreviewQuitChoice { case saveCopy, discard, cancel }
+
+    @discardableResult
+    func prepareForTermination(resolve: @MainActor (PreviewTextDraft) -> PreviewQuitChoice = { _ in .cancel }) async -> Bool {
+        // Keep capture, sync and editing operational until quitting is irrevocable.
+        while unresolvedPreviewSave?.saving == true { await pendingEdit?.value }
+        if let draft = unresolvedPreviewSave {
+            switch resolve(draft) {
+            case .cancel:
+                draft.focusVisibleEditor()
+                return false
+            case .discard:
+                guard previewSaveDraft === draft, !draft.saving else { return false }
+                previewSaveDraft = nil
+            case .saveCopy:
+                draft.save(to: self, asNewCard: true)
+                await pendingEdit?.value
+                guard draft.saved, !draft.hasChanges else {
+                    draft.focusVisibleEditor()
+                    return false
+                }
+            }
+        }
+        guard unresolvedPreviewSave == nil else { return false }
         beginTermination()
         await waitForPendingEdits()
         await spotlightIndex.finish()
+        return true
     }
     @discardableResult func changeAsync(_ change: Change, clip: UUID) async -> Bool {
         guard fatalError == nil, let session else { return false }
@@ -1331,22 +1366,30 @@ import UniformTypeIdentifiers
             else { _ = await self.changeAsync(change, clip: clip) }
         }
     }
-    enum PreviewSaveResult { case saved, sourceUnavailable, temporaryStorage, failed }
+    enum PreviewSaveResult { case saved, invalidText, sourceUnavailable, temporaryStorage, failed }
 
-    func requestPreviewSave(_ text: String, from original: Clip,
+    func requestPreviewSave(_ text: String, from original: Clip?, draft: PreviewTextDraft,
                             completion: @escaping @MainActor (PreviewSaveResult) -> Void) {
         // Register before returning to AppKit so termination drains this edit too.
+        if acceptingEdits { previewSaveDraft = draft }
+        guard CardText.valid(text) else {
+            completion(.invalidText)
+            return
+        }
         enqueueEdit(onRejected: { completion(.failed) }) {
             guard !self.temporaryStorage else {
                 completion(.temporaryStorage)
                 return
             }
             // Validate after earlier edits, including a queued deletion of the source.
-            guard let current = self.replica.clips[original.id], !current.deleted,
-                  current.content?.stamp == original.content?.stamp,
-                  current.content?.value.fingerprint == original.content?.value.fingerprint else {
-                completion(.sourceUnavailable)
-                return
+            // Only explicit recovery creates a standalone card without a source.
+            if let original {
+                guard let current = self.replica.clips[original.id], !current.deleted,
+                      current.content?.stamp == original.content?.stamp,
+                      current.content?.value.fingerprint == original.content?.value.fingerprint else {
+                    completion(.sourceUnavailable)
+                    return
+                }
             }
             let id = UUID()
             let content = CardText.content(text, device: self.deviceName)
@@ -1386,7 +1429,8 @@ import UniformTypeIdentifiers
         guard all || !auth.connected, let session, !temporaryStorage else { return }
         await pruneHistoryAsync(session: session, all: all, now: now, confirmedIDs: confirmedIDs)
     }
-    private func pruneHistoryAsync(session: HistorySession, all: Bool = false, now: Date = Date(), confirmedIDs: Set<UUID>? = nil) async {
+    private func pruneHistoryAsync(session: HistorySession, all: Bool = false, now: Date = Date(),
+                                   confirmedIDs: Set<UUID>? = nil, permitted: @MainActor () -> Bool = { true }) async {
         let cutoff = now.addingTimeInterval(-Double(max(0, retentionDays)) * 86400)
         let days = retentionDays, limit = historyLimitGB
         let candidates = historyPruneCandidates(session, before: all ? nil : cutoff)
@@ -1398,7 +1442,7 @@ import UniformTypeIdentifiers
             try await session.compactAsync()
             var removed = 0
             for id in ids {
-                guard self.session === session else { break }
+                guard self.session === session, permitted() else { break }
                 if let clip = session.replica.clips[id], !clip.deleted {
                     guard canClean(clip) else { continue }
                     if all && confirmedIDs != nil {
@@ -1407,7 +1451,7 @@ import UniformTypeIdentifiers
                     }
                 }
                 let purged = try await session.purgeAsync(id, preservingSaved: true, lastUsedBefore: all ? nil : now) {
-                    guard self.session === session else { return false }
+                    guard self.session === session, permitted() else { return false }
                     guard let current = session.replica.clips[id], !current.deleted else { return true }
                     return self.canClean(current) && self.historyLimitGB == limit && self.retentionDays == days
                         && current.lastUsed == lastUse[id]
@@ -1433,21 +1477,18 @@ import UniformTypeIdentifiers
         if name == "История" { requestPruneHistory(all: true); return }
         // Capture the affected IDs at confirmation, before an asynchronous write.
         let ids = records(in: name).map(\.id), identity = collectionIdentity(name) ?? name
-        if !delete && name != "Избранное" && !name.hasPrefix("device:") {
-            guard let session else { return }
-            enqueueEdit { [weak self] in
-                guard let self else { return }
-                for id in ids {
-                    guard self.session === session else { return }
+        guard !name.hasPrefix("device:"), let session else { return }
+        enqueueEdit { [weak self] in
+            guard let self, self.session === session else { return }
+            for id in ids {
+                guard self.session === session else { return }
+                if name == "Избранное" {
+                    try await session.changeAsync(.favorite(false), clipID: id)
+                } else {
                     try await session.clearCollectionAsync(identity, clipID: id) { self.session === session }
                 }
             }
-            return
-        }
-        enqueueEdit { [weak self] in
-            guard let self, let session = self.session else { return }
-            guard !name.hasPrefix("device:") else { return }
-            for id in ids { try await session.changeAsync(name == "Избранное" ? .favorite(false) : .collection(""), clipID: id) }
+            guard self.session === session else { return }
             if delete {
                 var candidate = self.collectionCatalog
                 try candidate.remove(identity, device: self.deviceID); try self.saveCatalog(candidate)
@@ -3411,7 +3452,10 @@ import UniformTypeIdentifiers
                         }
                     try await clearRemovedCollectionAssignments(in: session)
                     let sharedCollections = Set(try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false).colors.keys)
-                    let report = try await connection.synchronizeHistory(session, sharedCollections: sharedCollections)
+                    let report = try await connection.synchronizeHistory(session, sharedCollections: sharedCollections) { valid in
+                        guard self.session === session, valid() else { throw CancellationError() }
+                        await self.pruneHistoryAsync(session: session, permitted: valid)
+                    }
                     try Task.checkCancellation()
                     synchronizedRevision = revision
                     if showingSyncError { error = nil; showingSyncError = false }

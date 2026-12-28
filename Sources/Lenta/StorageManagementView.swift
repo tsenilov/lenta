@@ -4,7 +4,10 @@ import LentaCore
 struct StorageManagementView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    private enum Section { case history, duplicates, trash }
+    enum Section: Identifiable {
+        case history, duplicates, trash
+        var id: Self { self }
+    }
     @State private var section: Section
     @State private var groups: [HistoryStorage.DuplicateGroup]?
     @State private var selected = Set<UUID>()
@@ -13,9 +16,13 @@ struct StorageManagementView: View {
     @State private var confirmation: Action?
     @State private var preview: Clip?
 
-    init(model: AppModel, showTrash: Bool = false) {
+    init(model: AppModel, showTrash: Bool) {
+        self.init(model: model, section: showTrash ? .trash : .history)
+    }
+
+    init(model: AppModel, section: Section = .history) {
         self.model = model
-        _section = State(initialValue: showTrash ? .trash : .history)
+        _section = State(initialValue: section)
     }
 
     private enum Action {
@@ -44,7 +51,7 @@ struct StorageManagementView: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Picker("", selection: $section) {
+                Picker(L10n.tr("Управление диском"), selection: $section) {
                     Text(L10n.tr("Место на диске")).tag(Section.history)
                     Text(L10n.tr("Дубликаты")).tag(Section.duplicates)
                     Text(L10n.tr("Корзина")).tag(Section.trash)

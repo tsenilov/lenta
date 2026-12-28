@@ -84,6 +84,11 @@ final class QuickSearchViewTests: XCTestCase {
     @MainActor func testEscapeReturnsToPanelQueryAndSelection() async throws {
         _ = NSApplication.shared
         guard NSScreen.main != nil else { throw XCTSkip("WindowServer required") }
+        // A preceding window test may have restored the test runner to .prohibited.
+        // Match the activation policy of Lenta before asserting AppKit key status.
+        let previousPolicy = NSApp.activationPolicy()
+        defer { _ = NSApp.setActivationPolicy(previousPolicy) }
+        _ = NSApp.setActivationPolicy(.accessory)
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
@@ -96,6 +101,22 @@ final class QuickSearchViewTests: XCTestCase {
         model.query = "на завтра"
         let panel = ClipboardPanel(contentRect: NSRect(x: 60, y: 70, width: 990, height: 313),
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        // The command-line XCTest runner does not run NSApplication.run().
+        // Dispatch only AppKit window events, never physical input.
+        func waitForWindow(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !ready() && ContinuousClock.now < deadline {
+                for _ in 0..<32 {
+                    guard let event = NSApp.nextEvent(matching: .appKitDefined, until: .distantPast,
+                                                      inMode: .default, dequeue: true) else { break }
+                    NSApp.sendEvent(event)
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
         let host = NSHostingView(rootView: ClipboardView(model: model, panelState: panel.panelState, paste: { _,_ in XCTFail() },
             settings: {}, connectMac: {}, synchronize: {}, searchFocusChanged: { [weak panel] in panel?.searchFocused = $0 }))
         host.sizingOptions = []
@@ -127,11 +148,14 @@ final class QuickSearchViewTests: XCTestCase {
         XCTAssertFalse(panel.panelState.isVisible)
         let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === preview })
         defer { window.close() }
-        try await Task.sleep(for: .milliseconds(100))
+        try await waitForWindow { window.isKeyWindow }
+        XCTAssertTrue(window.isKeyWindow)
         window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
             charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitForWindow {
+            panel.isKeyWindow && panel.searchFocused && (panel.firstResponder as? NSTextView)?.selectedRange() == range
+        }
         XCTAssertTrue(panel.isKeyWindow)
         XCTAssertTrue(panel.panelState.isVisible)
         XCTAssertTrue(panel.searchFocused)

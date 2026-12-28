@@ -9,6 +9,13 @@ struct SettingsDestination: Identifiable, Equatable {
     let heading: String
     let label: String
     var row: String?
+    var reason: String?
+    var storageSection: StorageManagementView.Section? {
+        guard page == .data else { return nil }
+        if row == L10n.tr("Корзина") { return .trash }
+        if row == L10n.tr("Найти дубликаты") { return .duplicates }
+        return nil
+    }
     var id: String { page.rawValue + "/" + heading + "/" + (row ?? "") }
 
     struct Row: Hashable {
@@ -19,6 +26,7 @@ struct SettingsDestination: Identifiable, Equatable {
 
     // Keep the search result compact when the group repeats the page name.
     var context: String {
+        if let reason { return reason }
         let section = L10n.tr(page.rawValue)
         return heading == section || label == heading ? section : section + " · " + heading
     }
@@ -31,19 +39,22 @@ struct SettingsDestination: Identifiable, Equatable {
     // A synonym identifies a built-in control, even if the group also matches.
     private static let rowAliases: [String: [String]] = [
         "Запускать Lenta при входе в систему": ["автозапуск", "автозагрузка", "запуск при включении", L10n.tr("запуск при включении"), "login", "startup", "launch"],
-        "Записывать историю": ["пауза", "pause", "recording"],
-        "Сохранять повторные копии отдельно": ["дубликаты", L10n.tr("Дубликаты"), "duplicates"],
+        "Записывать историю": ["история", "запись", "пауза", "pause", "recording"],
+        "Сохранять повторные копии отдельно": ["повторы", "сохранять дубликаты", "keep duplicates"],
+        "Найти дубликаты": ["дубликаты", L10n.tr("Дубликаты"), "duplicates", "найти повторы"],
+        "Сбросить разрешение только Lenta": ["сброс"],
+        "По умолчанию": ["сброс прокрутки"],
         "Показывать левое меню": ["sidebar", "боковая панель"],
         "Открывать панель из угла экрана": ["активный угол", "горячий угол", L10n.tr("горячий угол"), "hot corner"],
         "Тема": ["оформление", "цвет", "theme"],
         "Язык интерфейса": ["language"],
-        "Общие настройки на всех Mac": ["синхронизация настроек", "shared settings"],
+        "Синхронизировать настройки": [L10n.tr("Общие настройки на всех Mac"), "Общие настройки на всех Mac", "синхронизация настроек", "shared settings"],
         "Синхронизировать сейчас": ["Повторить", L10n.tr("Повторить"), "retry"],
-        "Выйти из Google": ["отключить Google", "выйти из аккаунта", "sign out", "disconnect google", L10n.tr("Отключить") + " Google"],
+        "Выйти из Google": ["выход", "выход из Google", "выход из аккаунта", "отключить Google", "выйти из аккаунта", "sign out", "disconnect google", L10n.tr("Отключить") + " Google"],
         "Код группы": ["group code"],
         "Создать защищённую группу": ["create group"],
         "Подключиться к группе": ["join group"],
-        "Пропускать ключи и токены известных форматов": ["секреты", "secrets", "pem"],
+        "Пропускать ключи и токены известных форматов": ["защита", "безопасность", "защита истории", "секреты", "secrets", "pem"],
         "Ввести идентификаторы вручную": ["bundle id", "идентификатор приложения", L10n.tr("Ввести ID…")],
         "Находить текст внутри изображений": ["ocr", "распознавание", "фото", "screenshot"],
         "Показывать историю в Spotlight": ["спотлайт", "системный поиск", "spotlight"],
@@ -51,8 +62,9 @@ struct SettingsDestination: Identifiable, Equatable {
         "Реверс колеса мыши": ["инверсия", "направление", "reverse"],
         "Скорость колеса": ["speed", "скорость мыши", L10n.tr("скорость мыши"), "mouse speed"],
         "Плавная прокрутка колесом": ["smooth"],
-        "Хранить историю": ["срок хранения", "автоочистка", "сколько хранить", L10n.tr("сколько хранить"), "retention"],
-        "Место на диске и корзина…": ["корзина", "trash", "storage"],
+        "Хранить историю": ["история", "хранение истории", "срок хранения", "автоочистка", "сколько хранить", L10n.tr("сколько хранить"), "retention"],
+        "Место на диске и корзина…": ["storage"],
+        "Корзина": ["корзину", "удалённые карточки", "trash"],
         "Создать копию": [L10n.tr("Создать копию") + "…", "Полная резервная копия", L10n.tr("Полная резервная копия")],
         "Выгрузить в файл…": ["экспорт", "export"],
         "Восстановить из файла…": ["импорт", "восстановление", "import", "restore"],
@@ -88,7 +100,7 @@ struct SettingsDestination: Identifiable, Equatable {
     }
 
     private static let groups: [Group] = [
-        Group(.general, "Запуск и запись", ["Запускать Lenta при входе в систему", "Записывать историю",
+        Group(.general, "Запуск и запись", ["Запускать Lenta при входе в систему",
             "Сохранять повторные копии отдельно"]),
         Group(.general, "Автовставка", ["Разрешить автовставку…", "Проверить доступ", "Открыть разрешения macOS",
             "Диагностика доступа", "Копировать диагностику", "Показать Lenta в Finder"] +
@@ -106,9 +118,9 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.sync, "Защищённая синхронизация", ["Код группы", "Создать защищённую группу", "Подключиться к группе",
             "Включить защиту…", "Пригласить Mac", "Найти приглашение", "Завершить подключение", "Включить простой вход…",
             "Перейти на обычную синхронизацию…"],
-            ["Отозвать доступ", "Предложить сопряжение", "Код совпадает"].map { $0 + " " + L10n.tr($0) }.joined(separator: " ")
-                + " шифрование сопряжение protected sync encryption pairing revoke"),
-        Group(.sync, "Настройки", ["Общие настройки на всех Mac"]),
+            ["Подключение новых Mac", "Отозвать доступ", "Предложить сопряжение", "Код совпадает"].map { $0 + " " + L10n.tr($0) }.joined(separator: " ")
+                + " защита безопасность шифрование сопряжение protected sync encryption pairing revoke"),
+        Group(.sync, "Настройки", ["Синхронизировать настройки"]),
         Group(.sync, "Имя этого Mac", ["Сохранить имя Mac"], "название компьютера device name"),
         Group(.sync, "Папка Google Drive", ["Синхронизировать конкретную папку…", "Подключить с выбором папки…"], "folder"),
         Group(.privacy, "Запись истории", ["Записывать историю", "Пропускать ключи и токены известных форматов"]),
@@ -131,8 +143,8 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.keyboard, "В открытой ленте", ShortcutAction.allCases.filter { !$0.global }.map(\.titleKey),
               "горячие клавиши сочетания слоты поиск и просмотр вставка shortcuts hotkeys"),
         Group(.data, "Хранение на этом Mac", ["Хранить историю", "Лимит обычной истории", "Без лимита", "Бессрочно", "Сутки", "Неделю", "Месяц",
-            "Три месяца", "Год", "Обычные записи", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…"],
-            L10n.tr("Дубликаты") + " дубликаты лимит удаление duplicates"),
+            "Три месяца", "Год", "Обычные записи", "Очистить историю сейчас", "Управление диском", "Место на диске и корзина…",
+            "Корзина", "Найти дубликаты"], "лимит удаление"),
         Group(.data, "Архив истории", ["Каждый день на Google Drive", "Полная резервная копия", "Объединить с копией", "Восстановить из файла…",
             "Забыть сохранённый пароль копий", "Создать копию", "Копии на Google Drive…"], "экспорт импорт восстановление backup restore"),
         Group(.data, "Только настройки", ["Каждый день на Google Drive", "Создать копию сейчас", "Копии на Google Drive…",
@@ -196,7 +208,9 @@ struct SettingsDestination: Identifiable, Equatable {
                         guard seen.insert(row).inserted else { continue }
                         let label = ["Диагностика доступа", "Полная резервная копия", "Объединить с копией"].contains(match.key)
                             ? row : match.title
-                        hits.append(Self(page: group.page, heading: group.heading, label: label, row: row))
+                        let hit = Self(page: group.page, heading: group.heading, label: label, row: row)
+                        if !exact.isEmpty && hit.storageSection != nil { preferred.append(hit) }
+                        else { hits.append(hit) }
                     }
                 }
                 if seen.isEmpty {
@@ -228,13 +242,16 @@ struct SettingsFindField: View {
     @Binding var query: String
     var focused: FocusState<Bool>.Binding
     let manualOrder: Bool
+    let resolve: (SettingsDestination) -> SettingsDestination?
     let icon: (PreferencesView.Page) -> String
     let reveal: (SettingsDestination) -> Void
     @State private var cursor = 0
     @Environment(\.settingsTheme) private var theme
 
     var body: some View {
+        var seen = Set<String>()
         let results = SettingsDestination.results(query, manualOrder: manualOrder)
+            .compactMap(resolve).filter { seen.insert($0.id).inserted }
         HStack(spacing: 5) {
             Button { focused.wrappedValue = true } label: {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
