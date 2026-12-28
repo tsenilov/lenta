@@ -39,6 +39,7 @@ private actor SpeechDecoder {
     private var partialTask: Task<Void, Never>?
     private var partialText = ""
     private var pending: Task<Void, Never>?
+    private var recipientPID: pid_t?
     private var recipientMonitor: AnyCancellable?
     private var starting = false
     private var sessionTimer: Timer?
@@ -221,6 +222,7 @@ private actor SpeechDecoder {
         pending?.cancel()
         pending = nil
         starting = false
+        recipientPID = nil
         recipientMonitor = nil
         sessionTimer?.invalidate()
         sessionTimer = nil
@@ -273,10 +275,20 @@ private actor SpeechDecoder {
         busy = true
         starting = true
         let originalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        pending = Task { [self] in
-            let field = await DictationDestination.capture(expectedPID: originalPID ?? -1)
+        recipientPID = originalPID
+        if let originalPID {
+            recipientMonitor = NSWorkspace.shared.notificationCenter
+                .publisher(for: NSWorkspace.didActivateApplicationNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] notification in
+                    let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    if app?.processIdentifier != originalPID { self?.leaveRecipient() }
+                }
+        }
+        pending = Task {
+            let field = await DictationDestination.capture(expectedPID: recipientPID ?? -1)
             guard !Task.isCancelled, checkSession() else { return }
-            if field?.pid == originalPID { destination = field }
+            if field?.pid == recipientPID { destination = field }
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             guard !Task.isCancelled, checkSession() else { return }
             guard granted else { showError(L10n.tr("Нет доступа к микрофону.")); return }
@@ -284,15 +296,6 @@ private actor SpeechDecoder {
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
             starting = false
             recorder = audio
-            if let originalPID {
-                recipientMonitor = NSWorkspace.shared.notificationCenter
-                    .publisher(for: NSWorkspace.didActivateApplicationNotification)
-                    .receive(on: RunLoop.main)
-                    .sink { [weak self] notification in
-                        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                        if app?.processIdentifier != originalPID { self?.leaveRecipient() }
-                    }
-            }
             // A missed lock notification must also stop a silent recording.
             let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
                                  userInfo: nil, repeats: true)
@@ -300,7 +303,7 @@ private actor SpeechDecoder {
             sessionTimer = watchdog
             RunLoop.main.add(watchdog, forMode: .common)
             startPreview(audio)
-            if originalPID != NSWorkspace.shared.frontmostApplication?.processIdentifier { leaveRecipient() }
+            if !recipientIsActive { leaveRecipient() }
             indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
             let limit = Timer(timeInterval: 60, target: self, selector: #selector(limitReached(_:)), userInfo: nil, repeats: false)
             timer = limit
@@ -308,10 +311,16 @@ private actor SpeechDecoder {
         }
     }
 
+    private var recipientIsActive: Bool {
+        guard let recipientPID else { return false }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == recipientPID
+    }
+
     // A round trip through another app invalidates the old selection too.
     // Keep recording for manual recovery, but stop displaying words across apps.
     private func leaveRecipient() {
         guard recipientMonitor != nil else { return }
+        recipientPID = nil
         recipientMonitor = nil
         destination = nil
         if !status.isEmpty {
@@ -333,7 +342,8 @@ private actor SpeechDecoder {
                           let words = try await stream.push(samples, rate: rate) else { continue }
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
                     self.partialText = words
-                    if self.recipientMonitor != nil { self.hud.updateTranscript(words) }
+                    if self.recipientIsActive { self.hud.updateTranscript(words) }
+                    else { self.leaveRecipient() }
                 }
             } catch {
                 // A failed preview must not interrupt capture or final recognition.
@@ -342,7 +352,8 @@ private actor SpeechDecoder {
     }
 
     @objc private func checkRecordingSession(_ source: Timer) {
-        if sessionTimer === source { _ = checkSession() }
+        guard sessionTimer === source, checkSession() else { return }
+        if !recipientIsActive { leaveRecipient() }
     }
 
     @objc private func limitReached(_ source: Timer) {
@@ -357,6 +368,7 @@ private actor SpeechDecoder {
         partialTask = nil
         let (samples, rate) = recorder.stop()
         self.recorder = nil
+        if !recipientIsActive { leaveRecipient() }
         indicate(L10n.tr("Распознавание текста…") + " · Esc")
         pending = Task {
             let text = try? await decoder.recognize(samples, rate: rate)
@@ -409,10 +421,13 @@ private actor SpeechDecoder {
     }
 
     private func recover(_ text: String, title: String) {
-        let movedAway = recipientMonitor == nil
+        let originalPID = recipientPID
         stopForPrivacy()
         let w = makeTranscript(text, title: title)
-        if movedAway {
+        guard checkSession() else { return }
+        // AX requests and creating the editor can run before an activation
+        // notification gets delivered. Check the actual focus one last time.
+        if originalPID == nil || NSWorkspace.shared.frontmostApplication?.processIdentifier != originalPID {
             // Do not steal focus or reveal the draft in a different application.
             let key = useF5 ? "F5" : "⌃⌥D"
             showNotice(L10n.tr("Открыть текст · {0}", arguments: [key]))

@@ -24,6 +24,7 @@ struct DictationDestination {
     let pid: pid_t
     let field: AXUIElement
     private let initialSelection: CFRange?
+    private let selectedText: String?
     private let webEditor: Bool
 
     private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -101,8 +102,10 @@ struct DictationDestination {
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
             if let field = focused(in: pid) {
                 if eligible(field) {
-                    return Self(pid: pid, field: field, initialSelection: selection(of: field),
-                                webEditor: isWebEditor(field))
+                    let range = selection(of: field)
+                    let selected = range.flatMap { selectedFragment(field, range: $0) }
+                    return Self(pid: pid, field: field, initialSelection: range,
+                                selectedText: selected, webEditor: isWebEditor(field))
                 }
                 if let role = read(field, kAXRoleAttribute) as? String,
                    !["AXWebArea", kAXGroupRole, kAXWindowRole, kAXApplicationRole].contains(role) { return nil }
@@ -144,9 +147,27 @@ struct DictationDestination {
             .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
     }
 
+    // A different selection can have the same location and length. Keep only
+    // a bounded selection, never an entire document, for this recording.
+    private static func selectedFragment(_ field: AXUIElement, range: CFRange) -> String? {
+        guard (1...16_384).contains(range.length),
+              let value = read(field, kAXSelectedTextAttribute) as? String,
+              value.utf16.count == range.length else { return nil }
+        return value
+    }
+
+    static func sameSelection(_ original: CFRange, _ current: CFRange,
+                              before: String?, after: String?) -> Bool {
+        guard original.location == current.location, original.length == current.length else { return false }
+        if original.length == 0 { return true }
+        guard let before, let after, before.utf16.count == original.length else { return false }
+        return before.utf16.elementsEqual(after.utf16)
+    }
+
     private func unchanged(_ range: CFRange) -> Bool {
-        guard stillFocused, let now = Self.selection(of: field) else { return false }
-        return now.location == range.location && now.length == range.length
+        guard stillFocused, let now = Self.selection(of: field),
+              now.location == range.location, now.length == range.length else { return false }
+        return Self.sameSelection(range, now, before: selectedText, after: Self.selectedFragment(field, range: now))
     }
 
     // A single Unicode event pair targets only this process. No clipboard,

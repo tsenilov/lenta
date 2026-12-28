@@ -63,4 +63,16 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertFalse(DictationDestination.confirmed(before: false, after: false, caret: end, expectedEnd: 7))
         XCTAssertTrue(DictationDestination.confirmed(before: false, after: true, caret: nil, expectedEnd: 7))
     }
+
+    func testReplacingTheSelectionWithTextOfTheSameLengthInvalidatesDelivery() {
+        let span = CFRange(location: 2, length: 3)
+        let caret = CFRange(location: 2, length: 0)
+        XCTAssertTrue(DictationDestination.sameSelection(span, span, before: "кот", after: "кот"))
+        XCTAssertFalse(DictationDestination.sameSelection(span, span, before: "кот", after: "дом"))
+        XCTAssertFalse(DictationDestination.sameSelection(span, span, before: nil, after: nil))
+        XCTAssertFalse(DictationDestination.sameSelection(span, span, before: "кот", after: nil))
+        XCTAssertFalse(DictationDestination.sameSelection(span, caret, before: "кот", after: nil))
+        XCTAssertTrue(DictationDestination.sameSelection(caret, caret, before: nil, after: nil))
+        XCTAssertFalse(DictationDestination.sameSelection(caret, CFRange(location: 3, length: 0), before: nil, after: nil))
+    }
 }
