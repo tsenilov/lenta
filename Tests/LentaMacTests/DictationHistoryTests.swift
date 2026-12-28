@@ -65,4 +65,25 @@ import LentaCore
         XCTAssertTrue(model.library.visible.isEmpty)
         await model.prepareForTermination()
     }
+
+    func testDictationHistoryHonorsSecretFilterAndKeepsShortCodes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
+        let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication).processIdentifier
+        model.paused = false
+        model.excludedApps = ""
+        model.skipClipboardSecrets = true
+        let synthetic = "Bearer " + String(repeating: "Z", count: 32)
+        model.recordDictation(synthetic, pid: pid)
+        model.recordDictation("123456", pid: pid)
+        await model.waitForPendingEdits()
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["123456"])
+        model.skipClipboardSecrets = false
+        model.recordDictation(synthetic, pid: pid)
+        await model.waitForPendingEdits()
+        XCTAssertTrue(model.library.visible.contains { $0.content?.value.text == synthetic })
+        await model.prepareForTermination()
+    }
 }

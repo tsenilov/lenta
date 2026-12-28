@@ -2438,13 +2438,7 @@ import UniformTypeIdentifiers
               text.utf8.count <= OperationCodec.maximumTextBytes else {
             self.error = L10n.tr("Запись слишком большая: изображения и PDF — до 100 МБ, текст — до 2 МБ."); return
         }
-        var digest = SHA256()
-        for (index, item) in items.enumerated() {
-            if items.count > 1 { digest.update(data: Data("item:\(index)".utf8)) }
-            for key in item.representations.keys.sorted() { digest.update(data: Data(key.utf8)); digest.update(data: item.representations[key]!) }
-            if let rich = item.rtfd { digest.update(data: Data("rtfd".utf8)); digest.update(data: rich) }
-        }
-        let fingerprint = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        let fingerprint = ClipboardFingerprint.make(items)
         if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
             if change(.touch(Date()), clip: existing.id) { observedExternalCopy(existing.id) }
             return
@@ -2531,6 +2525,8 @@ import UniformTypeIdentifiers
             guard let bundle = target.bundleIdentifier, !bundle.isEmpty,
                   !exclusions.contains(bundle.lowercased()) else { return }
         }
+        let item = ClipItem(representations: ["public.utf8-plain-text": Data(text.utf8)], text: text)
+        guard !skipClipboardSecrets || !ClipboardSecretFilter.shouldSkip([item]) else { return }
         let insertedAt = Date()
         enqueueEdit { [weak self, captureGeneration] in
             guard let self else { return }
@@ -2539,7 +2535,6 @@ import UniformTypeIdentifiers
                     !Task.isCancelled && !self.paused && self.fatalError == nil
             }
             guard canSave() else { return }
-            let item = ClipItem(representations: ["public.utf8-plain-text": Data(text.utf8)], text: text)
             await self.saveCaptureAsync([item], source: target, unresolvedImages: 0,
                                         copiedAt: insertedAt, isDictation: true, canSave: canSave)
         }
@@ -2550,19 +2545,12 @@ import UniformTypeIdentifiers
         guard let first = items.first else { return }
         let plain = items.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
         let text = plain.isEmpty ? (first.fileName ?? (first.hasImage ? L10n.tr("Изображение") : "PDF")) : plain
-        guard items.reduce(0, { $0 + $1.byteCount }) <= OperationCodec.maximumRepresentationBytes,
+        let byteCount = items.reduce(0) { $0 + $1.byteCount }
+        guard byteCount <= OperationCodec.maximumRepresentationBytes,
               text.utf8.count <= OperationCodec.maximumTextBytes else {
             self.error = L10n.tr("Запись слишком большая: изображения и PDF — до 100 МБ, текст — до 2 МБ."); return
         }
-        let fingerprint = await Task.detached(priority: .userInitiated) {
-        var digest = SHA256()
-        for (index, item) in items.enumerated() {
-            if items.count > 1 { digest.update(data: Data("item:\(index)".utf8)) }
-            for key in item.representations.keys.sorted() { digest.update(data: Data(key.utf8)); digest.update(data: item.representations[key]!) }
-            if let rich = item.rtfd { digest.update(data: Data("rtfd".utf8)); digest.update(data: rich) }
-        }
-        return digest.finalize().map { String(format: "%02x", $0) }.joined()
-        }.value
+        let fingerprint = await ClipboardFingerprint.forCapture(items, byteCount: byteCount)
         guard canSave() else { return }
         if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
             if await changeAsync(.touch(copiedAt), clip: existing.id), !isDictation { observedExternalCopy(existing.id) }
