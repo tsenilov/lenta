@@ -71,12 +71,12 @@ If Lenta detects that the target window changed before a paste, the card stays o
 
 1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
 2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
-3. A preview beside the cursor or pointer shows up to two lines of your draft. Words can change as you speak. The field stays unchanged during recording.
+3. A preview beside the cursor or pointer shows up to two lines of your draft. Words can change as you speak. The field stays unchanged during recording. If you switch apps, Lenta hides the words and keeps recording. After stopping, press the dictation key once more to open your text. Until then the other app keeps focus.
 4. Press the same key again to finish. Recording stops automatically after one minute. Press **Esc** to cancel during recording or recognition. Pausing history leaves the microphone running during dictation.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
 
-**Manual paste.** If the field changes or Lenta cannot confirm insertion, the Dictation window opens. Check the field first to avoid pasting twice. Lenta won’t retry automatically. If needed, edit the text, choose **Copy** and paste with **⌘V**. If final recognition fails, you may still have a draft to review. Close the window before starting another recording.
+**Manual paste.** If the field changes or Lenta cannot confirm insertion, Lenta offers the text for manual insertion. Check the field first to avoid pasting twice. Lenta won’t retry automatically. If needed, edit the text, choose **Copy** and paste with **⌘V**. If final recognition fails, you may still have a draft to review. Close the window before starting another recording.
 
 **History.** After confirming insertion, Lenta saves the text subject to recording pauses, destination app exclusions, the [key and token filter](#9-pause-exclusions-and-retention) and duplicate settings. Saved cards sync like other text when sync is enabled. Audio stays on this Mac. Drafts stay out of history. If you choose **Copy**, normal clipboard rules apply.
 
@@ -532,7 +532,7 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 | Symptom | What to do |
 |---|---|
 | Card copies but does not paste | Check access for the target app in General settings, focus it, release shortcut keys or press ⌘V manually |
-| Dictation reopens the previous text | Close the Dictation window and press the microphone key again |
+| Dictation reopens the previous text | Close the transcript window and press the microphone key again |
 | A feature is missing | Compare the installed version in **Settings → Updates** with the version at the top of this guide |
 | Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |

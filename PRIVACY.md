@@ -185,7 +185,10 @@ For supported web editors, Lenta can send text input directly to the app.
 It does not press Return or change the clipboard. The destination app can
 save or sync the text independently.
 
-If insertion is unavailable or unconfirmed, Lenta opens an editable transcript.
+If insertion is unavailable or unconfirmed, Lenta keeps an editable transcript.
+Switching apps hides the live words and cancels automatic insertion. Recording
+continues until you stop or cancel it, or the time limit is reached. After
+stopping, press the dictation key again to reveal the transcript.
 Check the field before pasting manually. Drafts stay in memory while the editor
 is open. They do not enter history automatically.
 Choosing **Copy** puts the text on the system clipboard, where other apps can

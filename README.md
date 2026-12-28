@@ -38,7 +38,7 @@ Copied over a link you still need? Press <kbd>⌃⌘V</kbd>, type part of the ad
 
 ## Dictation
 
-In **Settings → Shortcuts → Dictation**, choose a language, enable speech recognition and wait for the model to download. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press <kbd>F5</kbd>. Allow microphone access on first use. Press the same key again to finish or <kbd>Esc</kbd> to cancel.
+In **Settings → Shortcuts → Dictation**, choose a language, enable speech recognition and wait for the model to download. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press <kbd>F5</kbd>. Allow microphone access on first use. A live draft appears near the cursor. Press the same key again to insert the result or <kbd>Esc</kbd> to cancel.
 
 Audio stays on your Mac. After confirming insertion, Lenta saves the text if history recording is active and the destination app is allowed. In 0.5.58 the key and token filter also applies. Saved cards can sync to other Macs. [Learn how to review the text and paste manually](docs/USER-GUIDE.md#dictation).
 
