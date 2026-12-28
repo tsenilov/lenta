@@ -18,7 +18,7 @@ private actor SpeechDecoder {
     }
 }
 
-@MainActor final class DictationController: NSObject, ObservableObject, NSWindowDelegate {
+@MainActor final class DictationController: NSObject, ObservableObject, NSWindowDelegate, NSTextViewDelegate {
     static let shared = DictationController(defaults: .standard)
     @Published private(set) var enabled = false
     @Published private(set) var busy = false
@@ -39,6 +39,7 @@ private actor SpeechDecoder {
     private var partialTask: Task<Void, Never>?
     private var partialText = ""
     private var pending: Task<Void, Never>?
+    private var recipientMonitor: AnyCancellable?
     private var starting = false
     private var sessionTimer: Timer?
     private var timer: Timer?
@@ -220,6 +221,7 @@ private actor SpeechDecoder {
         pending?.cancel()
         pending = nil
         starting = false
+        recipientMonitor = nil
         sessionTimer?.invalidate()
         sessionTimer = nil
         timer?.invalidate()
@@ -258,9 +260,11 @@ private actor SpeechDecoder {
         if recorder != nil { finish(); return }
         guard !busy else { return }
         if let result {
-            NSApp.activate()
-            if result.isMiniaturized { result.deminiaturize(nil) }
-            result.makeKeyAndOrderFront(nil)
+            pending?.cancel()
+            pending = nil
+            hud.close()
+            status = ""
+            showTranscript(result)
             return
         }
         stopForPrivacy()
@@ -269,7 +273,7 @@ private actor SpeechDecoder {
         busy = true
         starting = true
         let originalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        pending = Task {
+        pending = Task { [self] in
             let field = await DictationDestination.capture(expectedPID: originalPID ?? -1)
             guard !Task.isCancelled, checkSession() else { return }
             if field?.pid == originalPID { destination = field }
@@ -280,6 +284,15 @@ private actor SpeechDecoder {
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
             starting = false
             recorder = audio
+            if let originalPID {
+                recipientMonitor = NSWorkspace.shared.notificationCenter
+                    .publisher(for: NSWorkspace.didActivateApplicationNotification)
+                    .receive(on: RunLoop.main)
+                    .sink { [weak self] notification in
+                        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                        if app?.processIdentifier != originalPID { self?.leaveRecipient() }
+                    }
+            }
             // A missed lock notification must also stop a silent recording.
             let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
                                  userInfo: nil, repeats: true)
@@ -287,10 +300,23 @@ private actor SpeechDecoder {
             sessionTimer = watchdog
             RunLoop.main.add(watchdog, forMode: .common)
             startPreview(audio)
+            if originalPID != NSWorkspace.shared.frontmostApplication?.processIdentifier { leaveRecipient() }
             indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
             let limit = Timer(timeInterval: 60, target: self, selector: #selector(limitReached(_:)), userInfo: nil, repeats: false)
             timer = limit
             RunLoop.main.add(limit, forMode: .common)
+        }
+    }
+
+    // A round trip through another app invalidates the old selection too.
+    // Keep recording for manual recovery, but stop displaying words across apps.
+    private func leaveRecipient() {
+        guard recipientMonitor != nil else { return }
+        recipientMonitor = nil
+        destination = nil
+        if !status.isEmpty {
+            hud.close()
+            hud.show(recording: recorder != nil, field: nil, label: status)
         }
     }
 
@@ -307,7 +333,7 @@ private actor SpeechDecoder {
                           let words = try await stream.push(samples, rate: rate) else { continue }
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
                     self.partialText = words
-                    self.hud.updateTranscript(words)
+                    if self.recipientMonitor != nil { self.hud.updateTranscript(words) }
                 }
             } catch {
                 // A failed preview must not interrupt capture or final recognition.
@@ -338,15 +364,20 @@ private actor SpeechDecoder {
             guard let text, !text.isEmpty else {
                 let draft = partialText
                 if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
-                else { stopForPrivacy(); preview(draft) }
+                else { recover(draft, title: L10n.tr("Черновик диктовки")) }
                 return
             }
             let target = destination
-            let inserted = await target?.insert(text, sessionActive: checkSession) == true
+            let inserted = await target?.insert(text, sessionActive: {
+                self.destination != nil && self.checkSession()
+            }) == true
             guard !Task.isCancelled, checkSession() else { return }
-            if inserted, let target { onInsert?(text, target.pid) }
-            stopForPrivacy()
-            if !inserted { preview(text) }
+            if inserted, let target {
+                onInsert?(text, target.pid)
+                stopForPrivacy()
+            } else {
+                recover(text, title: target == nil ? L10n.tr("Текст для вставки") : L10n.tr("Проверьте вставку"))
+            }
         }
     }
 
@@ -357,11 +388,17 @@ private actor SpeechDecoder {
 
     private func showError(_ message: String) {
         stopForPrivacy()
+        showNotice(message)
+    }
+
+    private func showNotice(_ message: String) {
         indicate(message)
         pending = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
             hud.close()
+            status = ""
+            pending = nil
         }
     }
 
@@ -371,14 +408,26 @@ private actor SpeechDecoder {
         result = nil
     }
 
-    private func preview(_ text: String) {
-        let w = makeTranscript(text)
+    private func recover(_ text: String, title: String) {
+        let movedAway = recipientMonitor == nil
+        stopForPrivacy()
+        let w = makeTranscript(text, title: title)
+        if movedAway {
+            // Do not steal focus or reveal the draft in a different application.
+            let key = useF5 ? "F5" : "⌃⌥D"
+            showNotice(L10n.tr("Открыть текст · {0}", arguments: [key]))
+        } else {
+            showTranscript(w)
+        }
+    }
+
+    private func showTranscript(_ w: NSWindow) {
         NSApp.activate(ignoringOtherApps: true)
+        if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil)
         w.orderFrontRegardless()
         if let editor = (w.contentView as? NSScrollView)?.documentView as? NSTextView {
             w.makeFirstResponder(editor)
-            editor.selectAll(nil)
         }
     }
 
@@ -390,20 +439,31 @@ private actor SpeechDecoder {
         editor.copy(nil)
     }
 
-    func makeTranscript(_ text: String) -> NSWindow {
+    func textDidChange(_ notification: Notification) {
+        guard let editor = notification.object as? NSTextView, let window = result,
+              editor.window === window,
+              let copy = window.titlebarAccessoryViewControllers.first?.view as? NSButton else { return }
+        copy.isEnabled = !editor.string.isEmpty
+    }
+
+    func makeTranscript(_ text: String, title: String = L10n.tr("Текст для вставки")) -> NSWindow {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 180),
                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.isRestorable = false
         w.isExcludedFromWindowsMenu = true
-        w.title = L10n.tr("Диктовка")
-        w.contentMinSize = NSSize(width: 340, height: 110)
+        w.title = title
         w.level = .floating
         w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         w.sharingType = .none
         let copy = NSButton(title: L10n.tr("Скопировать"), target: self, action: #selector(copyTranscript(_:)))
         copy.bezelStyle = .accessoryBarAction
         copy.sizeToFit()
+        copy.isEnabled = !text.isEmpty
+        let titleWidth = (title as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13)]).width
+        let width = min(560, max(340, ceil(titleWidth) + 2 * max(72, copy.frame.width) + 28))
+        w.contentMinSize = NSSize(width: width, height: 110)
+        if width > 440 { w.setContentSize(NSSize(width: width, height: 180)) }
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .right
         accessory.view = copy
@@ -417,6 +477,9 @@ private actor SpeechDecoder {
             view.isAutomaticTextReplacementEnabled = false
             view.isAutomaticSpellingCorrectionEnabled = false
             view.string = text
+            view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            view.setAccessibilityLabel(L10n.tr("Диктовка"))
+            view.delegate = self
         }
         w.contentView = scroll
         w.center()

@@ -55,7 +55,14 @@ import XCTest
         XCTAssertTrue(editor.isEditable)
         XCTAssertFalse(editor.isRichText)
         XCTAssertTrue(editor.allowsUndo)
+        XCTAssertFalse((editor.accessibilityLabel() ?? "").isEmpty)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 9, length: 0))
+        editor.string = ""
+        editor.didChangeText()
+        XCTAssertFalse(copy.isEnabled)
         editor.string = "manual edit"
+        editor.didChangeText()
+        XCTAssertTrue(copy.isEnabled)
         controller.stopForPrivacy()
         controller.resumeLocalPreparation(session: unlocked)
         XCTAssertFalse(window.isVisible)
