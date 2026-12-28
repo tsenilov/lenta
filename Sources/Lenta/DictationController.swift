@@ -4,46 +4,6 @@ import Carbon
 import Combine
 import LentaCore
 
-struct DictationDestination {
-    static func permitsInsertion(role: String, subrole: String?, result: AXError, secureInput: Bool) -> Bool {
-        guard !secureInput, [kAXTextAreaRole, kAXTextFieldRole].contains(role) else { return false }
-        switch result {
-        case .success:
-            // Unknown subroles may represent custom password inputs.
-            return subrole == kAXSearchFieldSubrole
-        case .noValue:
-            return subrole == nil
-        case .attributeUnsupported:
-            return role == kAXTextAreaRole && subrole == nil
-        default:
-            return false
-        }
-    }
-
-    let pid: pid_t
-    let field: AXUIElement
-
-    static func current() -> Self? {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        let field = value as! AXUIElement
-        var role: CFTypeRef?, subrole: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
-              let role = role as? String else { return nil }
-        let result = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        guard permitsInsertion(role: role, subrole: subrole as? String, result: result, secureInput: IsSecureEventInputEnabled()) else { return nil }
-        return Self(pid: pid, field: field)
-    }
-
-    func insert(_ text: String) -> Bool {
-        guard let current = Self.current(), current.pid == pid, CFEqual(current.field, field), !IsSecureEventInputEnabled() else { return false }
-        return AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success
-    }
-}
-
 private actor SpeechDecoder {
     private let core: DictationEngine
     init(model: URL, vad: URL, language: String) throws {
@@ -76,7 +36,11 @@ private actor SpeechDecoder {
     private var recorder: DictationRecorder?
     private var pending: Task<Void, Never>?
     private var timer: Timer?
-    private var panel: NSPanel?
+    private let hud = DictationHUD()
+    private let microphone = DictationKeyLease()
+    private var extraF5: HotKey?
+    @Published private(set) var keyUnavailable = false
+    var onInsert: ((String, pid_t) -> Void)?
     private var result: NSWindow?
 
     static func defaultLanguage(for language: L10n.Language) -> String {
@@ -95,7 +59,7 @@ private actor SpeechDecoder {
         } else {
             language = Self.defaultLanguage(for: L10n.language)
         }
-        useF5 = defaults.bool(forKey: "dictation.useF5")
+        useF5 = defaults.object(forKey: "dictation.useF5") as? Bool ?? true
         escape.action = { [weak self] in self?.stopForPrivacy() }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(privacy(_:)), name: name, object: nil)
@@ -132,12 +96,35 @@ private actor SpeechDecoder {
     }
 
     private func register(_ f5: Bool) throws {
-        // Keep the old registration alive until the replacement succeeds.
+        if f5, let existing = extraF5 {
+            trigger?.unregister()
+            trigger = existing
+            extraF5 = nil
+            return
+        }
         let key = HotKey(id: f5 ? 8 : 6)
         key.action = { [weak self] in self?.toggle() }
         try key.register(Self.binding(f5))
-        trigger?.unregister()
+        if !f5 { extraF5 = trigger }
         trigger = key
+    }
+
+    private func enableMicrophoneKey() {
+        guard enabled, Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) else { return }
+        if !useF5 && extraF5 == nil {
+            let f5 = HotKey(id: 8)
+            f5.action = { [weak self] in self?.toggle() }
+            do { try f5.register(Self.binding(true)) } catch { keyUnavailable = true; return }
+            extraF5 = f5
+        }
+        microphone.start { [weak self] success in
+            guard let self else { return }
+            self.keyUnavailable = !success
+            if !success {
+                self.extraF5?.unregister()
+                self.extraF5 = nil
+            }
+        }
     }
 
     static func binding(_ f5: Bool) -> KeyBinding {
@@ -152,6 +139,7 @@ private actor SpeechDecoder {
         }
         useF5 = value
         defaults.set(value, forKey: "dictation.useF5")
+        if enabled { enableMicrophoneKey() }
         status = ""
     }
 
@@ -181,6 +169,7 @@ private actor SpeechDecoder {
                 decoder = next
                 language = code
                 enabled = true
+                enableMicrophoneKey()
                 defaults.set(code, forKey: "dictation.language")
                 defaults.set(true, forKey: "dictation.enabled")
                 status = ""
@@ -190,9 +179,13 @@ private actor SpeechDecoder {
         }
     }
 
-    @objc private func privacy(_ notification: Notification) { stopForPrivacy() }
+    @objc private func privacy(_ notification: Notification) {
+        microphone.stop()
+        stopForPrivacy()
+    }
 
     @objc private func wake(_ notification: Notification) {
+        enableMicrophoneKey()
         resumeLocalPreparation(session: CGSessionCopyCurrentDictionary() as? [String: Any])
     }
 
@@ -203,6 +196,10 @@ private actor SpeechDecoder {
     }
 
     func shutdown() {
+        microphone.stop()
+        extraF5?.unregister()
+        extraF5 = nil
+        keyUnavailable = false
         restoringLanguage = nil
         stopForPrivacy()
         result?.close()
@@ -222,8 +219,7 @@ private actor SpeechDecoder {
         recorder = nil
         destination = nil
         escape.unregister()
-        panel?.close()
-        panel = nil
+        hud.close()
         // Preserve manual edits in memory. Only the next explicit shortcut
         // may show this window again, after checking the active session.
         result?.orderOut(nil)
@@ -266,7 +262,7 @@ private actor SpeechDecoder {
             let audio = DictationRecorder()
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
             recorder = audio
-            indicate("🔴 " + L10n.tr("Идёт запись") + (useF5 ? " · F5" : " · ⌃⌥D") + " · Esc")
+            indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
             let limit = Timer(timeInterval: 60, target: self, selector: #selector(limitReached(_:)), userInfo: nil, repeats: false)
             timer = limit
             RunLoop.main.add(limit, forMode: .common)
@@ -288,32 +284,17 @@ private actor SpeechDecoder {
             let text = try? await decoder.recognize(samples, rate: rate)
             guard !Task.isCancelled, checkSession() else { return }
             guard let text, !text.isEmpty else { showError(L10n.tr("Не удалось распознать речь.")); return }
-            let inserted = destination?.insert(text) == true
+            let target = destination
+            let inserted = target?.insert(text) == true
+            if inserted, let target { onInsert?(text, target.pid) }
             stopForPrivacy()
             if !inserted { preview(text) }
         }
     }
 
-    private func indicate(_ message: String) {
+    private func indicate(_ message: String, recording: Bool = false) {
         status = message
-        panel?.close()
-        let label = NSTextField(labelWithString: message)
-        label.font = .systemFont(ofSize: 14, weight: .medium)
-        label.sizeToFit()
-        label.setFrameOrigin(NSPoint(x: 18, y: 12))
-        let rect = NSRect(x: 0, y: 0, width: label.frame.width + 36, height: label.frame.height + 24)
-        let hud = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        hud.isReleasedWhenClosed = false
-        hud.level = .floating
-        hud.hidesOnDeactivate = false
-        hud.ignoresMouseEvents = true
-        hud.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        hud.contentView?.addSubview(label)
-        if let screen = NSScreen.main?.visibleFrame {
-            hud.setFrameOrigin(NSPoint(x: screen.midX - rect.width / 2, y: screen.minY + 36))
-        }
-        panel = hud
-        hud.orderFrontRegardless()
+        hud.show(recording: recording, field: destination?.field, label: message)
     }
 
     private func showError(_ message: String) {
@@ -322,8 +303,7 @@ private actor SpeechDecoder {
         pending = Task {
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard !Task.isCancelled else { return }
-            panel?.close()
-            panel = nil
+            hud.close()
         }
     }
 

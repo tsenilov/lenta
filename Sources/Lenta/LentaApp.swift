@@ -10,6 +10,12 @@ import ServiceManagement
 
 @main @MainActor enum LentaApp {
     static func main() {
+        #if LENTA_DICTATION
+        if CommandLine.arguments == [CommandLine.arguments[0], "--dictation-key"] {
+            DictationKeyHelper.run()
+            return
+        }
+        #endif
         // An isolated recognizer. Never initialize application state in this process.
         if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--local-fast-ocr" {
             Task.detached { await LocalOCR.runFastHelper() }
@@ -491,7 +497,11 @@ final class ClipboardPanel: NSPanel {
         do { try model.shortcuts.validateGlobals?(Dictionary(uniqueKeysWithValues: ShortcutAction.allCases.filter(\.global).map { ($0, model.shortcuts.binding($0)) })) }
         catch { model.error = error.localizedDescription }
         #if LENTA_DICTATION
-        if Self.smokeOutput == nil { _ = DictationController.shared }
+        if Self.smokeOutput == nil {
+            DictationController.shared.onInsert = { [weak self] text, pid in
+                self?.model.recordDictation(text, pid: pid)
+            }
+        }
         #endif
         localKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, self.panel.attachedSheet == nil, event.window === self.panel else { return event }

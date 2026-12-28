@@ -2521,7 +2521,32 @@ import UniformTypeIdentifiers
             }
         }
     }
-    private func saveCaptureAsync(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int, copiedAt: Date, canSave: () -> Bool) async {
+
+    func recordDictation(_ text: String, pid: pid_t) {
+        guard !paused, fatalError == nil, let session,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let target = NSRunningApplication(processIdentifier: pid), !target.isTerminated else { return }
+        let exclusions = ClipboardSourceGate.exclusions(excludedApps)
+        if !exclusions.isEmpty {
+            guard let bundle = target.bundleIdentifier, !bundle.isEmpty,
+                  !exclusions.contains(bundle.lowercased()) else { return }
+        }
+        let insertedAt = Date()
+        enqueueEdit { [weak self, captureGeneration] in
+            guard let self else { return }
+            let canSave = {
+                self.captureGeneration == captureGeneration && self.session === session &&
+                    !Task.isCancelled && !self.paused && self.fatalError == nil
+            }
+            guard canSave() else { return }
+            let item = ClipItem(representations: ["public.utf8-plain-text": Data(text.utf8)], text: text)
+            await self.saveCaptureAsync([item], source: target, unresolvedImages: 0,
+                                        copiedAt: insertedAt, isDictation: true, canSave: canSave)
+        }
+    }
+
+    private func saveCaptureAsync(_ items: [ClipItem], source: NSRunningApplication?, unresolvedImages: Int, copiedAt: Date,
+                                  isDictation: Bool = false, canSave: () -> Bool) async {
         guard let first = items.first else { return }
         let plain = items.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
         let text = plain.isEmpty ? (first.fileName ?? (first.hasImage ? L10n.tr("Изображение") : "PDF")) : plain
@@ -2540,16 +2565,16 @@ import UniformTypeIdentifiers
         }.value
         guard canSave() else { return }
         if !keepDuplicates, let existing = session?.duplicate(fingerprint: fingerprint) {
-            if await changeAsync(.touch(copiedAt), clip: existing.id) { observedExternalCopy(existing.id) }
+            if await changeAsync(.touch(copiedAt), clip: existing.id), !isDictation { observedExternalCopy(existing.id) }
             return
         }
-        let kind = Self.captureKind(first, text: text)
+        let kind: ClipKind = isDictation ? .text : Self.captureKind(first, text: text)
         let clip = ClipContent(kind: kind, text: text, source: source?.localizedName ?? L10n.tr("Приложение"),
             deviceName: deviceName, copiedAt: copiedAt, fingerprint: fingerprint, representations: first.representations, sourceBundleID: source?.bundleIdentifier,
             additionalItems: items.count > 1 ? Array(items.dropFirst()) : nil, rtfd: first.rtfd, fileName: first.fileName,
             unresolvedImages: unresolvedImages > 0 ? unresolvedImages : nil)
         let id = UUID()
-        if await changeAsync(.insert(clip), clip: id) { observedExternalCopy(id) }
+        if await changeAsync(.insert(clip), clip: id), !isDictation { observedExternalCopy(id) }
     }
 
     @discardableResult func copy(_ clip: Clip, plain: Bool = false, background: Bool = false) -> Bool { copyRecords([clip], plain: plain, background: background) }

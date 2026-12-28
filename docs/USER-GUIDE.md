@@ -154,7 +154,11 @@ Right-click a card and choose **Rename…** to give it a searchable title of up 
 
 ### Dictation
 
-Choose a language and turn on local speech recognition in the keyboard settings. Lenta downloads the model on first use. Press ⌃⌥D, allow microphone access and speak. Press the shortcut again to insert text, or Esc to cancel. Recording stops after one minute. To use the microphone key, choose F5 and hold Fn if required. Lenta leaves system dictation settings unchanged.
+Enable local speech recognition in Settings → Shortcuts and choose a language. Once the model downloads, press the microphone key without Fn. Allow microphone access on first use. The Lenta icon appears beside the insertion point. Press again to insert or Esc to cancel. Recording stops after one minute.
+
+If focus changes or the field is unavailable, Lenta opens a preview. Successful insertion adds the text to history, respecting pause, app exclusions and duplicate settings. The card syncs like any other text. Audio stays on the Mac. The clipboard stays unchanged.
+
+While dictation is on, Lenta temporarily maps the microphone key on compatible Apple keyboards to F5. Turning dictation off or quitting Lenta releases the mapping. Custom mappings take priority. If the key is unavailable, choose ⌃⌥D.
 
 If insertion is unavailable or focus changes, an editor opens. Audio is processed locally. Lenta does not automatically add the transcript to clipboard history.
 

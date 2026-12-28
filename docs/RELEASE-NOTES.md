@@ -1,8 +1,7 @@
-Lenta 0.5.56 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.57 · macOS 14+ · Apple Silicon and Intel
 
-• Local dictation is off by default. Choose a language and enable it in Settings → Shortcuts.
-• Press ⌃⌥D to start and again to finish. Esc cancels. You can choose F5, which may require Fn on your keyboard.
-• If the target field changes or insertion is unavailable, the transcript opens for editing.
-• Enabling dictation downloads a language pack. Lenta processes audio locally without saving or uploading the recording.
+• With dictation enabled, press the microphone key without Fn on a compatible Apple keyboard. Press again to finish or Esc to cancel.
+• A Lenta badge beside the insertion point shows recording and recognition.
+• Lenta inserts the result into the original field and saves it to history, respecting pause and app exclusions. Switching fields opens a preview.
 
-Allow microphone access the first time you dictate.
+Audio stays on your Mac. When sync is enabled, text cards are available on your connected devices.

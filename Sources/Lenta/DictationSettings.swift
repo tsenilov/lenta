@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor struct DictationSettings: View {
     @ObservedObject private var speech = DictationController.shared
-    private let help = L10n.tr("Для начала и окончания записи нажмите выбранные клавиши. Esc отменяет запись. Для F5 может потребоваться Fn. При включении загрузится языковой пакет. Аудио остаётся на Mac.")
+    private let help = L10n.tr("Клавиша микрофона запускает и завершает диктовку Ленты. Esc отменяет запись. Вставленный текст попадает в историю, если запись разрешена.")
 
     static func name(_ code: String) -> String {
         let locale = Locale(identifier: L10n.language.rawValue)
@@ -43,12 +43,15 @@ import SwiftUI
             }
             choice(L10n.tr("Клавиши диктовки")) {
                 Picker(L10n.tr("Клавиши диктовки"), selection: Binding(get: { speech.useF5 }, set: speech.setUseF5)) {
-                    Text("⌃⌥D").tag(false)
-                    Text("F5").tag(true)
+                    Text(L10n.tr("Микрофон") + " · ⌃⌥D").tag(false)
+                    Text(L10n.tr("Микрофон") + " · F5").tag(true)
                 }
             }
             if !speech.status.isEmpty {
                 Text(speech.status).font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else if speech.keyUnavailable {
+                Text(L10n.tr("Клавиша микрофона недоступна. Используйте {0}.", arguments: [speech.useF5 ? "F5" : "⌃⌥D"]))
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
