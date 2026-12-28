@@ -113,11 +113,15 @@ enum QuickSearch {
         var secondary = alternate.flatMap {
             HistorySearchIndex.CandidateFilter(query: $0.query, rule: $0.ruleQuery)
         }
-        for (index, clip) in records.enumerated() {
+        // Avoid copying every large Clip through EnumeratedSequence, and bind
+        // the OCR lookup once to this scan's immutable snapshot.
+        let recognized = search.recognizedText
+        for index in records.indices {
             if index.isMultiple(of: 32), Task.isCancelled { return ([], nil) }
+            let clip = records[index]
             guard scope.contains(clip, filter: filter, now: now) else { continue }
             let allowed = cache.permits(clip, at: index, primary: primary, alternate: secondary,
-                                        recognized: search.recognizedText)
+                                        recognized: recognized)
             if allowed.primary && search.matches(clip) {
                 result.append(clip)
                 if result.count == limit { break }

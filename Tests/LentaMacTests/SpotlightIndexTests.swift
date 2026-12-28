@@ -191,6 +191,23 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertTrue(ocr.text.contains("secret"))
     }
 
+    func testUnicodeAndNULAroundLinksInTextTitleAndOCR() throws {
+        var replica = Replica(device: "local")
+        let id = UUID()
+        let url = "https://alice:secret@example.org/path?query#fragment"
+        let lead = "е\u{308} / 例：👩‍💻"
+        let body = lead + "\0" + url
+        let title = "A\u{301}\0" + url
+        let ocr = LocalTextIndex.Entry(fingerprint: "fp", text: "👁️ " + url, formatVersion: 2)
+        replica.make(.insert(ClipContent(kind: .text, text: body, source: "fixture",
+                                         deviceName: "local", fingerprint: "fp")), clipID: id)
+        replica.make(.title(title), clipID: id)
+        let clip = try XCTUnwrap(replica.clips[id])
+        let record = try XCTUnwrap(SpotlightRecord(clip, recognized: ocr))
+        XCTAssertEqual(record.title, "A\u{301} https://example.org/path")
+        XCTAssertEqual(record.text, lead + " https://example.org/path\n👁️ https://example.org/path")
+    }
+
     func testIncompleteAuthorityAtScanBoundaryIsOmitted() throws {
         var replica = Replica(device: "local")
         let id = UUID()

@@ -65,13 +65,20 @@ struct SpotlightRecord: Equatable, Sendable {
     // apostrophes, commas and parentheses) inside the candidate until parsed.
     private static let links = try! NSRegularExpression(pattern: #"(?i)https?://[^\s<>"`«»“”]*"#)
 
+    // A missing ASCII byte rules out the corresponding token. Fall back to
+    // the original Unicode checks for strings without contiguous UTF-8.
+    private static func mayContain(_ byte: UInt8, in value: String) -> Bool {
+        value.utf8.withContiguousStorageIfAvailable { $0.contains(byte) } ?? true
+    }
+
     private static func redacted(_ value: String) -> String {
         // Inspect beyond the output budget. If the end of the token is
         // unknown, even an apparent host could still be a username.
         let limit = 16 * 1024
         let truncated = value.utf8.count > limit
         let bounded = truncated ? utf8Prefix(value, bytes: limit) : value
-        guard bounded.contains("://") else { return bounded }
+        guard mayContain(UInt8(ascii: "/"), in: bounded),
+              mayContain(UInt8(ascii: ":"), in: bounded), bounded.contains("://") else { return bounded }
         let sample = bounded as NSString
         var output = ""
         var offset = 0
@@ -116,8 +123,9 @@ struct SpotlightRecord: Equatable, Sendable {
     }
 
     private static func prefix(_ value: String, bytes: Int) -> String {
-        utf8Prefix(value, bytes: bytes).replacingOccurrences(of: "\0", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let bounded = utf8Prefix(value, bytes: bytes)
+        let clean = mayContain(0, in: bounded) ? bounded.replacingOccurrences(of: "\0", with: " ") : bounded
+        return clean.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
