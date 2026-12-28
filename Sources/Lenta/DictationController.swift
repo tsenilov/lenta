@@ -10,6 +10,8 @@ private actor SpeechDecoder {
         core = try DictationEngine(model: model, vad: vad, language: language)
     }
 
+    func makeStream() throws -> DictationStream { try core.makeStream() }
+
     func recognize(_ samples: [Float], rate: Double) throws -> String {
         try Task.checkCancellation()
         return try core.transcribe(DictationRecorder.convert(samples, rate: rate))
@@ -34,7 +36,11 @@ private actor SpeechDecoder {
     private var decoder: SpeechDecoder?
     private var destination: DictationDestination?
     private var recorder: DictationRecorder?
+    private var partialTask: Task<Void, Never>?
+    private var partialText = ""
     private var pending: Task<Void, Never>?
+    private var starting = false
+    private var sessionTimer: Timer?
     private var timer: Timer?
     private let hud = DictationHUD()
     private let microphone = DictationKeyLease()
@@ -213,8 +219,14 @@ private actor SpeechDecoder {
     func stopForPrivacy() {
         pending?.cancel()
         pending = nil
+        starting = false
+        sessionTimer?.invalidate()
+        sessionTimer = nil
         timer?.invalidate()
         timer = nil
+        partialTask?.cancel()
+        partialTask = nil
+        partialText = ""
         _ = recorder?.stop()
         recorder = nil
         destination = nil
@@ -242,6 +254,7 @@ private actor SpeechDecoder {
 
     private func toggle() {
         guard enabled, checkSession() else { return }
+        if starting { stopForPrivacy(); return }
         if recorder != nil { finish(); return }
         guard !busy else { return }
         if let result {
@@ -253,20 +266,57 @@ private actor SpeechDecoder {
         stopForPrivacy()
         do { try escape.register(KeyBinding(code: UInt16(kVK_Escape), modifiers: 0, key: "Esc")) }
         catch { showError(error.localizedDescription); return }
-        destination = DictationDestination.current()
         busy = true
+        starting = true
+        let originalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         pending = Task {
+            let field = await DictationDestination.capture(expectedPID: originalPID ?? -1)
+            guard !Task.isCancelled, checkSession() else { return }
+            if field?.pid == originalPID { destination = field }
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             guard !Task.isCancelled, checkSession() else { return }
             guard granted else { showError(L10n.tr("Нет доступа к микрофону.")); return }
             let audio = DictationRecorder()
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
+            starting = false
             recorder = audio
+            // A missed lock notification must also stop a silent recording.
+            let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
+                                 userInfo: nil, repeats: true)
+            watchdog.tolerance = 0.1
+            sessionTimer = watchdog
+            RunLoop.main.add(watchdog, forMode: .common)
+            startPreview(audio)
             indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
             let limit = Timer(timeInterval: 60, target: self, selector: #selector(limitReached(_:)), userInfo: nil, repeats: false)
             timer = limit
             RunLoop.main.add(limit, forMode: .common)
         }
+    }
+
+    private func startPreview(_ audio: DictationRecorder) {
+        guard let decoder else { return }
+        partialTask = Task { [weak self] in
+            do {
+                let stream = try await decoder.makeStream()
+                var next = ContinuousClock.now.advanced(by: .milliseconds(100))
+                while !Task.isCancelled {
+                    try await Task.sleep(until: next, clock: .continuous)
+                    next = .now.advanced(by: .milliseconds(100))
+                    guard let (samples, rate) = audio.takePreview(),
+                          let words = try await stream.push(samples, rate: rate) else { continue }
+                    guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
+                    self.partialText = words
+                    self.hud.updateTranscript(words)
+                }
+            } catch {
+                // A failed preview must not interrupt capture or final recognition.
+            }
+        }
+    }
+
+    @objc private func checkRecordingSession(_ source: Timer) {
+        if sessionTimer === source { _ = checkSession() }
     }
 
     @objc private func limitReached(_ source: Timer) {
@@ -277,15 +327,23 @@ private actor SpeechDecoder {
         guard checkSession(), let recorder, let decoder else { return }
         timer?.invalidate()
         timer = nil
+        partialTask?.cancel()
+        partialTask = nil
         let (samples, rate) = recorder.stop()
         self.recorder = nil
         indicate(L10n.tr("Распознавание текста…") + " · Esc")
         pending = Task {
             let text = try? await decoder.recognize(samples, rate: rate)
             guard !Task.isCancelled, checkSession() else { return }
-            guard let text, !text.isEmpty else { showError(L10n.tr("Не удалось распознать речь.")); return }
+            guard let text, !text.isEmpty else {
+                let draft = partialText
+                if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
+                else { stopForPrivacy(); preview(draft) }
+                return
+            }
             let target = destination
-            let inserted = target?.insert(text) == true
+            let inserted = await target?.insert(text, sessionActive: checkSession) == true
+            guard !Task.isCancelled, checkSession() else { return }
             if inserted, let target { onInsert?(text, target.pid) }
             stopForPrivacy()
             if !inserted { preview(text) }
@@ -315,8 +373,21 @@ private actor SpeechDecoder {
 
     private func preview(_ text: String) {
         let w = makeTranscript(text)
-        NSApp.activate()
+        NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
+        w.orderFrontRegardless()
+        if let editor = (w.contentView as? NSScrollView)?.documentView as? NSTextView {
+            w.makeFirstResponder(editor)
+            editor.selectAll(nil)
+        }
+    }
+
+    @objc private func copyTranscript(_ sender: NSButton) {
+        guard checkSession(), let window = result, sender.window === window,
+              let editor = (window.contentView as? NSScrollView)?.documentView as? NSTextView,
+              !editor.string.isEmpty else { return }
+        editor.selectAll(nil)
+        editor.copy(nil)
     }
 
     func makeTranscript(_ text: String) -> NSWindow {
@@ -326,9 +397,23 @@ private actor SpeechDecoder {
         w.isRestorable = false
         w.isExcludedFromWindowsMenu = true
         w.title = L10n.tr("Диктовка")
+        w.contentMinSize = NSSize(width: 340, height: 110)
+        w.level = .floating
+        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        w.sharingType = .none
+        let copy = NSButton(title: L10n.tr("Скопировать"), target: self, action: #selector(copyTranscript(_:)))
+        copy.bezelStyle = .accessoryBarAction
+        copy.sizeToFit()
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        accessory.view = copy
+        w.addTitlebarAccessoryViewController(accessory)
         let scroll = NSTextView.scrollableTextView()
         if let view = scroll.documentView as? NSTextView {
             view.isRichText = false
+            view.font = .systemFont(ofSize: 15)
+            view.textContainerInset = NSSize(width: 14, height: 16)
+            view.allowsUndo = true
             view.isAutomaticTextReplacementEnabled = false
             view.isAutomaticSpellingCorrectionEnabled = false
             view.string = text

@@ -2,13 +2,9 @@
 import CTinyASR
 import Foundation
 
-/// Confine each instance to one serial background queue.
-final class DictationEngine {
-    private struct Word: Decodable {
-        let text: String
-        let join: Bool?
-    }
-
+/// TinyASR models are immutable after configuration and can serve concurrent
+/// decoders. Each file or streaming session has its own mutable state.
+final class DictationEngine: @unchecked Sendable {
     private struct Failure: LocalizedError {
         let errorDescription: String?
         init(_ reason: String) { errorDescription = reason }
@@ -37,11 +33,23 @@ final class DictationEngine {
         var cores: UInt32 = 1
         var size = MemoryLayout.size(ofValue: cores)
         if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) == 0 {
-            tinyasr_set_threads(loaded, cores)
+            // Bound parallelism for short, frequent preview passes. The models
+            // share this pool with final recognition for their entire lifetime.
+            tinyasr_set_threads(loaded, min(2, max(1, cores)))
         }
     }
 
     deinit { tinyasr_free(models) }
+
+    func makeStream() throws -> DictationStream {
+        try Task.checkCancellation()
+        var error = [CChar](repeating: 0, count: 512)
+        // Greedy, low-CPU preview only. Never finish this session or use it for insertion.
+        guard let session = tinyasr_session_new(models, language, nil, 1, 1, &error, error.count) else {
+            throw Failure(String(cString: error))
+        }
+        return DictationStream(engine: self, session: session)
+    }
 
     /// Normalized mono PCM at 16 kHz. A fresh decoder keeps recordings independent.
     func transcribe(_ pcm: [Float]) throws -> String {
@@ -62,10 +70,7 @@ final class DictationEngine {
                 guard let json = tinyasr_file_next(file) else { break }
                 try Task.checkCancellation()
                 let data = Data(bytes: json, count: strlen(json))
-                for word in try decoder.decode([Word].self, from: data) {
-                    if !text.isEmpty && word.join != true { text.append(" ") }
-                    text.append(word.text)
-                }
+                for word in try decoder.decode([DictationWord].self, from: data) { word.append(to: &text) }
             }
         }
 
@@ -89,6 +94,7 @@ import Foundation
 // Source-only development builds can run clipboard tests without a Rust toolchain.
 final class DictationEngine {
     init(model: URL, vad: URL, language: String) throws { throw CocoaError(.featureUnsupported) }
+    func makeStream() throws -> DictationStream { throw CocoaError(.featureUnsupported) }
     func transcribe(_ pcm: [Float]) throws -> String { throw CocoaError(.featureUnsupported) }
 }
 #endif

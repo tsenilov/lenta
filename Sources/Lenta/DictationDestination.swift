@@ -23,38 +23,99 @@ struct DictationDestination {
 
     let pid: pid_t
     let field: AXUIElement
+    private let initialSelection: CFRange?
+    private let webEditor: Bool
 
-    private func read(_ name: String) -> CFTypeRef? {
+    private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(field, name as CFString, &value) == .success else { return nil }
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
     }
 
-    private var selection: CFRange? {
-        guard let value = read(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    private func read(_ name: String) -> CFTypeRef? { Self.read(field, name) }
+
+    private static func selection(of element: AXUIElement) -> CFRange? {
+        guard let value = read(element, kAXSelectedTextRangeAttribute),
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         let ax = value as! AXValue
         var range = CFRange()
         guard AXValueGetType(ax) == .cfRange, AXValueGetValue(ax, .cfRange, &range),
-              range.location >= 0, range.length >= 0 else { return nil }
+              range.location >= 0, range.length >= 0, range.length <= Int.max - range.location else { return nil }
         return range
     }
 
-    static func current() -> Self? {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        let destination = Self(pid: pid, field: value as! AXUIElement)
-        guard let role = destination.read(kAXRoleAttribute) as? String else { return nil }
-        var subrole: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(destination.field, kAXSubroleAttribute as CFString, &subrole)
-        let exposesSelection = result == .attributeUnsupported && role == kAXTextFieldRole &&
-            destination.selection != nil && destination.read(kAXSelectedTextAttribute) is String
-        guard permitsInsertion(role: role, subrole: subrole as? String, result: result,
-                               secureInput: IsSecureEventInputEnabled(), exposesSelection: exposesSelection),
+    // Chromium exposes a writable AXSelectedText even when it silently ignores
+    // writes. Identify web controls by ancestry rather than a list of app names.
+    private static func isWebEditor(_ field: AXUIElement) -> Bool {
+        var node = field
+        for _ in 0..<12 {
+            guard let parent = read(node, kAXParentAttribute),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            node = parent as! AXUIElement
+            AXUIElementSetMessagingTimeout(node, 0.12)
+            guard let role = read(node, kAXRoleAttribute) as? String else { break }
+            if role == "AXWebArea" { return true }
+            if role == kAXWindowRole || role == kAXApplicationRole { break }
+        }
+        return false
+    }
+
+    private static func focused(in pid: pid_t) -> AXUIElement? {
+        guard pid > 0, pid != getpid(), !IsSecureEventInputEnabled(),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
-        return destination
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.12)
+        guard let value = read(application, kAXFocusedUIElementAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let field = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(field, 0.12)
+        return field
+    }
+
+    private static func eligible(_ field: AXUIElement) -> Bool {
+        guard let role = read(field, kAXRoleAttribute) as? String,
+              read(field, kAXEnabledAttribute) as? Bool != false,
+              read(field, kAXFocusedAttribute) as? Bool != false else { return false }
+        var subrole: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        let exposesSelection = result == .attributeUnsupported && role == kAXTextFieldRole &&
+            selection(of: field) != nil && read(field, kAXSelectedTextAttribute) is String
+        return permitsInsertion(role: role, subrole: subrole as? String, result: result,
+                                secureInput: IsSecureEventInputEnabled(), exposesSelection: exposesSelection)
+    }
+
+    @MainActor static func capture(expectedPID: pid_t) async -> Self? {
+        guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+              let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == expectedPID, expectedPID != getpid() else { return nil }
+        let pid = app.processIdentifier
+        // Reading the application role requests Chromium's accessibility tree
+        // without enabling a permanent screen reader mode.
+        let application = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(application, 0.12)
+        _ = read(application, kAXRoleAttribute)
+        // Some web accessibility trees are populated only after the first AX request.
+        // Never switch to a new recipient or retry a known ineligible text field.
+        for delay in [0, 60, 120, 200] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, !app.isTerminated, !IsSecureEventInputEnabled(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+            if let field = focused(in: pid) {
+                if eligible(field) {
+                    return Self(pid: pid, field: field, initialSelection: selection(of: field),
+                                webEditor: isWebEditor(field))
+                }
+                if let role = read(field, kAXRoleAttribute) as? String,
+                   !["AXWebArea", kAXGroupRole, kAXWindowRole, kAXApplicationRole].contains(role) { return nil }
+            }
+            if delay == 0, app.bundleURL.map({ FileManager.default.fileExists(
+                atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+            }) == true {
+                let target = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(target, 0.12)
+                AXUIElementSetAttributeValue(target, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            }
+        }
+        return nil
     }
 
     static func replacing(_ range: CFRange, in value: String, with text: String) -> String? {
@@ -67,12 +128,49 @@ struct DictationDestination {
     }
 
     private var stillFocused: Bool {
-        guard let current = Self.current() else { return false }
-        return current.pid == pid && CFEqual(current.field, field)
+        guard !Task.isCancelled, let current = Self.focused(in: pid), CFEqual(current, field),
+              Self.eligible(current), !IsSecureEventInputEnabled() else { return false }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
-    func insert(_ text: String) -> Bool {
-        guard !text.isEmpty, stillFocused else { return false }
+    static func safeWebInput(_ text: String) -> Bool {
+        !text.isEmpty && text.utf16.count <= 16_384 &&
+            !text.unicodeScalars.contains { $0.value < 32 || (127...159).contains($0.value) ||
+                $0.value == 0x2028 || $0.value == 0x2029 || (0xf700...0xf8ff).contains($0.value) }
+    }
+
+    private static var modifiersHeld: Bool {
+        !CGEventSource.flagsState(.combinedSessionState)
+            .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
+    }
+
+    private func unchanged(_ range: CFRange) -> Bool {
+        guard stillFocused, let now = Self.selection(of: field) else { return false }
+        return now.location == range.location && now.length == range.length
+    }
+
+    // A single Unicode event pair targets only this process. No clipboard,
+    // keyboard layout switching, newline, submit action or per-letter replay.
+    @MainActor private func sendWebText(_ text: String, at range: CFRange, sessionActive: @MainActor () -> Bool) -> Bool {
+        var writable = DarwinBoolean(false)
+        guard Self.safeWebInput(text), CGPreflightPostEventAccess(),
+              AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success,
+              writable.boolValue,
+              let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
+        let units = Array(text.utf16)
+        for event in [down, up] {
+            event.flags = []
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        }
+        guard unchanged(range), !Self.modifiersHeld, !IsSecureEventInputEnabled(), sessionActive() else { return false }
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
+    @MainActor private func sendNativeText(_ text: String, at range: CFRange, sessionActive: @MainActor () -> Bool) -> Bool {
         var writable = DarwinBoolean(false)
         let status = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable)
         let attribute: String
@@ -81,21 +179,67 @@ struct DictationDestination {
             attribute = kAXSelectedTextAttribute
             replacement = text
         } else {
-            // Only rewrite a plain single-line control. Replacing AXValue in
-            // a rich editor could discard formatting or embedded objects.
             guard status == .success || status == .attributeUnsupported,
                   read(kAXRoleAttribute) as? String == kAXTextFieldRole,
                   AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
-                  writable.boolValue, let range = selection,
-                  let original = read(kAXValueAttribute) as? String,
+                  writable.boolValue, let original = read(kAXValueAttribute) as? String,
                   let updated = Self.replacing(range, in: original, with: text),
-                  let latest = read(kAXValueAttribute) as? String, latest.utf16.elementsEqual(original.utf16),
-                  let caret = selection, caret.location == range.location, caret.length == range.length else { return false }
+                  let latest = read(kAXValueAttribute) as? String,
+                  latest.utf16.elementsEqual(original.utf16) else { return false }
             attribute = kAXValueAttribute
             replacement = updated
         }
-        // Even a timeout can mean the app accepted the write. Never retry.
-        guard stillFocused, !IsSecureEventInputEnabled() else { return false }
-        return AXUIElementSetAttributeValue(field, attribute as CFString, replacement as CFString) == .success
+        guard unchanged(range), !IsSecureEventInputEnabled(), sessionActive() else { return false }
+        let result = AXUIElementSetAttributeValue(field, attribute as CFString, replacement as CFString)
+        return result == .success || result == .cannotComplete
+    }
+
+    private func matches(_ text: String, start: Int) -> Bool? {
+        let length = text.utf16.count
+        guard start <= Int.max - length else { return nil }
+        var range = CFRange(location: start, length: length)
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var string: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString,
+                                                       parameter, &string) == .success {
+            return (string as? String).map { $0 == text }
+        }
+        guard let count = read(kAXNumberOfCharactersAttribute) as? Int, count >= 0 else { return nil }
+        if count < start + length { return false }
+        guard count <= 65_536, let value = read(kAXValueAttribute) as? String,
+              let indices = Range(NSRange(location: start, length: length), in: value) else { return nil }
+        return value[indices] == text
+    }
+
+    static func confirmed(before: Bool?, after: Bool?, caret: CFRange?, expectedEnd: Int) -> Bool {
+        guard after == true else { return false }
+        // Unknown prior content is not proof of a change.
+        if before == false { return true }
+        return caret?.length == 0 && caret?.location == expectedEnd
+    }
+
+    @MainActor func insert(_ text: String, sessionActive: @MainActor () -> Bool) async -> Bool {
+        guard !text.isEmpty, sessionActive(), let range = initialSelection,
+              text.utf16.count <= Int.max - range.location, unchanged(range) else { return false }
+        if webEditor {
+            for _ in 0..<20 where Self.modifiersHeld {
+                guard !Task.isCancelled else { return false }
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
+        guard sessionActive(), unchanged(range) else { return false }
+        let wasPresent = matches(text, start: range.location)
+        guard webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
+            : sendNativeText(text, at: range, sessionActive: sessionActive) else { return false }
+        // Poll only for confirmation. A timeout is ambiguous, so never send twice.
+        for delay in [0, 35, 75, 135, 250] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard sessionActive(), stillFocused else { return false }
+            let now = matches(text, start: range.location)
+            let caret = now == true && wasPresent != false ? Self.selection(of: field) : nil
+            if Self.confirmed(before: wasPresent, after: now, caret: caret,
+                              expectedEnd: range.location + text.utf16.count) { return true }
+        }
+        return false
     }
 }

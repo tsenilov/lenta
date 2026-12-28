@@ -29,4 +29,38 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertNil(replace(2, Int.max))
         XCTAssertNil(replace(Int.max, 0))
     }
+
+    func testWebEventsOnlyCarryPlainText() {
+        for value in ["", "a\rb", "a\nb", "\t", "\u{1b}", "\u{7f}", "\u{85}", "\u{2028}", "\u{2029}", "\u{f700}", "\u{f8ff}"] {
+            XCTAssertFalse(DictationDestination.safeWebInput(value))
+        }
+        XCTAssertTrue(DictationDestination.safeWebInput("Текст с акцентом e\u{301}, 中文 🙂"))
+        XCTAssertTrue(DictationDestination.safeWebInput(String(repeating: "🙂", count: 8192)))
+        XCTAssertFalse(DictationDestination.safeWebInput(String(repeating: "🙂", count: 8193)))
+    }
+
+    func testRejectsAmbiguousIdentityAndNonEditors() {
+        for role in [kAXButtonRole, kAXWindowRole, kAXGroupRole, "AXWebArea", kAXStaticTextRole] {
+            XCTAssertFalse(DictationDestination.permitsInsertion(role: role, subrole: nil,
+                result: .noValue, secureInput: false, exposesSelection: true))
+        }
+        for result in [AXError.cannotComplete, .failure, .invalidUIElement, .apiDisabled] {
+            XCTAssertFalse(DictationDestination.permitsInsertion(role: kAXTextFieldRole,
+                subrole: nil, result: result, secureInput: false, exposesSelection: true))
+        }
+    }
+
+    func testUnknownOriginalRequiresCaretEvidence() {
+        let start = CFRange(location: 2, length: 0)
+        let end = CFRange(location: 7, length: 0)
+        for before in [true, nil] as [Bool?] {
+            for caret in [nil, start, CFRange(location: 7, length: 2)] {
+                XCTAssertFalse(DictationDestination.confirmed(before: before, after: true, caret: caret, expectedEnd: 7))
+            }
+            XCTAssertTrue(DictationDestination.confirmed(before: before, after: true, caret: end, expectedEnd: 7))
+        }
+        XCTAssertFalse(DictationDestination.confirmed(before: false, after: nil, caret: end, expectedEnd: 7))
+        XCTAssertFalse(DictationDestination.confirmed(before: false, after: false, caret: end, expectedEnd: 7))
+        XCTAssertTrue(DictationDestination.confirmed(before: false, after: true, caret: nil, expectedEnd: 7))
+    }
 }
