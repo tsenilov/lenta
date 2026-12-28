@@ -9,9 +9,9 @@ final class DictationModelsTests: XCTestCase {
         expandedSize: 13, expandedSHA256: "c7a3a8c7435ef8e4cf1ca2d261f7e09ca85de6cdb70f7c689a836680523a180c")
     private static let catalog = ["en-ru-uk.tzf": pack, "silero_vad.onnx": pack]
 
-    func testPinnedCatalogMatchesPrototype() throws {
+    func testPinnedCatalogMatchesFixtures() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appending(path: "Prototypes/Dictation")
+            .deletingLastPathComponent().appending(path: "Tests/Fixtures/Dictation")
         let rows = try String(contentsOf: root.appending(path: "languages.tsv"), encoding: .utf8)
             .split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }
         XCTAssertEqual(DictationModels.languages, rows.map { $0[0] })

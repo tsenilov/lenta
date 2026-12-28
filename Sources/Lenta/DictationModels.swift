@@ -6,7 +6,7 @@ import zlib
 enum DictationModels {
     enum Failure: Error { case unsupported, unavailable, invalid, unsafeCache }
 
-    // Keep the order and language identifiers from Prototypes/Dictation/languages.tsv.
+    // Keep the order and language identifiers from Tests/Fixtures/Dictation/languages.tsv.
     private static let mappings: [(String, String)] = [
         ("en", "en-ru-uk.tzf"),
         ("ru", "en-ru-uk.tzf"),
