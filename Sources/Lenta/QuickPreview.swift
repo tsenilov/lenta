@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import PDFKit
 import VisionKit
+import ImageIO
 import LentaCore
 
 @MainActor final class QuickPreviewController: NSObject, NSWindowDelegate {
@@ -130,7 +131,7 @@ struct ClipPreviewView: View {
                 Text(content.source).font(.callout).foregroundStyle(.secondary)
                     .lineLimit(1).frame(minWidth: 42, alignment: .leading).layoutPriority(-1).help(content.source)
                 Spacer()
-                if content.kind == .image, !content.isComposite, ImageAnalyzer.isSupported {
+                if content.kind == .image, !content.isComposite {
                     Button { liveText.toggle(); analysisStatus = "" } label: { Image(systemName: "text.viewfinder").foregroundStyle(liveText ? style.accent : Color.primary) }
                         .accessibilityLabel(L10n.tr("Выделить текст на изображении"))
                         .accessibilityAddTraits(liveText ? .isSelected : [])
@@ -164,7 +165,7 @@ struct ClipPreviewView: View {
             } else if let pdf = content.representations["com.adobe.pdf"] {
                 PreviewPDF(data: pdf)
             } else if content.kind == .image, let bytes = RichClipboard.imageBytes(content).first, let image = NSImage(data: bytes) {
-                LiveTextPreviewImage(image: image, identity: content.fingerprint, enabled: liveText, status: $analysisStatus).frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
+                LiveTextPreviewImage(image: image, sourceData: bytes, identity: content.fingerprint, enabled: liveText, status: $analysisStatus).frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
                     .background(Color(nsColor: .underPageBackgroundColor))
             } else {
                 ScrollView(content.kind == .code ? [.horizontal, .vertical] : [.vertical]) {
@@ -194,12 +195,14 @@ private struct PreviewPDF: NSViewRepresentable {
 
 struct LiveTextPreviewImage: NSViewRepresentable {
     let image: NSImage
+    let sourceData: Data
     let identity: String
     let enabled: Bool
     @Binding var status: String
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> FittedPreviewImageView {
         let view = FittedPreviewImageView()
+        context.coordinator.view = view
         let overlay = context.coordinator.overlay
         overlay.frame = view.imageView.bounds; overlay.autoresizingMask = [.width, .height]; overlay.trackingImageView = view.imageView
         overlay.preferredInteractionTypes = .textSelection; view.imageView.addSubview(overlay)
@@ -215,24 +218,27 @@ struct LiveTextPreviewImage: NSViewRepresentable {
             view.imageView.image = image
             c.identity = identity
         }
-        c.overlay.isHidden = !enabled
+        c.overlay.isHidden = !enabled || c.overlay.analysis == nil
         if !enabled { c.reset(); return }
-        guard ImageAnalyzer.isSupported, !c.started else { return }
+        guard !c.started else { return }
         c.started = true
         let binding = $status
         c.task = Task { @MainActor [weak c] in
             guard !Task.isCancelled else { return }
             binding.wrappedValue = L10n.tr("Распознавание текста…")
             do {
-                let analysis = try await NativeTextRecognition.analyze(image)
+                let analysis = try await NativeTextRecognition.analyze(image, sourceData: sourceData)
                 guard !Task.isCancelled, let c else { return }
-                c.overlay.analysis = analysis
+                c.overlay.analysis = analysis.native
+                c.overlay.isHidden = analysis.native == nil
+                if analysis.native == nil { c.view?.showTranscript(analysis.transcript) }
                 binding.wrappedValue = analysis.hasResults(for: .text) ? L10n.tr("Выделяйте распознанный текст мышью и копируйте как обычно.") : L10n.tr("Текст на изображении не найден.")
             } catch { if !Task.isCancelled { binding.wrappedValue = L10n.tr("Не удалось распознать текст на изображении.") } }
         }
     }
     static func dismantleNSView(_ view: FittedPreviewImageView, coordinator: Coordinator) { coordinator.reset() }
     @MainActor final class Coordinator {
+        weak var view: FittedPreviewImageView?
         let overlay = ImageAnalysisOverlayView()
         var identity: String?
         var started = false
@@ -243,6 +249,7 @@ struct LiveTextPreviewImage: NSViewRepresentable {
             task = nil
             started = false
             overlay.analysis = nil
+            view?.showTranscript("")
         }
     }
 }
@@ -251,6 +258,25 @@ struct LiveTextPreviewImage: NSViewRepresentable {
 /// A neutral container follows the viewport; its image view always fits inside it.
 final class FittedPreviewImageView: NSView {
     let imageView = NSImageView()
+    private var transcript: NSScrollView?
+
+    func showTranscript(_ text: String) {
+        transcript?.removeFromSuperview()
+        transcript = nil
+        guard !text.isEmpty else { needsLayout = true; return }
+        let scroll = NSTextView.scrollableTextView()
+        guard let editor = scroll.documentView as? NSTextView else { return }
+        editor.isRichText = false
+        editor.isEditable = false
+        editor.isSelectable = true
+        editor.textContainerInset = NSSize(width: 8, height: 8)
+        editor.font = .systemFont(ofSize: 15)
+        editor.string = text
+        addSubview(scroll)
+        transcript = scroll
+        needsLayout = true
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         imageView.imageScaling = .scaleProportionallyUpOrDown; imageView.imageAlignment = .alignCenter
@@ -258,13 +284,90 @@ final class FittedPreviewImageView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    override func layout() { super.layout(); imageView.frame = bounds }
+    override func layout() {
+        super.layout()
+        guard let transcript else { imageView.frame = bounds; return }
+        let split = bounds.divided(atDistance: min(180, bounds.height * 0.35), from: .minYEdge)
+        transcript.frame = split.slice
+        imageView.frame = split.remainder
+    }
 }
 
 @MainActor enum NativeTextRecognition {
-    static let analyzer = ImageAnalyzer()
-    static func analyze(_ image: NSImage) async throws -> ImageAnalysis {
-        try await analyzer.analyze(image, orientation: .up, configuration: ImageAnalyzer.Configuration([.text]))
+    struct Result {
+        let native: ImageAnalysis?
+        let transcript: String
+
+        func hasResults(for types: ImageAnalyzer.AnalysisTypes) -> Bool {
+            native?.hasResults(for: types) ?? (types.contains(.text) && !transcript.isEmpty)
+        }
+    }
+
+    private static var nativeInFlight = false
+
+    static func analyze(_ image: NSImage, sourceData: Data? = nil, timeout: Duration = .seconds(15),
+                        native: ((CGImage) async throws -> ImageAnalysis)? = nil) async throws -> Result {
+        try Task.checkCancellation()
+        let bitmap: CGImage
+        if let sourceData {
+            // Bound the extra decode for both VisionKit and CPU recognition.
+            bitmap = try await Task.detached(priority: .userInitiated) {
+                guard let source = CGImageSourceCreateWithData(sourceData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                          kCGImageSourceCreateThumbnailFromImageAlways: true,
+                          kCGImageSourceCreateThumbnailWithTransform: true,
+                          kCGImageSourceThumbnailMaxPixelSize: 2048
+                      ] as CFDictionary) else { throw CocoaError(.fileReadCorruptFile) }
+                return thumbnail
+            }.value
+        } else {
+            guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            bitmap = cgImage
+        }
+        try Task.checkCancellation()
+        if let analysis = await liveText(bitmap, timeout: timeout, native: native) {
+            try Task.checkCancellation()
+            return Result(native: analysis, transcript: analysis.transcript)
+        }
+        try Task.checkCancellation()
+        let text = try await LocalOCR.fast(bitmap)
+        try Task.checkCancellation()
+        return Result(native: nil, transcript: text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // A task group would wait for VisionKit even when it ignores cancellation.
+    // Finish the stream on timeout, and discard any later native response.
+    private static func liveText(_ bitmap: CGImage, timeout: Duration,
+                                 native: ((CGImage) async throws -> ImageAnalysis)?) async -> ImageAnalysis? {
+        guard !nativeInFlight, native != nil || ImageAnalyzer.isSupported else { return nil }
+        nativeInFlight = true
+        let (stream, continuation) = AsyncStream<ImageAnalysis>.makeStream()
+        let request = Task {
+            // Only the actual return of the native request frees the slot.
+            defer { nativeInFlight = false; continuation.finish() }
+            guard !Task.isCancelled else { return }
+            let analysis: ImageAnalysis?
+            if let native { analysis = try? await native(bitmap) }
+            else {
+                analysis = try? await ImageAnalyzer().analyze(bitmap, orientation: .up,
+                    configuration: ImageAnalyzer.Configuration([.text]))
+            }
+            guard !Task.isCancelled, let analysis, analysis.hasResults(for: .text) else { return }
+            continuation.yield(analysis)
+        }
+        let deadline = Task {
+            try await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        defer {
+            deadline.cancel()
+            request.cancel()
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
     }
 }
 

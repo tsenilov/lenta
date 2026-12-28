@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import SwiftUI
-import Vision
 import ImageIO
 import LentaCore
 
@@ -365,35 +364,6 @@ import LentaCore
             catch is CancellationError {}
             catch { status = L10n.tr("Не удалось сохранить OCR-индекс. История сохранена.") }
         }
-    }
-}
-
-enum LocalOCR {
-    static func recognize(_ images: [Data]) async throws -> String {
-        let work = Task.detached(priority: .utility) { () throws -> String in
-            var parts: [String] = []
-            for bytes in images.prefix(32) {
-                try Task.checkCancellation()
-                let text: String? = try autoreleasepool {
-                    guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
-                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways:true, kCGImageSourceCreateThumbnailWithTransform:true, kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary) else { return nil }
-                    let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
-                    request.preferBackgroundProcessing = true
-                    let supported = try request.supportedRecognitionLanguages()
-                    request.recognitionLanguages = ["ru-RU", "en-US"].filter(supported.contains)
-                    try VNImageRequestHandler(cgImage: image).perform([request])
-                    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-                }
-                guard let text else { continue }
-                parts.append(text)
-                if parts.reduce(0, { $0 + $1.count }) >= 8192 { break }
-            }
-            try Task.checkCancellation()
-            // A successful blank contributes one part. Retry only if every supplied image failed to decode.
-            if !images.isEmpty && parts.isEmpty { throw CocoaError(.fileReadCorruptFile) }
-            return String(parts.joined(separator: "\n").prefix(8192))
-        }
-        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
     }
 }
 
