@@ -49,6 +49,12 @@ private struct KeyboardService {
     }
 
     func install() -> Bool {
+        // A previous instance can still be releasing the key during relaunch.
+        // Wait only in this helper, without claiming or removing its mapping.
+        for _ in 0..<8 {
+            guard current?.contains(DictationKeyRules.route) == true else { break }
+            Thread.sleep(forTimeInterval: 0.075)
+        }
         guard let before = current, let after = DictationKeyRules.adding(to: before),
               current == before else { return false }
         if apply(after) { return true }

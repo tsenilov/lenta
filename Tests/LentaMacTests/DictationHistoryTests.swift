@@ -35,6 +35,11 @@ import LentaCore
         await model.waitForPendingEdits()
         XCTAssertEqual(model.library.visible.count, 2)
         await model.prepareForTermination()
+        let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
+        XCTAssertNil(reopened.fatalError)
+        XCTAssertEqual(reopened.library.visible.count, 2)
+        XCTAssertTrue(reopened.library.visible.allSatisfy { $0.content?.value.text == text })
+        await reopened.prepareForTermination()
     }
 
     func testPauseAndExclusionsAlsoCancelQueuedDictations() async throws {
