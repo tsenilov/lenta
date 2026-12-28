@@ -132,6 +132,24 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    @MainActor func testDictationSearchRevealsTheRelevantSetting() {
+        let cases = [
+            ("Клавиши диктовки", ["F5", "⌃⌥D", "микрофон", L10n.tr("Микрофон")]),
+            ("Распознавать речь на этом Mac", ["голосовой ввод", "распознавание речи", "voice typing"]),
+            ("Язык диктовки", ["язык распознавания", "dictation language"])
+        ]
+        for (row, queries) in cases {
+            for query in queries {
+                let hits = SettingsDestination.results(query).filter { $0.heading == L10n.tr("Диктовка") }
+                #if LENTA_DICTATION
+                XCTAssertEqual(hits.map(\.row), [L10n.tr(row)], query)
+                #else
+                XCTAssertTrue(hits.isEmpty, query)
+                #endif
+            }
+        }
+    }
+
     @MainActor func testRowTargetsAndBroadSearch() throws {
         let plain = SettingsDestination.results("  обычным   текстом  ")
         XCTAssertEqual(plain.map(\.label), [ShortcutAction.plainPaste.title, ShortcutAction.plainSlots.title])
@@ -202,7 +220,7 @@ final class SettingsSearchTests: XCTestCase {
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             func children(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(children) }
             let expected = model.shortcuts.binding(dark ? .plainSlots : .plainPaste)
-            try await waitForSettingsLayout {
+            try await waitForSettingsLayout(in: host) {
                 children(host).compactMap { $0 as? RecorderButton }.contains { button in
                     button.value == expected && button.visibleRect.contains(NSPoint(x: button.bounds.midX, y: button.bounds.midY))
                 }
@@ -244,7 +262,7 @@ final class SettingsSearchTests: XCTestCase {
         }
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         func children(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(children) }
-        try await waitForSettingsLayout {
+        try await waitForSettingsLayout(in: host) {
             children(host).compactMap { $0 as? NSScrollView }.contains {
                 $0.identifier?.rawValue == "lenta.settings.content" && $0.contentView.bounds.origin.y > 100
             }
@@ -262,7 +280,7 @@ final class SettingsSearchTests: XCTestCase {
         search.insertText(L10n.tr("скорость мыши"), replacementRange: NSRange(location: NSNotFound, length: 0))
         try await Task.sleep(for: .milliseconds(160))
         search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await waitForSettingsLayout {
+        try await waitForSettingsLayout(in: host) {
             children(host).compactMap { $0 as? NSScrollView }.contains {
                 $0.identifier?.rawValue == "lenta.settings.content" && $0 !== scroll && $0.contentView.bounds.origin.y > 0
             }
@@ -274,10 +292,16 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
-    @MainActor private func waitForSettingsLayout(_ ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !ready() && ContinuousClock.now < deadline {
+    @MainActor private func waitForSettingsLayout(in host: NSView, file: StaticString = #filePath,
+                                                  line: UInt = #line, _ ready: () -> Bool) async throws {
+        // A page switch replaces the scroll view. Its identifier is applied on
+        // a later main-queue turn, after SwiftUI has attached the new document.
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if ready() { return }
             try await Task.sleep(for: .milliseconds(30))
-        }
+        } while ContinuousClock.now < deadline
+        XCTAssertTrue(ready(), "Settings did not scroll to the requested row in time", file: file, line: line)
     }
 }
