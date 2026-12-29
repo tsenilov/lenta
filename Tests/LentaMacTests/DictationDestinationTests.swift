@@ -5,17 +5,38 @@ import XCTest
 final class DictationDestinationTests: XCTestCase {
     func testDeepEditorUsesWebInputOnlyInsideAWebArea() {
         var roles = (Array(repeating: kAXGroupRole, count: 32) + ["AXWebArea"]).makeIterator()
-        XCTAssertTrue(DictationDestination.hasWebAncestor { roles.next() })
+        XCTAssertEqual(DictationDestination.hasWebAncestor { roles.next() }, true)
         for boundary in [kAXWindowRole, kAXApplicationRole] {
             var native = [kAXGroupRole, boundary, "AXWebArea"].makeIterator()
-            XCTAssertFalse(DictationDestination.hasWebAncestor { native.next() })
+            XCTAssertEqual(DictationDestination.hasWebAncestor { native.next() }, false)
         }
         var reads = 0
-        XCTAssertFalse(DictationDestination.hasWebAncestor {
+        XCTAssertNil(DictationDestination.hasWebAncestor {
             reads += 1
             return reads <= 100 ? kAXGroupRole : "AXWebArea"
         })
         XCTAssertLessThan(reads, 100)
+    }
+
+    func testMissingEditorInformationDoesNotSelectTheNativeRoute() {
+        var roles = [kAXGroupRole, kAXGroupRole].makeIterator()
+        XCTAssertNil(DictationDestination.hasWebAncestor { roles.next() })
+        XCTAssertNil(DictationDestination.hasWebAncestor { nil })
+    }
+
+    func testLateCaretAndSelectionCanBecomeReadyOnTheSameField() {
+        var state = DictationDestination.CaptureState()
+        XCTAssertEqual(state.observe(range: nil, text: nil), .wait)
+        let caret = CFRange(location: 2, length: 0)
+        XCTAssertEqual(state.observe(range: caret, text: nil), .ready)
+        state = .init()
+        let selected = CFRange(location: 1, length: 2)
+        XCTAssertEqual(state.observe(range: selected, text: nil), .wait)
+        XCTAssertEqual(state.observe(range: selected, text: "🌊"), .ready)
+        XCTAssertEqual(state.observe(range: selected, text: "aa"), .reject)
+        state = .init()
+        XCTAssertEqual(state.observe(range: selected, text: nil), .wait)
+        XCTAssertEqual(state.observe(range: caret, text: nil), .reject)
     }
 
     @MainActor func testDelayedConfirmationAndTimeoutNeverRepeatTheWrite() async {

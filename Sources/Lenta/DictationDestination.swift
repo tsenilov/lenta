@@ -23,7 +23,7 @@ struct DictationDestination {
 
     let pid: pid_t
     let field: AXUIElement
-    private let initialSelection: CFRange?
+    private let initialSelection: CFRange
     private let selectedText: String?
     private let webEditor: Bool
 
@@ -47,7 +47,7 @@ struct DictationDestination {
 
     // Chromium exposes a writable AXSelectedText even when it silently ignores
     // writes. Identify web controls by ancestry rather than a list of app names.
-    private static func isWebEditor(_ field: AXUIElement) -> Bool {
+    private static func isWebEditor(_ field: AXUIElement) -> Bool? {
         var node = field
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
         return hasWebAncestor {
@@ -61,13 +61,14 @@ struct DictationDestination {
 
     // Nested Chromium editors can be many groups below the web area.
     // Bound both the time spent on AX calls and the depth of a cyclic tree.
-    static func hasWebAncestor(nextRole: () -> String?) -> Bool {
+    static func hasWebAncestor(nextRole: () -> String?) -> Bool? {
         for _ in 0..<64 {
             guard !Task.isCancelled, let role = nextRole() else { break }
             if role == "AXWebArea" { return true }
-            if role == kAXWindowRole || role == kAXApplicationRole { break }
+            if role == kAXWindowRole || role == kAXApplicationRole { return false }
         }
-        return false
+        // A timeout or an incomplete tree does not identify a native control.
+        return nil
     }
 
     private static func focused(in pid: pid_t) -> AXUIElement? {
@@ -94,6 +95,29 @@ struct DictationDestination {
                                 secureInput: IsSecureEventInputEnabled(), exposesSelection: exposesSelection)
     }
 
+    // Accessibility may expose a field before its caret or selected text.
+    // Once observed, pin each part to this recording, including during retries.
+    struct CaptureState {
+        private var selection: CFRange?
+        private var fragment: String?
+
+        enum Step: Equatable { case wait, reject, ready }
+
+        mutating func observe(range: CFRange?, text: String?) -> Step {
+            guard let range else { return .wait }
+            if let selection, selection.location != range.location || selection.length != range.length {
+                return .reject
+            }
+            selection = range
+            if range.length == 0 { return .ready }
+            guard range.length <= 16_384 else { return .reject }
+            guard let text, text.utf16.count == range.length else { return .wait }
+            if let fragment, !fragment.utf16.elementsEqual(text.utf16) { return .reject }
+            fragment = text
+            return .ready
+        }
+    }
+
     @MainActor static func capture(expectedPID: pid_t) async -> Self? {
         guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == expectedPID, expectedPID != getpid() else { return nil }
@@ -105,18 +129,30 @@ struct DictationDestination {
         _ = read(application, kAXRoleAttribute)
         // Some web accessibility trees are populated only after the first AX request.
         // Never switch to a new recipient or retry a known ineligible text field.
+        var pinned: AXUIElement?
+        var state = CaptureState()
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
         for delay in [0, 60, 120, 200] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard !Task.isCancelled, !app.isTerminated, !IsSecureEventInputEnabled(),
+            guard ContinuousClock.now < deadline, !Task.isCancelled, !app.isTerminated, !IsSecureEventInputEnabled(),
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
             if let field = focused(in: pid) {
+                if let pinned, !CFEqual(pinned, field) { return nil }
                 if eligible(field) {
+                    if pinned == nil { pinned = field }
                     let range = selection(of: field)
                     let selected = range.flatMap { selectedFragment(field, range: $0) }
-                    return Self(pid: pid, field: field, initialSelection: range,
-                                selectedText: selected, webEditor: isWebEditor(field))
-                }
-                if let role = read(field, kAXRoleAttribute) as? String,
+                    switch state.observe(range: range, text: selected) {
+                    case .reject: return nil
+                    case .wait: break
+                    case .ready:
+                        if let range, let web = isWebEditor(field), !Task.isCancelled {
+                            return Self(pid: pid, field: field, initialSelection: range,
+                                        selectedText: selected, webEditor: web)
+                        }
+                    }
+                } else if pinned != nil { return nil }
+                else if let role = read(field, kAXRoleAttribute) as? String,
                    !["AXWebArea", kAXGroupRole, kAXWindowRole, kAXApplicationRole].contains(role) { return nil }
             }
             if delay == 0, app.bundleURL.map({ FileManager.default.fileExists(
@@ -258,7 +294,8 @@ struct DictationDestination {
     }
 
     @MainActor func insert(_ text: String, sessionActive: @MainActor () -> Bool) async -> Bool {
-        guard !text.isEmpty, sessionActive(), let range = initialSelection,
+        let range = initialSelection
+        guard !text.isEmpty, sessionActive(),
               text.utf16.count <= Int.max - range.location, unchanged(range) else { return false }
         if webEditor {
             for _ in 0..<20 where Self.modifiersHeld {
