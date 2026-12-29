@@ -106,6 +106,22 @@ private final class DeferredPausedCopy: NSObject, NSPasteboardItemDataProvider {
         XCTAssertFalse(skip(ordinary + "Пример. public_key=" + payload))
     }
 
+    func testLargeSpacedTextStillChecksPayloadsAtBothEdges() {
+        let repeated = String(repeating: "Пример abc 🐦\t123456\n", count: 300)
+        let minimum = String(repeating: "A", count: 24)
+        func skip(_ text: String) -> Bool {
+            ClipboardSecretFilter.shouldSkip([ClipItem(representations: [:], text: text)])
+        }
+        XCTAssertFalse(skip(repeated))
+        XCTAssertFalse(skip(repeated + String(repeating: "A", count: 16)))
+        for sample in ["Bearer " + minimum, "API_Key=" + minimum,
+                       "eyJ" + String(repeating: "a", count: 8) + ".abcdefgh.abcdefghijklmnop",
+                       "-----BEGIN PRIVATE KEY-----\r\n" + minimum] {
+            XCTAssertTrue(skip(repeated + sample))
+            XCTAssertTrue(skip(sample + "\n" + repeated))
+        }
+    }
+
     func testSecretFilterSkipsStartupAndLiveBatchesWithoutChangingClipboard() async throws {
         try await fixture(access: { true }) { model, board in
             let sample = "Bearer " + String(repeating: "X", count: 32)

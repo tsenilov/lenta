@@ -46,10 +46,26 @@ enum ClipboardSecretFilter {
         }
     }
 
+    // Every rule needs at least 16 consecutive payload bytes without
+    // ASCII whitespace or controls (the shortest is the JWT signature).
+    // Only rule out impossible matches. Leave punctuation, all Unicode
+    // and non-contiguous strings to the existing matching logic.
+    private static func mayContainPayload(_ text: String) -> Bool {
+        text.utf8.withContiguousStorageIfAvailable { bytes in
+            var length = 0
+            for byte in bytes {
+                if byte <= 0x20 { length = 0; continue }
+                length += 1
+                if length >= 16 { return true }
+            }
+            return false
+        } ?? true
+    }
+
     private static func matches(_ text: String) -> Bool {
         let count = text.utf8.count
         // The shortest recognized form is an OAuth prefix plus 24 characters.
-        guard count >= 29 else { return false }
+        guard count >= 29, count < 4096 || mayContainPayload(text) else { return false }
         let range = NSRange(location: 0, length: text.utf16.count)
         // Keep the single ICU scan for small inputs and Unicode case folding.
         // The large-ASCII fast path applies only a conservative byte filter.
