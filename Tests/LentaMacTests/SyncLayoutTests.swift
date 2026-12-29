@@ -5,6 +5,21 @@ import XCTest
 @testable import Lenta
 
 @MainActor final class SyncLayoutTests: XCTestCase {
+    func testDisconnectLabelsDistinguishPeersAndLocalMacEvenWithSharedPrefixes() {
+        let rows = [("112233AA", "Home"), ("112233BB", "home"), ("ABCDEF99", "Work"), ("12345678", "Mini")]
+        let labels = SyncDeviceLabels(rows, current: "work ") { $0 }
+        XCTAssertEqual(labels["112233AA"], "Home · 112233AA")
+        XCTAssertEqual(labels["112233BB"], "home · 112233BB")
+        XCTAssertEqual(labels["ABCDEF99"], "Work · ABCDEF")
+        XCTAssertEqual(labels["12345678"], "Mini")
+        XCTAssertNil(labels["unknown"])
+        let conflict = SyncDeviceLabels([("ABCDEF12", "Home"), ("12345678", "Home · ABCDEF")],
+                                        current: "Home") { $0 }
+        XCTAssertNotEqual(conflict["ABCDEF12"], conflict["12345678"])
+        let reverse = SyncDeviceLabels(Array(rows.reversed()), current: "work ") { $0 }
+        for (id, _) in rows { XCTAssertEqual(reverse[id], labels[id]) }
+    }
+
     func testOnlyMatchingLocalExchangeIsOmitted() {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         let badge = SidebarSyncBadge.completed(date)

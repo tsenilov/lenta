@@ -5,6 +5,45 @@ import LentaCore
 @testable import Lenta
 
 final class SettingsSearchTests: XCTestCase {
+    @MainActor func testSidebarArrowsFollowVisibleOrderAndStopAtEdges() {
+        let pages = PreferencesView.Page.allCases
+        XCTAssertNil(pages.first?.adjacent(down: false))
+        XCTAssertNil(pages.last?.adjacent(down: true))
+        for (page, next) in zip(pages, pages.dropFirst()) {
+            XCTAssertEqual(page.adjacent(down: true), next)
+            XCTAssertEqual(next.adjacent(down: false), page)
+        }
+    }
+
+    @MainActor func testSearchSelectionFollowsDestinationWhenAccountActionsChange() {
+        let signIn = SettingsDestination(page: .sync, heading: "Google Drive", label: "Sign in", row: "Sign in")
+        let folder = SettingsDestination(page: .sync, heading: "Folder", label: "Folder")
+        let device = SettingsDestination(page: .sync, heading: "Devices", label: "Devices")
+        XCTAssertEqual(SettingsDestination.selectionIndex(in: [signIn, folder, device], id: folder.id), 1)
+        XCTAssertEqual(SettingsDestination.selectionIndex(in: [folder, device], id: folder.id), 0)
+        XCTAssertEqual(SettingsDestination.selectionIndex(in: [folder, device], id: signIn.id), 0)
+        XCTAssertEqual(SettingsDestination.selectionIndex(in: [folder, device], id: nil), 0)
+        XCTAssertNil(SettingsDestination.selectionIndex(in: [], id: device.id))
+    }
+
+    @MainActor func testSearchOmitsRepeatedSubtitleButKeepsDistinctContext() {
+        let updates = L10n.tr("Обновления")
+        XCTAssertEqual(SettingsDestination(page: .updates, heading: updates, label: updates).context, "")
+        let action = L10n.tr("Проверять автоматически")
+        XCTAssertEqual(SettingsDestination(page: .updates, heading: updates, label: action).context, updates)
+        let appearance = L10n.tr("Внешний вид")
+        let general = L10n.tr("Основные")
+        XCTAssertEqual(SettingsDestination(page: .general, heading: appearance, label: general).context, appearance)
+        XCTAssertEqual(SettingsDestination(page: .general, heading: appearance, label: L10n.tr("Тема")).context,
+                       general + " · " + appearance)
+    }
+
+    @MainActor func testPanelHeightReadoutRoundsWithoutFractionConversion() {
+        for (value, label) in [(25.0, "25"), (29.0, "29"), (37.49, "37"), (37.5, "38"), (50.0, "50")] {
+            XCTAssertEqual(PreferencesView.panelHeightLabel(value), L10n.tr("{0}% экрана", arguments: [label]))
+        }
+    }
+
     @MainActor func testBuiltInDestinationsAndAliases() {
         for page in PreferencesView.Page.allCases {
             let hits = SettingsDestination.results(L10n.tr(page.rawValue))
@@ -180,6 +219,46 @@ final class SettingsSearchTests: XCTestCase {
         let backups = SettingsDestination.results(L10n.tr("Копии на Google Drive…"))
         XCTAssertEqual(Set(backups.compactMap(\.rowID)).count, 2)
         XCTAssertEqual(SettingsDestination.results(L10n.tr("Неделю")).first?.row, L10n.tr("Хранить историю"))
+    }
+
+    private struct FindFixture: View {
+        @State var query: String
+        @FocusState private var focused: Bool
+        let reveal: (SettingsDestination) -> Void
+
+        var body: some View {
+            VStack {
+                SettingsFindField(query: $query, focused: $focused, manualOrder: true,
+                                  resolve: { $0 }, icon: { _ in "keyboard" }, reveal: reveal)
+            }.onAppear { focused = true }
+        }
+    }
+
+    @MainActor func testReturnRevealsSelectedRowEvenWhenBothResultsFit() async throws {
+        _ = NSApplication.shared
+        let query = L10n.language == .en ? "plain text" : "обычным текстом"
+        let results = SettingsDestination.results(query)
+        XCTAssertGreaterThanOrEqual(results.count, 2)
+        let expected = try XCTUnwrap(results.dropFirst().first?.rowID)
+        var revealed: SettingsDestination.Row?
+        let host = NSHostingView(rootView: FindFixture(query: query) { revealed = $0.rowID })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.display()
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(150))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let arrow = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{f701}",
+            charactersIgnoringModifiers: "\u{f701}", isARepeat: false, keyCode: 125))
+        window.sendEvent(arrow)
+        try await Task.sleep(for: .milliseconds(120))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await waitForSettingsLayout(in: host) { revealed != nil }
+        XCTAssertEqual(revealed, expected)
     }
 
     @MainActor func testArrowAndReturnRevealShortcutWithoutRecording() async throws {

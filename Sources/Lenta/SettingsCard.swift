@@ -12,6 +12,69 @@ extension EnvironmentValues {
     }
 }
 
+/// Keep the icon and title columns fixed when search replaces the page list.
+struct SettingsSidebarLabel: View {
+    let icon: String
+    let title: String
+    var detail: String = ""
+    let selected: Bool
+    @Environment(\.settingsTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered = false
+
+    var body: some View {
+        let style = ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast)
+        let shape = RoundedRectangle(cornerRadius: theme.controlRadius, style: .continuous)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).frame(width: 17).accessibilityHidden(true)
+                .foregroundStyle(selected ? style.accent : Color.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(theme.typeface(detail.isEmpty ? 13 : 12, weight: selected ? .semibold : .regular))
+                if !detail.isEmpty {
+                    Text(detail).font(theme.typeface(11)).foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9).padding(.vertical, 8).frame(minHeight: 34)
+        .background(selected ? style.accent.opacity(style.increased ? 0.26 : 0.14)
+                    : Color.primary.opacity(hovered ? 0.06 : 0), in: shape)
+        .overlay {
+            if selected && style.increased { shape.strokeBorder(style.accent) }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+    }
+}
+
+/// Search highlights the value and caption with the track. A separate reset
+/// button remains an independent search and accessibility target.
+struct SettingsSlider<Trailing: View>: View {
+    let title: String
+    let formatted: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        VStack(spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(formatted).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
+            .accessibilityHidden(true)
+            HStack {
+                Slider(value: $value, in: range).accessibilityLabel(title).accessibilityValue(formatted)
+                trailing()
+            }
+        }.settingsRow(title)
+    }
+}
+
 /// One unobtrusive help target per group. Hover previews a short excerpt,
 /// click or keyboard activation opens the complete explanation.
 struct SettingsHelp: View {

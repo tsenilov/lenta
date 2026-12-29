@@ -26,9 +26,16 @@ struct SettingsDestination: Identifiable, Equatable {
 
     // Keep the search result compact when the group repeats the page name.
     var context: String {
-        if let reason { return reason }
+        if let reason, reason != label { return reason }
         let section = L10n.tr(page.rawValue)
+        if label == section { return heading == section ? "" : heading }
         return heading == section || label == heading ? section : section + " · " + heading
+    }
+
+    // Account state can add, remove or replace results while the user is
+    // navigating them. Return should follow the highlighted setting.
+    static func selectionIndex(in results: [Self], id: ID?) -> Int? {
+        results.firstIndex { $0.id == id } ?? results.indices.first
     }
 
     struct Jump: Equatable {
@@ -253,46 +260,60 @@ struct SettingsFindField: View {
     let resolve: (SettingsDestination) -> SettingsDestination?
     let icon: (PreferencesView.Page) -> String
     let reveal: (SettingsDestination) -> Void
-    @State private var cursor = 0
+    @State private var selectedID: SettingsDestination.ID?
     @Environment(\.settingsTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let style = ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast)
+        let field = RoundedRectangle(cornerRadius: theme.controlRadius, style: .continuous)
         var seen = Set<String>()
         let results = SettingsDestination.results(query, manualOrder: manualOrder)
             .compactMap(resolve).filter { seen.insert($0.id).inserted }
+        let cursor = SettingsDestination.selectionIndex(in: results, id: selectedID)
         HStack(spacing: 5) {
             Button { focused.wrappedValue = true } label: {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             }
             .buttonStyle(.plain).keyboardShortcut("f", modifiers: .command)
             .accessibilityLabel(L10n.tr("Поиск по настройкам"))
+            .help(L10n.tr("Поиск по настройкам") + " (⌘F)")
             TextField(L10n.tr("Поиск"), text: $query)
                 .textFieldStyle(.plain).focused(focused).autocorrectionDisabled().privacySensitive()
                 .accessibilityLabel(L10n.tr("Поиск по настройкам"))
                 .accessibilityIdentifier("lenta.settings.search")
-                .onChange(of: query) { cursor = 0 }
-                .onSubmit { if results.indices.contains(cursor) { reveal(results[cursor]) } }
+                .onChange(of: query) { selectedID = nil }
+                .onSubmit {
+                    // AppKit may keep the submit handler from before the last arrow event.
+                    // Read the live selection instead of its render-time offset.
+                    if let index = SettingsDestination.selectionIndex(in: results, id: selectedID) {
+                        reveal(results[index])
+                    }
+                }
                 .onExitCommand { query = ""; focused.wrappedValue = false }
                 .onKeyPress(.downArrow) {
-                    guard !results.isEmpty else { return .ignored }
-                    cursor = min(results.count - 1, cursor + 1)
+                    guard let cursor = SettingsDestination.selectionIndex(in: results, id: selectedID) else { return .ignored }
+                    selectedID = results[min(results.count - 1, cursor + 1)].id
                     return .handled
                 }
                 .onKeyPress(.upArrow) {
-                    guard !results.isEmpty else { return .ignored }
-                    cursor = max(0, cursor - 1)
+                    guard let cursor = SettingsDestination.selectionIndex(in: results, id: selectedID) else { return .ignored }
+                    selectedID = results[max(0, cursor - 1)].id
                     return .handled
                 }
             if !query.isEmpty {
                 Button { query = ""; focused.wrappedValue = true } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 20, height: 24).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(L10n.tr("Очистить поиск"))
             }
         }
         .font(theme.typeface(13, weight: .regular))
         .padding(.horizontal, 8).frame(height: 30)
-        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused.wrappedValue ? Color.accentColor : Color.clear))
+        .background(Color.primary.opacity(0.055), in: field)
+        .overlay(field.strokeBorder(focused.wrappedValue ? style.accent : (style.increased ? style.border : Color.primary.opacity(0.10)),
+                                    lineWidth: focused.wrappedValue ? 1.5 : 1).allowsHitTesting(false))
         .padding(.bottom, 8)
         if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ScrollViewReader { reader in
@@ -304,26 +325,15 @@ struct SettingsFindField: View {
                         }
                         ForEach(Array(results.enumerated()), id: \.element.id) { offset, item in
                             Button { reveal(item) } label: {
-                                HStack(alignment: .top, spacing: 7) {
-                                    Image(systemName: icon(item.page)).frame(width: 16).accessibilityHidden(true).foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(item.label).font(.callout).fixedSize(horizontal: false, vertical: true)
-                                        Text(item.context)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                                .background(offset == cursor ? Color.accentColor.opacity(0.15) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: theme.controlRadius))
-                                .contentShape(Rectangle())
+                                SettingsSidebarLabel(icon: icon(item.page), title: item.label,
+                                                     detail: item.context, selected: offset == cursor)
                             }
                             .buttonStyle(.plain).id(offset)
                             .accessibilityAddTraits(cursor == offset ? .isSelected : [])
                         }
                     }
                 }
-                .onChange(of: cursor) { reader.scrollTo(cursor) }
+                .onChange(of: cursor) { if let cursor { reader.scrollTo(cursor) } }
                 .onChange(of: query) { reader.scrollTo(0, anchor: .top) }
             }
         }

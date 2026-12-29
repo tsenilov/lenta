@@ -1,6 +1,45 @@
 import SwiftUI
 import LentaCore
 
+/// Keep the same label in the list, VoiceOver and the destructive confirmation.
+/// Names can repeat after migration or when two Macs share a computer name.
+struct SyncDeviceLabels<ID: Hashable> {
+    private var labels = [ID: String]()
+
+    init(_ devices: [(ID, String)], current: String, suffix: (ID) -> String) {
+        func key(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let local = key(current)
+        let groups = Dictionary(grouping: devices, by: { key($0.1) })
+        var reserved = Set(groups.keys)
+        reserved.insert(local)
+        for (name, group) in groups {
+            if group.count == 1, name != local {
+                labels[group[0].0] = group[0].1
+                continue
+            }
+            let ids = group.map { suffix($0.0) }
+            var length = 6
+            while Set(ids.map { $0.prefix(length) }).count < ids.count,
+                  length < (ids.first?.count ?? 0) { length += 2 }
+            for ((id, title), token) in zip(group, ids) {
+                let base = title + " · " + token.prefix(length)
+                var label = base
+                var index = 1
+                // A user-supplied name may already contain the generated suffix.
+                while !reserved.insert(key(label)).inserted {
+                    index += 1
+                    label = base + " (\(index))"
+                }
+                labels[id] = label
+            }
+        }
+    }
+
+    subscript(id: ID) -> String? { labels[id] }
+}
+
 /// Membership is independent of the local device storage list, which can
 /// include restored archives, hidden histories and devices from older syncs.
 struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
@@ -57,17 +96,26 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     }
 
     private var devices: some View {
-        SettingsCard(L10n.tr("Устройства Ленты"), icon: "laptopcomputer", help:
+        let local = model.deviceName
+        let simple = SyncDeviceLabels(model.simpleConnectedDevices.filter { !$0.isCurrent }.map {
+            ($0.id, $0.device.name)
+        }, current: local) { $0.uuidString.replacingOccurrences(of: "-", with: "") }
+        let peers = model.protectedSyncState?.trusted ?? []
+        let known = peers.isEmpty ? [:] : Dictionary(model.knownDevices.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let protected = SyncDeviceLabels(peers.map { device in
+            (device.id, device.historyDeviceID.flatMap { known[$0] } ?? fallbackName(device))
+        }, current: local) { $0.map { String(format: "%02X", $0) }.joined() }
+        return SettingsCard(L10n.tr("Устройства Ленты"), icon: "laptopcomputer", help:
             model.syncEnrollment == .simple ? L10n.tr("Штатная Лента остановит обмен при следующем подключении. История на этом устройстве останется.")
                 : L10n.tr("Отозванный Mac сохранит уже скачанные данные. Лента покажет, какие устройства прекратили отправку новых записей.")) {
             if model.syncEnrollment == .simple {
-                simpleDevices
+                simpleDevices(simple)
             } else if let state = model.protectedSyncState {
                 deviceLabel(model.deviceName, current: true, date: model.lastSyncedAt)
                 nameEditor
                 ForEach(state.trusted, id: \.id) { device in
                     Divider()
-                    let name = deviceName(device)
+                    let name = protected[device.id] ?? deviceName(device)
                     deviceRow(name, current: false, date: nil) {
                         selectedPeer = device
                         revoking = true
@@ -84,7 +132,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .alert(disconnectTitle(selectedMember.map(memberName)), isPresented: $disconnecting, presenting: selectedMember) { member in
+        .alert(disconnectTitle(selectedMember.map { $0.isCurrent ? local : simple[$0.id] ?? $0.device.name }), isPresented: $disconnecting, presenting: selectedMember) { member in
             Button(L10n.tr("Отмена"), role: .cancel) {}
             Button(L10n.tr("Отключить"), role: .destructive) {
                 operationError = nil
@@ -97,7 +145,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
             Text(member.isCurrent ? L10n.tr("Лента отметит этот Mac как отключённый и выйдет из Google. Для повторного подключения потребуется вход. История останется на этом Mac.")
                  : L10n.tr("Штатная Лента остановит обмен при следующем подключении. История на этом устройстве останется."))
         }
-        .alert(disconnectTitle(selectedPeer.map(deviceName)), isPresented: $revoking, presenting: selectedPeer) { peer in
+        .alert(disconnectTitle(selectedPeer.map { protected[$0.id] ?? deviceName($0) }), isPresented: $revoking, presenting: selectedPeer) { peer in
             Button(L10n.tr("Отмена"), role: .cancel) {}
             Button(L10n.tr("Отозвать доступ"), role: .destructive) {
                 Task { await model.revokeProtectedPeer(peer) }
@@ -107,7 +155,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
         }
     }
 
-    @ViewBuilder private var simpleDevices: some View {
+    @ViewBuilder private func simpleDevices(_ labels: SyncDeviceLabels<UUID>) -> some View {
         let members = model.simpleConnectedDevices
         let hasCurrent = members.contains(where: \.isCurrent)
         if !hasCurrent {
@@ -116,7 +164,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
         }
         ForEach(members) { member in
             if !hasCurrent || members.first?.id != member.id { Divider() }
-            let name = memberName(member)
+            let name = member.isCurrent ? model.deviceName : labels[member.id] ?? member.device.name
             let seen = member.isCurrent ? model.lastSyncedAt ?? member.device.lastSeen : member.device.lastSeen
             deviceRow(name, current: member.isCurrent, date: seen) {
                 selectedMember = member
@@ -124,13 +172,6 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
             }
             if member.isCurrent { nameEditor }
         }
-    }
-
-    private func memberName(_ member: SimpleDriveDevices.Member) -> String {
-        if member.isCurrent { return model.deviceName }
-        let name = member.device.name
-        let duplicate = model.simpleConnectedDevices.contains { $0.id != member.id && $0.device.name == name }
-        return duplicate ? name + " · " + String(member.id.uuidString.prefix(6)) : name
     }
 
     private func disconnectTitle(_ name: String?) -> String {
@@ -160,7 +201,11 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
 
     private func deviceName(_ device: CloudTrustV2.Device) -> String {
         if let id = device.historyDeviceID, let name = model.knownDevices.first(where: { $0.id == id })?.name { return name }
-        return "Mac " + device.id.prefix(4).map { String(format: "%02X", $0) }.joined()
+        return fallbackName(device)
+    }
+
+    private func fallbackName(_ device: CloudTrustV2.Device) -> String {
+        "Mac " + device.id.prefix(4).map { String(format: "%02X", $0) }.joined()
     }
 
     private func note(_ text: String) -> some View {

@@ -7,7 +7,17 @@ struct PreferencesView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     private var style: ThemeAppearance { ThemeAppearance(theme: model.theme, scheme: scheme, contrast: contrast) }
 
-    enum Page: String, CaseIterable { case general = "Основные", sync = "Синхронизация", privacy = "Приватность", mouse = "Мышь", keyboard = "Клавиши", data = "Данные и копии", updates = "Обновления" }
+    enum Page: String, CaseIterable {
+        case general = "Основные", sync = "Синхронизация", privacy = "Приватность"
+        case mouse = "Мышь", keyboard = "Клавиши"
+        case data = "Данные и копии", updates = "Обновления"
+
+        func adjacent(down: Bool) -> Self? {
+            guard let index = Self.allCases.firstIndex(of: self) else { return nil }
+            let next = index + (down ? 1 : -1)
+            return Self.allCases.indices.contains(next) ? Self.allCases[next] : nil
+        }
+    }
     @ObservedObject var model: AppModel
     @ObservedObject var auth: GoogleOAuth
     @State var page: Page = .general
@@ -24,6 +34,7 @@ struct PreferencesView: View {
     @State private var jump: SettingsDestination.Jump?
     @State private var availableRows: [Page: Set<SettingsDestination.Row>] = [:]
     @FocusState private var finding: Bool
+    @FocusState private var focusedPage: Page?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -209,9 +220,11 @@ struct PreferencesView: View {
             SettingsFindField(query: $settingsQuery, focused: $finding, manualOrder: !model.historyOrder.isEmpty,
                               resolve: resolveSearchResult, icon: pageIcon, reveal: reveal)
             if settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ScrollView {
-                    pages
-                }.scrollIndicators(.hidden)
+                ScrollViewReader { reader in
+                    ScrollView { pages }
+                        .scrollIndicators(.hidden)
+                        .onChange(of: page, initial: true) { reader.scrollTo(page) }
+                }
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 16)
@@ -223,22 +236,26 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Page.allCases, id: \.self) { item in
                 if item == .mouse || item == .data { Divider().padding(.vertical, 6) }
-                Button { jump = nil; finding = false; page = item } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: pageIcon(item)).frame(width: 17).accessibilityHidden(true)
-                            .foregroundStyle(page == item ? style.accent : Color.secondary)
-                        Text(L10n.tr(item.rawValue)).multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(model.theme.typeface(13, weight: page == item ? .semibold : .regular))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 9).padding(.vertical, 9)
-                    .background(page == item ? style.accent.opacity(style.increased ? 0.26 : 0.14) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: model.theme.controlRadius))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected : [])
+                Button { selectPage(item) } label: {
+                    SettingsSidebarLabel(icon: pageIcon(item), title: L10n.tr(item.rawValue), selected: page == item)
+                }
+                .buttonStyle(.plain).accessibilityAddTraits(page == item ? .isSelected : [])
+                .focused($focusedPage, equals: item)
+                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                    guard press.modifiers.intersection([.command, .option, .shift, .control]).isEmpty else { return .ignored }
+                    if let next = item.adjacent(down: press.key == .downArrow) { selectPage(next) }
+                    return .handled
+                }
+                .id(item)
             }
         }
+    }
+
+    private func selectPage(_ item: Page) {
+        jump = nil
+        finding = false
+        focusedPage = item
+        page = item
     }
 
     private var googleBusy: Bool {
@@ -351,16 +368,8 @@ struct PreferencesView: View {
                     get: { !model.sidebarCollapsed }, set: { model.sidebarCollapsed = !$0 }
                 ))
                 Divider()
-                let height = L10n.tr("{0}% экрана", arguments: [String(Int(model.panelHeightFraction * 100))])
-                HStack {
-                    Text(L10n.tr("Высота панели"))
-                    Spacer()
-                    Text(height)
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-                HStack {
-                    Slider(value: $model.panelPercent, in: 25...50).accessibilityLabel(L10n.tr("Высота панели")).accessibilityValue(height)
-                        .settingsRow(L10n.tr("Высота панели"))
+                SettingsSlider(title: L10n.tr("Высота панели"), formatted: Self.panelHeightLabel(model.panelPercent),
+                               value: $model.panelPercent, range: 25...50) {
                     Button { model.resetPanelSize() } label: { Image(systemName: "arrow.counterclockwise") }
                         .help(L10n.tr("Размер по умолчанию")).accessibilityLabel(L10n.tr("Размер по умолчанию")).settingsRow(L10n.tr("Размер по умолчанию"))
                 }
@@ -402,6 +411,10 @@ struct PreferencesView: View {
                 }
             }
         }
+    }
+
+    static func panelHeightLabel(_ percent: Double) -> String {
+        L10n.tr("{0}% экрана", arguments: [String(Int(percent.rounded()))])
     }
 
     @ViewBuilder private var recording: some View {

@@ -145,14 +145,6 @@ struct MousePreferencesView: View {
 
     private func wheelSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
         let formatted = String(format: format, locale: L10n.locale, value.wrappedValue)
-        return VStack(spacing: 3) {
-            HStack {
-                Text(title).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Text(formatted)
-                    .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-            }
-            Slider(value: value, in: range).accessibilityLabel(title).accessibilityValue(formatted)
-        }.settingsRow(title)
+        return SettingsSlider(title: title, formatted: formatted, value: value, range: range) { EmptyView() }
     }
 }
