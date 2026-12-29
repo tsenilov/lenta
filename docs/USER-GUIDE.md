@@ -74,11 +74,13 @@ If Lenta detects that the target window changed before a paste, the card stays o
 3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. Words appear at the cursor and may change as you speak in supported editors. Selections are replaced when you finish. Very large documents and some editors also use final insertion only. The receiving app may autosave draft words.
 4. Press the same key again or **Esc** to finish. Recording stops automatically after 10 minutes. A spinner on the icon indicates final recognition. Both shortcuts finish recognition and try to insert the final text in the original field. Pausing history does not mute the microphone.
 
-**Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. In web editors the preview stays on one line until you finish dictating. If the editor does not accept a line break, check the field before pasting manually.
+**Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. In web editors the draft stays on one line while you speak. When you finish, Lenta inserts line breaks in multiline editors and uses spaces in single-line fields. History keeps the line breaks.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The system clipboard stays unchanged.
 
 **History.** If focus moves or insertion can’t be confirmed, look for the final text in Lenta history. Check the original field before pasting, since some text may already be there. Whether insertion succeeds or falls back to history, recording pauses, original app exclusions, the [key and token filter](#9-pause-exclusions-and-retention), duplicate settings and protected input restrictions apply. Saved cards sync like other text when sync is enabled. Audio stays on this Mac.
+
+If you pause history, edit app exclusions or switch the key and token filter on or off during recording or recognition, Lenta skips the entire phrase in history. If Lenta detects secure input, dictation stops. Words already inserted may remain in the field.
 
 **Alternative shortcut.** Under **Dictation shortcut**, choose **Microphone · ⌃⌥D**. On compatible keyboards Lenta temporarily maps the microphone key to F5. Custom mappings take priority. Turning off dictation or quitting Lenta releases the mapping.
 

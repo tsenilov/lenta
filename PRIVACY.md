@@ -188,13 +188,16 @@ It does not press Return or change the clipboard. The destination app can
 save or sync the text independently.
 
 If focus moves, Lenta stops writing to the original field. Words already
-entered can remain there. Recording continues until you stop it or reach the
-time limit. If focus moves or insertion can’t be confirmed, the final text can
-still appear in Lenta history.
+entered can remain there. Recording normally continues until you stop it
+or reach the time limit. When Lenta detects secure input, it cancels dictation
+and discards the pending history entry. Otherwise, if focus moves or insertion
+can’t be confirmed, the final text can still appear in Lenta history.
 
 Lenta can store the final text, original app, time and device as a history card.
-Recording pauses, original app exclusions, the
-[key and token filter](#clipboard-source-exclusions), duplicate settings and
-protected input restrictions apply. Saved text follows your history sync,
-backup and Spotlight settings.
+History must stay enabled throughout the recording and recognition.
+Pausing history, changing the app exclusion list or changing the
+[key and token filter](#clipboard-source-exclusions) cancels the pending
+entry, even if you undo that change before dictation ends. The original
+app’s exclusion, duplicate settings and protected input restrictions apply.
+Saved text follows your history sync, backup and Spotlight settings.
 Dictation preferences and microphone permission stay local to each Mac.
