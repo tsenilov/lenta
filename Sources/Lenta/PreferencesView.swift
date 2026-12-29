@@ -120,6 +120,16 @@ struct PreferencesView: View {
                     case .keyboard: keyboard
                     case .data:
                         storage
+                        if model.needsBackupConnection {
+                            Button {
+                                reveal(SettingsDestination(page: .sync, heading: "Google Drive", label: "Google Drive"))
+                            } label: {
+                                Label(L10n.tr("Настройки Google Drive…"), systemImage: "cloud")
+                            }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         FullArchivePreferencesView(model: model)
                         BackupPreferencesView(model: model)
                         deviceStorage
@@ -149,7 +159,9 @@ struct PreferencesView: View {
                     guard !Task.isCancelled, jump == request.jump,
                           destination?.rowID == request.row, destination?.heading == request.heading else { return }
                     if let row = request.row {
-                        reader.scrollTo(row, anchor: .center)
+                        // Keep the system/managed scrolling status above wheel controls in view.
+                        let wheel = page == .mouse && request.heading == L10n.tr("Параметры колеса")
+                        reader.scrollTo(row, anchor: wheel ? UnitPoint(x: 0.5, y: 0.68) : .center)
                     } else {
                         reader.scrollTo(request.heading, anchor: .top)
                     }

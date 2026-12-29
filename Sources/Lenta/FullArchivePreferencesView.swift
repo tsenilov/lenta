@@ -110,7 +110,8 @@ struct FullArchivePreferencesView: View {
                 else { model.automaticArchiveBackups = false }
             }
         ), hint: L10n.tr("Ежедневная копия на Google Drive"), context: L10n.tr("Архив истории")).disabled(busy)
-        BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticArchiveBackups)
+        BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticArchiveBackups,
+                           hasConnectionLink: model.needsBackupConnection)
         PreferenceActions {
             Button(L10n.tr("Копии на Google Drive…")) {
                 perform {

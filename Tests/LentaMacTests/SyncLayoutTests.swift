@@ -79,6 +79,7 @@ import XCTest
         let login = GoogleOAuth(loadSavedCredentials: false, bundledClientURL: client, session: session,
                                 openBrowser: { _ in XCTFail("Layout must never open a browser"); return false })
         XCTAssertTrue(login.configured)
+        XCTAssertTrue(home.needsBackupConnection)
         try await checkPage(home, auth: login, state: "sign-in")
         login.signingIn = true
         try await checkPage(home, auth: login, state: "signing-in")
@@ -103,6 +104,7 @@ import XCTest
         XCTAssertTrue(home.syncWaitingForNetwork)
         XCTAssertEqual(SidebarSyncBadge(model: home), .offline)
         XCTAssertEqual(PreferencesView(model: home, auth: home.auth).driveBadge, .offline)
+        XCTAssertFalse(home.needsBackupConnection)
         XCTAssertEqual(home.backupConnectionHint, L10n.tr("Ждём сеть"))
         try await checkPage(home, auth: home.auth, state: "offline")
 
@@ -111,6 +113,7 @@ import XCTest
         await work.synchronize()
         XCTAssertTrue(work.simpleDeviceDisconnected)
         XCTAssertNil(PreferencesView(model: work, auth: work.auth).driveBadge)
+        XCTAssertFalse(work.needsBackupConnection)
         XCTAssertEqual(work.backupConnectionHint, L10n.tr("Этот Mac отключён от синхронизации."))
         try await checkPage(work, auth: work.auth, state: "disconnected")
     }

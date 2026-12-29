@@ -204,6 +204,10 @@ struct SettingsBackupSelection {
 }
 
 extension AppModel {
+    var needsBackupConnection: Bool {
+        !auth.connected && !simpleDeviceDisconnected && googleRecoveryRequired == nil
+    }
+
     var backupConnectionHint: String? {
         if simpleDeviceDisconnected { return L10n.tr("Этот Mac отключён от синхронизации.") }
         if let scope = googleRecoveryRequired {
@@ -219,9 +223,15 @@ extension AppModel {
 struct BackupScheduleHint: View {
     let message: String?
     let scheduled: Bool
+    let hasConnectionLink: Bool
 
     var body: some View {
-        if let message {
+        if hasConnectionLink {
+            if scheduled {
+                Label(L10n.tr("Копирование приостановлено."), systemImage: "pause.circle")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let message {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: scheduled ? "pause.circle" : "info.circle")
                     .accessibilityHidden(true)
@@ -277,7 +287,8 @@ struct BackupPreferencesView: View {
             Divider()
             SettingsSwitch(title: L10n.tr("Каждый день на Google Drive"), isOn: $model.automaticSettingsBackups,
                            hint: L10n.tr("Ежедневная копия настроек на Google Drive"), context: L10n.tr("Только настройки"))
-            BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticSettingsBackups)
+            BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticSettingsBackups,
+                               hasConnectionLink: model.needsBackupConnection)
             PreferenceActions {
                 Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
                 Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
