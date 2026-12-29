@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.58 · build 78**
+**Lenta 0.5.59 · build 79**
 
 [Shortcuts](#2-open-select-and-paste) · [Dictation](#dictation) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -332,6 +332,8 @@ The shelf and Privacy show when recording resumes. Shortening retention previews
 the affected local records. When connected, Lenta waits for remote favorites
 and collection changes before cleanup.
 
+If Google Drive is disconnected, choose **Google Drive Settings…** in **Data and backups** to open Sync. Local backups work without signing in.
+
 In **Data and backups**, choose a retention period or unlimited retention. Expiry is
 based on last use and applies to this Mac's ordinary history. Favorites, pinned cards and cards in regular collections are protected from automatic expiry.
 
@@ -377,7 +379,9 @@ sync in Lenta’s private application folder. The first Mac can be offline when
 another Mac connects. **History** shows this Mac’s copies. Other Macs have
 separate histories and favorites are shared.
 
-**Lenta devices** shows enrolled Macs and their last exchange. Choose
+**Lenta devices** shows enrolled Macs and their last exchange. If names match,
+other Macs get short labels. Check that the label in the confirmation matches
+the Mac you chose in the list. Choose
 **Disconnect** to stop that enrollment. The selected Mac stops exchanging data
 when it next checks Drive. Its saved history stays on that Mac. Signing in again
 explicitly can register it again. Google account access is managed in Google.
