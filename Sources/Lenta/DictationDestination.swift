@@ -49,12 +49,21 @@ struct DictationDestination {
     // writes. Identify web controls by ancestry rather than a list of app names.
     private static func isWebEditor(_ field: AXUIElement) -> Bool {
         var node = field
-        for _ in 0..<12 {
-            guard let parent = read(node, kAXParentAttribute),
-                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(300))
+        return hasWebAncestor {
+            guard ContinuousClock.now < deadline, let parent = read(node, kAXParentAttribute),
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
             node = parent as! AXUIElement
             AXUIElementSetMessagingTimeout(node, 0.12)
-            guard let role = read(node, kAXRoleAttribute) as? String else { break }
+            return read(node, kAXRoleAttribute) as? String
+        }
+    }
+
+    // Nested Chromium editors can be many groups below the web area.
+    // Bound both the time spent on AX calls and the depth of a cyclic tree.
+    static func hasWebAncestor(nextRole: () -> String?) -> Bool {
+        for _ in 0..<64 {
+            guard !Task.isCancelled, let role = nextRole() else { break }
             if role == "AXWebArea" { return true }
             if role == kAXWindowRole || role == kAXApplicationRole { break }
         }
@@ -121,12 +130,14 @@ struct DictationDestination {
         return nil
     }
 
-    static func replacing(_ range: CFRange, in value: String, with text: String) -> String? {
+    static func replacing(_ range: CFRange, in value: String, with text: String,
+                          expectedSelection: String? = nil) -> String? {
         let count = value.utf16.count
         guard range.location >= 0, range.location <= count, range.length >= 0,
               range.length <= count - range.location,
               let indices = Range(NSRange(location: range.location, length: range.length), in: value),
               indices.lowerBound.samePosition(in: value) != nil, indices.upperBound.samePosition(in: value) != nil else { return nil }
+        if let expectedSelection, !value[indices].utf16.elementsEqual(expectedSelection.utf16) { return nil }
         return value.replacingCharacters(in: indices, with: text)
     }
 
@@ -185,7 +196,10 @@ struct DictationDestination {
             event.flags = []
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
-        guard unchanged(range), !Self.modifiersHeld, !IsSecureEventInputEnabled(), sessionActive() else { return false }
+        // Unlike an AX write to a specific element, postToPid reaches the
+        // currently focused editor. A slow selection read can outlive focus.
+        guard unchanged(range), let current = Self.focused(in: pid), CFEqual(current, field),
+              !Self.modifiersHeld, !IsSecureEventInputEnabled(), sessionActive() else { return false }
         down.postToPid(pid)
         up.postToPid(pid)
         return true
@@ -199,18 +213,22 @@ struct DictationDestination {
         if status == .success && writable.boolValue {
             attribute = kAXSelectedTextAttribute
             replacement = text
+            guard unchanged(range) else { return false }
         } else {
             guard status == .success || status == .attributeUnsupported,
                   read(kAXRoleAttribute) as? String == kAXTextFieldRole,
                   AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
                   writable.boolValue, let original = read(kAXValueAttribute) as? String,
-                  let updated = Self.replacing(range, in: original, with: text),
+                  let updated = Self.replacing(range, in: original, with: text, expectedSelection: selectedText),
+                  // AX selection and focus checks can block. Read the value
+                  // again afterwards so a concurrent edit isn't overwritten.
+                  unchanged(range),
                   let latest = read(kAXValueAttribute) as? String,
-                  latest.utf16.elementsEqual(original.utf16) else { return false }
+                  latest.utf16.elementsEqual(original.utf16), unchanged(range) else { return false }
             attribute = kAXValueAttribute
             replacement = updated
         }
-        guard unchanged(range), !IsSecureEventInputEnabled(), sessionActive() else { return false }
+        guard !IsSecureEventInputEnabled(), sessionActive() else { return false }
         let result = AXUIElementSetAttributeValue(field, attribute as CFString, replacement as CFString)
         return result == .success || result == .cannotComplete
     }
@@ -250,16 +268,27 @@ struct DictationDestination {
         }
         guard sessionActive(), unchanged(range) else { return false }
         let wasPresent = matches(text, start: range.location)
-        guard webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
-            : sendNativeText(text, at: range, sessionActive: sessionActive) else { return false }
-        // Poll only for confirmation. A timeout is ambiguous, so never send twice.
-        for delay in [0, 35, 75, 135, 250] {
-            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard sessionActive(), stillFocused else { return false }
+        return await Self.deliverOnce(sessionActive: sessionActive, send: {
+            webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
+                : sendNativeText(text, at: range, sessionActive: sessionActive)
+        }, confirm: {
+            guard stillFocused else { return nil }
             let now = matches(text, start: range.location)
             let caret = now == true && wasPresent != false ? Self.selection(of: field) : nil
-            if Self.confirmed(before: wasPresent, after: now, caret: caret,
-                              expectedEnd: range.location + text.utf16.count) { return true }
+            return Self.confirmed(before: wasPresent, after: now, caret: caret,
+                                  expectedEnd: range.location + text.utf16.count)
+        })
+    }
+
+    @MainActor static func deliverOnce(sessionActive: @MainActor () -> Bool,
+                                       send: () -> Bool, confirm: () -> Bool?) async -> Bool {
+        guard !Task.isCancelled, sessionActive(), send() else { return false }
+        // Poll only for confirmation. A timeout is ambiguous, so never send twice.
+        // A nil observation means the original field is no longer available.
+        for delay in [0, 35, 75, 135, 250] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, sessionActive(), let confirmed = confirm() else { return false }
+            if confirmed { return !Task.isCancelled && sessionActive() }
         }
         return false
     }

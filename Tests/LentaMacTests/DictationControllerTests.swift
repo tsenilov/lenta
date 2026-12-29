@@ -46,6 +46,8 @@ import LentaCore
         XCTAssertFalse(DictationController.sessionAllowsDictation([console: true, login: false]))
         XCTAssertFalse(DictationController.sessionAllowsDictation([console: false, login: true]))
         XCTAssertFalse(DictationController.sessionAllowsDictation([console: true, login: true, lock: true]))
+        XCTAssertFalse(DictationController.sessionAllowsDictation([console: true, login: true, lock: "unknown"]))
+        XCTAssertFalse(DictationController.sessionAllowsDictation([console: true, login: true, lock: NSNull()]))
         XCTAssertTrue(DictationController.sessionAllowsDictation([console: true, login: true]))
         XCTAssertTrue(DictationController.sessionAllowsDictation([console: true, login: true, lock: false]))
     }

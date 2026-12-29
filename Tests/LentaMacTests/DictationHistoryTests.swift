@@ -4,19 +4,40 @@ import LentaCore
 @testable import Lenta
 
 @MainActor final class DictationHistoryTests: XCTestCase {
+    private func testSource() throws -> NSRunningApplication {
+        // A command-line XCTest runner may have no Launch Services entry.
+        // Only use process identity, never the active app, windows or AX.
+        // The system Dock provides a stable bundle ID for exclusion tests.
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let app = NSRunningApplication(processIdentifier: ownPID),
+           !app.isTerminated, app.bundleIdentifier?.isEmpty == false { return app }
+        let dock = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
+            .first { $0.processIdentifier > 0 && !$0.isTerminated })
+        let source = try XCTUnwrap(NSRunningApplication(processIdentifier: dock.processIdentifier))
+        XCTAssertFalse(source.isTerminated)
+        XCTAssertEqual(source.bundleIdentifier, "com.apple.dock")
+        return source
+    }
+
+    private func isolatedModel(_ root: URL, _ board: NSPasteboard) throws -> AppModel {
+        let suite = "org.lenta.dictation.history." + root.lastPathComponent
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation",
+                        settingsDefaults: defaults, updateChannelEnabled: false)
+    }
+
     func testDictationUsesTextHistoryWithoutChangingClipboard() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
+        let model = try isolatedModel(root, board)
         model.paused = false
         model.excludedApps = ""
         board.clearContents()
         XCTAssertTrue(board.setString("original", forType: .string))
         let version = board.changeCount
-        let target = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
-        XCTAssertNotNil(NSRunningApplication(processIdentifier: target.processIdentifier))
-        XCTAssertFalse(target.isTerminated)
+        let target = try testSource()
         XCTAssertNil(model.fatalError)
         let text = "Первая строка\nВторая строка"
         for _ in 0..<2 { model.recordDictation(text, pid: target.processIdentifier) }
@@ -35,7 +56,7 @@ import LentaCore
         await model.waitForPendingEdits()
         XCTAssertEqual(model.library.visible.count, 2)
         await model.prepareForTermination()
-        let reopened = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
+        let reopened = try isolatedModel(root, board)
         XCTAssertNil(reopened.fatalError)
         XCTAssertEqual(reopened.library.visible.count, 2)
         XCTAssertTrue(reopened.library.visible.allSatisfy { $0.content?.value.text == text })
@@ -46,8 +67,8 @@ import LentaCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
-        let target = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        let model = try isolatedModel(root, board)
+        let target = try testSource()
         let pid = target.processIdentifier
         model.paused = false
         model.excludedApps = ""
@@ -59,10 +80,15 @@ import LentaCore
         model.paused = false
         await model.waitForPendingEdits()
         model.recordDictation("before exclusion", pid: pid)
-        model.excludedApps = "  " + (target.bundleIdentifier ?? "unknown").uppercased() + "  "
+        let sourceID = try XCTUnwrap(target.bundleIdentifier)
+        model.excludedApps = "  " + sourceID.uppercased() + "  "
         model.recordDictation("excluded", pid: pid)
         await model.waitForPendingEdits()
         XCTAssertTrue(model.library.visible.isEmpty)
+        model.excludedApps = ""
+        model.recordDictation("allowed", pid: pid)
+        await model.waitForPendingEdits()
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["allowed"])
         await model.prepareForTermination()
     }
 
@@ -70,8 +96,8 @@ import LentaCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "dictation")
-        let pid = try XCTUnwrap(NSWorkspace.shared.frontmostApplication).processIdentifier
+        let model = try isolatedModel(root, board)
+        let pid = try testSource().processIdentifier
         model.paused = false
         model.excludedApps = ""
         model.skipClipboardSecrets = true
@@ -81,6 +107,11 @@ import LentaCore
         await model.waitForPendingEdits()
         XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["123456"])
         model.skipClipboardSecrets = false
+        model.recordDictation(synthetic, pid: pid)
+        model.skipClipboardSecrets = true
+        model.skipClipboardSecrets = false
+        await model.waitForPendingEdits()
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["123456"])
         model.recordDictation(synthetic, pid: pid)
         await model.waitForPendingEdits()
         XCTAssertTrue(model.library.visible.contains { $0.content?.value.text == synthetic })

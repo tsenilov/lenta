@@ -3,6 +3,70 @@ import XCTest
 @testable import Lenta
 
 final class DictationDestinationTests: XCTestCase {
+    func testDeepEditorUsesWebInputOnlyInsideAWebArea() {
+        var roles = (Array(repeating: kAXGroupRole, count: 32) + ["AXWebArea"]).makeIterator()
+        XCTAssertTrue(DictationDestination.hasWebAncestor { roles.next() })
+        for boundary in [kAXWindowRole, kAXApplicationRole] {
+            var native = [kAXGroupRole, boundary, "AXWebArea"].makeIterator()
+            XCTAssertFalse(DictationDestination.hasWebAncestor { native.next() })
+        }
+        var reads = 0
+        XCTAssertFalse(DictationDestination.hasWebAncestor {
+            reads += 1
+            return reads <= 100 ? kAXGroupRole : "AXWebArea"
+        })
+        XCTAssertLessThan(reads, 100)
+    }
+
+    @MainActor func testDelayedConfirmationAndTimeoutNeverRepeatTheWrite() async {
+        for accepts in [true, false] {
+            var writes = 0, polls = 0
+            let inserted = await DictationDestination.deliverOnce(sessionActive: { true }, send: {
+                writes += 1
+                return true
+            }, confirm: {
+                polls += 1
+                return accepts && polls > 1
+            })
+            XCTAssertEqual(inserted, accepts)
+            XCTAssertEqual(writes, 1)
+            XCTAssertGreaterThan(polls, 1)
+        }
+    }
+
+    @MainActor func testSwitchWhileCheckingTheFieldInvalidatesConfirmation() async {
+        var active = true
+        let inserted = await DictationDestination.deliverOnce(sessionActive: { active }, send: { true }, confirm: {
+            active = false
+            return true
+        })
+        XCTAssertFalse(inserted)
+        let retried = await DictationDestination.deliverOnce(sessionActive: { active }, send: {
+            XCTFail("No delivery in another application")
+            return true
+        }, confirm: { true })
+        XCTAssertFalse(retried)
+    }
+
+    @MainActor func testCancellationBeforeWriteAndDuringVerification() async {
+        for cancelBeforeWrite in [true, false] {
+            let result = await Task {
+                var writes = 0
+                if cancelBeforeWrite { withUnsafeCurrentTask { $0?.cancel() } }
+                let accepted = await DictationDestination.deliverOnce(sessionActive: { true }, send: {
+                    writes += 1
+                    return true
+                }, confirm: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                })
+                return (accepted, writes)
+            }.value
+            XCTAssertFalse(result.0)
+            XCTAssertEqual(result.1, cancelBeforeWrite ? 0 : 1)
+        }
+    }
+
     func testWebAndNativeControls() {
         for (role, subrole) in [(kAXTextFieldRole, "AXTextEntry"), (kAXTextAreaRole, "AXContentEditable")] {
             XCTAssertTrue(DictationDestination.permitsInsertion(role: role, subrole: subrole, result: .success, secureInput: false))
@@ -28,6 +92,13 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertNil(replace(-1, 1))
         XCTAssertNil(replace(2, Int.max))
         XCTAssertNil(replace(Int.max, 0))
+    }
+
+    func testWholeFieldFallbackRequiresSelectionAndValueToAgree() {
+        let span = CFRange(location: 2, length: 3)
+        let value = "😀кот дома"
+        XCTAssertEqual(DictationDestination.replacing(span, in: value, with: "пёс", expectedSelection: "кот"), "😀пёс дома")
+        XCTAssertNil(DictationDestination.replacing(span, in: value, with: "пёс", expectedSelection: "сон"))
     }
 
     func testWebEventsOnlyCarryPlainText() {

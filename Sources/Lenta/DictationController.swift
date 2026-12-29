@@ -245,9 +245,11 @@ private actor SpeechDecoder {
 
     static func sessionAllowsDictation(_ session: [String: Any]?) -> Bool {
         guard let session else { return false }
+        // An unlocked session may omit this key. An unreadable flag cannot
+        // establish that it is safe to record or reveal the transcript.
+        if let locked = session["CGSSessionScreenIsLocked"], locked as? Bool != false { return false }
         return session[kCGSessionOnConsoleKey as String] as? Bool == true
             && session[kCGSessionLoginDoneKey as String] as? Bool == true
-            && session["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
     private func checkSession() -> Bool {
@@ -279,7 +281,7 @@ private actor SpeechDecoder {
         if let originalPID {
             recipientMonitor = NSWorkspace.shared.notificationCenter
                 .publisher(for: NSWorkspace.didActivateApplicationNotification)
-                .receive(on: RunLoop.main)
+                .receive(on: DispatchQueue.main)
                 .sink { [weak self] notification in
                     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
                     if app?.processIdentifier != originalPID { self?.leaveRecipient() }
@@ -296,6 +298,7 @@ private actor SpeechDecoder {
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
             starting = false
             recorder = audio
+            guard checkSession() else { return }
             // A missed lock notification must also stop a silent recording.
             let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
                                  userInfo: nil, repeats: true)
@@ -381,7 +384,11 @@ private actor SpeechDecoder {
             }
             let target = destination
             let inserted = await target?.insert(text, sessionActive: {
-                self.destination != nil && self.checkSession()
+                // Focus may move while an AX read is blocking the main actor,
+                // before the activation notification reaches the monitor.
+                guard !Task.isCancelled, self.destination != nil, self.checkSession() else { return false }
+                guard self.recipientIsActive else { self.leaveRecipient(); return false }
+                return true
             }) == true
             guard !Task.isCancelled, checkSession() else { return }
             if inserted, let target {
