@@ -34,42 +34,33 @@ import XCTest
         XCTAssertFalse(controller.busy, "Never restart a user-initiated download")
     }
 
-    func testTranscriptEditsStayHiddenUntilExplicitActionAndAreReleasedOnDisable() async throws {
+    func testUnconfirmedInsertionSavesOnceWithoutPresentingOrReopeningText() throws {
         _ = NSApplication.shared
         let suite = "org.lenta.dictation." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(false, forKey: "dictation.enabled")
         let controller = DictationController(defaults: defaults)
         defer { controller.shutdown() }
-        let window = controller.makeTranscript("synthetic")
-        let scroll = try XCTUnwrap(window.contentView as? NSScrollView)
-        let editor = try XCTUnwrap(scroll.documentView as? NSTextView)
-        XCTAssertFalse(window.isRestorable)
-        XCTAssertEqual(window.sharingType, .none)
-        XCTAssertTrue(window.styleMask.contains(.resizable))
-        XCTAssertEqual(window.titlebarAccessoryViewControllers.count, 1)
-        let copy = try XCTUnwrap(window.titlebarAccessoryViewControllers.first?.view as? NSButton)
-        XCTAssertNotNil(copy.action)
-        XCTAssertTrue(copy.target === controller)
-        XCTAssertTrue(editor.isEditable)
-        XCTAssertFalse(editor.isRichText)
-        XCTAssertTrue(editor.allowsUndo)
-        XCTAssertFalse((editor.accessibilityLabel() ?? "").isEmpty)
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 9, length: 0))
-        editor.string = ""
-        editor.didChangeText()
-        XCTAssertFalse(copy.isEnabled)
-        editor.string = "manual edit"
-        editor.didChangeText()
-        XCTAssertTrue(copy.isEnabled)
-        controller.stopForPrivacy()
+        let source = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.dock").first)
+        let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        var saved: [String] = []
+        controller.onResult = { text, pid in
+            XCTAssertEqual(pid, source.processIdentifier)
+            saved.append(text)
+        }
+        controller.beginHistory(source, secure: false)
+        controller.complete("First\nSecond")
+        controller.complete("duplicate")
         controller.resumeLocalPreparation(session: unlocked)
-        XCTAssertFalse(window.isVisible)
-        XCTAssertTrue(scroll.documentView === editor)
-        XCTAssertEqual(editor.string, "manual edit")
-        controller.setEnabled(false)
-        XCTAssertNil(scroll.documentView)
+        XCTAssertEqual(saved, ["First\nSecond"])
+        XCTAssertTrue(NSApp.windows.allSatisfy { windows.contains(ObjectIdentifier($0)) })
+        controller.beginHistory(source, secure: true)
+        controller.complete("protected")
+        controller.beginHistory(source, secure: false)
+        controller.stopForPrivacy()
+        controller.complete("cancelled")
+        XCTAssertEqual(saved.count, 1)
     }
 
     func testCancellationStopsBeforeNextAudioChunk() async {

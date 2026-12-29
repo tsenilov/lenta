@@ -72,17 +72,13 @@ If Lenta detects that the target window changed before a paste, the card stays o
 1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
 2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
 3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. Words appear at the cursor and may change as you speak in supported editors. Selections are replaced when you finish. Very large documents and some editors also use final insertion only. The receiving app may autosave draft words.
-4. Press the same key again or **Esc** to finish. Recording stops automatically after 10 minutes. A spinner on the icon indicates final recognition. Both shortcuts keep the result in the field and save it to history when allowed. Pausing history does not mute the microphone.
+4. Press the same key again or **Esc** to finish. Recording stops automatically after 10 minutes. A spinner on the icon indicates final recognition. Both shortcuts finish recognition and try to insert the final text in the original field. Pausing history does not mute the microphone.
 
 **Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. If the editor does not accept a line break, check the field before pasting manually.
 
-**Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
+**Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The system clipboard stays unchanged.
 
-If you switch apps, Lenta stops writing in the original field. Stop recording, then press the dictation key again to open the text.
-
-**Manual paste.** If the field changes or Lenta cannot confirm insertion, Lenta offers the text for manual insertion. Check the field first to avoid pasting twice. Lenta won’t retry automatically. If needed, edit the text, choose **Copy** and paste with **⌘V**. If final recognition fails, you may still have a draft to review. Close the window before starting another recording.
-
-**History.** After confirming insertion, Lenta saves the text subject to recording pauses, destination app exclusions, the [key and token filter](#9-pause-exclusions-and-retention) and duplicate settings. Saved cards sync like other text when sync is enabled. Audio stays on this Mac. Drafts stay out of history. If you choose **Copy**, normal clipboard rules apply.
+**History.** If focus moves or insertion can’t be confirmed, look for the final text in Lenta history. Check the original field before pasting, since some text may already be there. Whether insertion succeeds or falls back to history, recording pauses, original app exclusions, the [key and token filter](#9-pause-exclusions-and-retention), duplicate settings and protected input restrictions apply. Saved cards sync like other text when sync is enabled. Audio stays on this Mac.
 
 **Alternative shortcut.** Under **Dictation shortcut**, choose **Microphone · ⌃⌥D**. On compatible keyboards Lenta temporarily maps the microphone key to F5. Custom mappings take priority. Turning off dictation or quitting Lenta releases the mapping.
 
@@ -540,7 +536,7 @@ The default [source build](../CONTRIBUTING.md#build-the-app) uses an ad hoc sign
 | Symptom | What to do |
 |---|---|
 | Card copies but does not paste | Check access for the target app in General settings, focus it, release shortcut keys or press ⌘V manually |
-| Dictation reopens the previous text | Close the transcript window and press the microphone key again |
+| Dictated text is missing from the field | Check the original field, then look for the result in Lenta history |
 | A feature is missing | Compare the installed version in **Settings → Updates** with the version at the top of this guide |
 | Google sign-in is unavailable in a local build | [Download the official release](https://github.com/tsenilov/lenta/releases/latest). Local history is available offline. |
 | Google 401 | Use the recovery button in Settings or Google Drive settings. Sign in to the same bound account and folder; local history is preserved |

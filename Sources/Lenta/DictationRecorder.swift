@@ -185,3 +185,40 @@ struct DictationResampler {
         return Array(UnsafeBufferPointer(start: result, count: Int(output.frameLength)))
     }
 }
+
+/// Keep normal speech unchanged. Lift quiet 100 ms blocks only, before
+/// the speech detector. Work off the audio callback on 16 kHz PCM.
+struct DictationInputLevel {
+    private var hold = 0
+    private var first = true
+
+    mutating func process(_ pcm: inout [Float]) {
+        guard !pcm.isEmpty else { return }
+        if first {
+            first = false
+            // When speech starts on the very first frame, give the voice
+            // detector 80 ms of silence without delaying microphone capture.
+            if pcm.prefix(320).contains(where: { abs($0) > 0.02 }) {
+                pcm.insert(contentsOf: repeatElement(0, count: 1280), at: 0)
+            }
+        }
+        for start in stride(from: 0, to: pcm.count, by: 1600) {
+            let end = min(start + 1600, pcm.count)
+            var peak: Float = 0
+            for i in start..<end { peak = max(peak, abs(pcm[i])) }
+            // Leave consonants and short pauses inside normal speech alone.
+            if peak >= 0.14 { hold = 4800 }
+            if hold > 0 {
+                if peak < 0.14 { hold = max(0, hold - (end - start)) }
+                continue
+            }
+            guard peak >= 0.001 else { continue }
+            let lift = min(16, 0.14 / peak) - 1
+            // Fade to unity over 5 ms at each boundary to avoid clicks.
+            for i in start..<end {
+                let ramp = min(80, i - start, end - 1 - i)
+                pcm[i] *= 1 + lift * Float(ramp) / 80
+            }
+        }
+    }
+}

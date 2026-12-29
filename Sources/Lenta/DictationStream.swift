@@ -64,6 +64,7 @@ actor DictationStream {
     private let engine: DictationEngine
     private let session: OpaquePointer
     private var resampler: DictationResampler?
+    private var level = DictationInputLevel()
     private var text: DictationStreamText
 
     init(engine: DictationEngine, session: OpaquePointer, language: String) {
@@ -78,9 +79,10 @@ actor DictationStream {
         try Task.checkCancellation()
         guard !samples.isEmpty else { return nil }
         if resampler == nil { resampler = try DictationResampler(rate: rate) }
-        guard let pcm = try resampler?.convert(samples, final: false), !pcm.isEmpty else { return nil }
+        guard var pcm = try resampler?.convert(samples, final: false), !pcm.isEmpty else { return nil }
         guard pcm.allSatisfy(\.isFinite) else { throw DictationRecorder.Failure.format }
         try Task.checkCancellation()
+        level.process(&pcm)
         guard let json = tinyasr_session_push(session, pcm, pcm.count) else { return nil }
         try Task.checkCancellation()
         return try text.update(Data(bytes: json, count: strlen(json)))

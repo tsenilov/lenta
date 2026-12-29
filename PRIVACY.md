@@ -187,17 +187,14 @@ For supported web editors, Lenta can send text input directly to the app.
 It does not press Return or change the clipboard. The destination app can
 save or sync the text independently.
 
-If insertion is unavailable or unconfirmed, Lenta keeps an editable transcript.
-Switching apps stops further insertion. Words already entered can remain in the field. Recording
-continues until you stop it, or the time limit is reached. After
-stopping, press the dictation key again to reveal the transcript.
-Check the field before pasting manually. Drafts stay in memory while the editor
-is open. They do not enter history automatically.
-Choosing **Copy** puts the text on the system clipboard, where other apps can
-read it and normal clipboard history rules apply.
+If focus moves, Lenta stops writing to the original field. Words already
+entered can remain there. Recording continues until you stop it or reach the
+time limit. If focus moves or insertion can’t be confirmed, the final text can
+still appear in Lenta history.
 
-After confirming insertion, Lenta can store the final text, destination app,
-time and device as a history card. Recording pauses, destination app exclusions,
-the [key and token filter](#clipboard-source-exclusions) and duplicate settings
-apply. Saved text follows your history sync, backup and Spotlight settings.
+Lenta can store the final text, original app, time and device as a history card.
+Recording pauses, original app exclusions, the
+[key and token filter](#clipboard-source-exclusions), duplicate settings and
+protected input restrictions apply. Saved text follows your history sync,
+backup and Spotlight settings.
 Dictation preferences and microphone permission stay local to each Mac.

@@ -498,7 +498,7 @@ final class ClipboardPanel: NSPanel {
         catch { model.error = error.localizedDescription }
         #if LENTA_DICTATION
         if Self.smokeOutput == nil {
-            DictationController.shared.onInsert = { [weak self] text, pid in
+            DictationController.shared.onResult = { [weak self] text, pid in
                 self?.model.recordDictation(text, pid: pid)
             }
         }

@@ -115,12 +115,15 @@ final class DictationEngine: @unchecked Sendable {
             let decoder = try FileDecoder(self)
             active = decoder
             var resampler: DictationResampler?
+            var level = DictationInputLevel()
             for await _ in audio.available {
                 while let chunk = audio.takeFinal() {
                     try Task.checkCancellation()
                     if resampler == nil { resampler = try DictationResampler(rate: chunk.rate) }
                     guard let resampler else { throw DictationRecorder.Failure.format }
-                    try decoder.push(resampler.convert(chunk.samples, final: chunk.final))
+                    var pcm = try resampler.convert(chunk.samples, final: chunk.final)
+                    level.process(&pcm)
+                    try decoder.push(pcm)
                     if chunk.final { return try decoder.finish() }
                 }
             }

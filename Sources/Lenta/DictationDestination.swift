@@ -120,7 +120,8 @@ struct DictationDestination {
         }
     }
 
-    static func capture(expectedPID: pid_t) async -> Self? {
+    static func capture(expectedPID: pid_t,
+                        protectedField: @MainActor @Sendable () -> Void = {}) async -> Self? {
         guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == expectedPID, expectedPID != getpid() else { return nil }
         let pid = app.processIdentifier
@@ -140,6 +141,10 @@ struct DictationDestination {
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
             if let field = focused(in: pid) {
                 if let pinned, !CFEqual(pinned, field) { return nil }
+                if read(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole {
+                    await protectedField()
+                    return nil
+                }
                 if eligible(field) {
                     if pinned == nil { pinned = field }
                     let range = selection(of: field)

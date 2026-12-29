@@ -17,7 +17,7 @@ private actor SpeechDecoder {
     }
 }
 
-@MainActor final class DictationController: NSObject, ObservableObject, NSWindowDelegate, NSTextViewDelegate {
+@MainActor final class DictationController: NSObject, ObservableObject {
     static let shared = DictationController(defaults: .standard)
     @Published private(set) var enabled = false
     @Published private(set) var busy = false
@@ -51,8 +51,8 @@ private actor SpeechDecoder {
     private let microphone = DictationKeyLease()
     private var extraF5: HotKey?
     @Published private(set) var keyUnavailable = false
-    var onInsert: ((String, pid_t) -> Void)?
-    private var result: NSWindow?
+    var onResult: ((String, pid_t) -> Void)?
+    private var historySource: NSRunningApplication?
 
     static func defaultLanguage(for language: L10n.Language) -> String {
         switch language {
@@ -213,8 +213,6 @@ private actor SpeechDecoder {
         keyUnavailable = false
         restoringLanguage = nil
         stopForPrivacy()
-        result?.close()
-        result = nil
         trigger?.unregister()
         trigger = nil
         decoder = nil
@@ -225,6 +223,7 @@ private actor SpeechDecoder {
         pending?.cancel()
         pending = nil
         starting = false
+        historySource = nil
         recipientPID = nil
         recipientMonitor = nil
         sessionTimer?.invalidate()
@@ -245,9 +244,6 @@ private actor SpeechDecoder {
         destination = nil
         escape.unregister()
         hud.close()
-        // Preserve manual edits in memory. Only the next explicit shortcut
-        // may show this window again, after checking the active session.
-        result?.orderOut(nil)
         busy = false
         status = ""
     }
@@ -279,20 +275,16 @@ private actor SpeechDecoder {
         if starting { stopForPrivacy(); return }
         if recorder != nil { finish(); return }
         guard !busy, let decoder else { return }
-        if let result {
-            pending?.cancel()
-            pending = nil
-            hud.close()
-            status = ""
-            showTranscript(result)
-            return
-        }
         stopForPrivacy()
         do { try escape.register(KeyBinding(code: UInt16(kVK_Escape), modifiers: 0, key: "Esc")) }
         catch { showError(error.localizedDescription); return }
         busy = true
         starting = true
-        let originalPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let source = NSWorkspace.shared.frontmostApplication
+        let originalPID = source?.processIdentifier
+        // Keep the original application for history exclusions even after
+        // leaving its editor. Never retarget insertion to the new app.
+        beginHistory(source, secure: IsSecureEventInputEnabled())
         recipientPID = originalPID
         if let originalPID {
             recipientMonitor = NSWorkspace.shared.notificationCenter
@@ -307,7 +299,10 @@ private actor SpeechDecoder {
         // immediately, pin it to this app, and accept its result only once.
         if let originalPID {
             captureTask = Task.detached(priority: .userInitiated) { [weak self] in
-                let field = await DictationDestination.capture(expectedPID: originalPID)
+                let field = await DictationDestination.capture(expectedPID: originalPID) { [weak self] in
+                    guard !Task.isCancelled else { return }
+                    self?.historySource = nil
+                }
                 guard !Task.isCancelled, let field else { return }
                 let preview = field.canPreviewInline()
                 await self?.receive(field, preview: preview)
@@ -336,7 +331,7 @@ private actor SpeechDecoder {
             sessionTimer = watchdog
             RunLoop.main.add(watchdog, forMode: .common)
             // Bound an accidentally unattended recording. Use the same
-            // finalization as the microphone key, including recovery.
+            // finalization as the microphone key, including history.
             let limit = Timer(timeInterval: 10 * 60, target: self, selector: #selector(limitReached(_:)),
                               userInfo: nil, repeats: false)
             recordingLimit = limit
@@ -362,7 +357,7 @@ private actor SpeechDecoder {
     }
 
     // A round trip through another app invalidates the old selection too.
-    // Keep recording for manual recovery, but stop displaying words across apps.
+    // Keep recording for history, but stop displaying words across apps.
     private func leaveRecipient() {
         guard recipientMonitor != nil else { return }
         recipientPID = nil
@@ -416,6 +411,7 @@ private actor SpeechDecoder {
 
     @objc private func checkRecordingSession(_ source: Timer) {
         guard sessionTimer === source, checkSession() else { return }
+        if IsSecureEventInputEnabled() { historySource = nil }
         if !recipientIsActive { leaveRecipient() }
         if recorder?.failed == true { finish() }
     }
@@ -447,11 +443,11 @@ private actor SpeechDecoder {
             guard let text, !text.isEmpty else {
                 let draft = self.draft.lastNonempty
                 if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
-                else { recover(draft, title: L10n.tr("Черновик диктовки")) }
+                else { complete(draft) }
                 return
             }
             guard !recorder.failed else {
-                recover(text, title: L10n.tr("Черновик диктовки"))
+                complete(text)
                 return
             }
             let target = destination
@@ -462,21 +458,30 @@ private actor SpeechDecoder {
                 guard self.recipientIsActive else { self.leaveRecipient(); return false }
                 return true
             }
-            let inserted: Bool
-            if draft.interrupted { inserted = false }
-            else if !draft.confirmed.isEmpty {
-                inserted = await target?.updateDraft(from: draft.confirmed, to: text, sessionActive: active) == true
-            } else {
-                inserted = await target?.insert(text, sessionActive: active) == true
+            // A missing acknowledgement can mean the editor already
+            // accepted the text. Do not retry or take focus to show a copy.
+            if let target, !draft.interrupted {
+                if draft.confirmed.isEmpty {
+                    _ = await target.insert(text, sessionActive: active)
+                } else {
+                    _ = await target.updateDraft(from: draft.confirmed, to: text, sessionActive: active)
+                }
             }
             guard !Task.isCancelled, checkSession() else { return }
-            if inserted, let target {
-                onInsert?(text, target.pid)
-                stopForPrivacy()
-            } else {
-                recover(text, title: target == nil ? L10n.tr("Текст для вставки") : L10n.tr("Проверьте вставку"))
-            }
+            complete(text)
         }
+    }
+
+    func beginHistory(_ source: NSRunningApplication?, secure: Bool) {
+        historySource = secure ? nil : source
+    }
+
+    func complete(_ text: String) {
+        defer { stopForPrivacy() }
+        guard let source = historySource, !source.isTerminated, !IsSecureEventInputEnabled(),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        historySource = nil
+        onResult?(text, source.processIdentifier)
     }
 
     private func indicate(_ message: String, recording: Bool = false, processing: Bool = false) {
@@ -500,99 +505,10 @@ private actor SpeechDecoder {
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === result else { return }
-        (window.contentView as? NSScrollView)?.documentView = nil
-        result = nil
-    }
-
-    private func recover(_ text: String, title: String) {
-        let originalPID = recipientPID
-        let lostField = destination?.stillFocused == false
-        stopForPrivacy()
-        let w = makeTranscript(text, title: title)
-        // AX requests and creating the editor can run before an activation
-        // notification gets delivered. Check the actual focus one last time.
-        guard checkSession() else { return }
-        if lostField || originalPID == nil || NSWorkspace.shared.frontmostApplication?.processIdentifier != originalPID {
-            // Do not steal focus or reveal the draft in a different application.
-            let key = useF5 ? "F5" : "⌃⌥D"
-            showNotice(L10n.tr("Открыть текст · {0}", arguments: [key]))
-        } else {
-            showTranscript(w)
-        }
-    }
-
-    private func showTranscript(_ w: NSWindow) {
-        NSApp.activate(ignoringOtherApps: true)
-        if w.isMiniaturized { w.deminiaturize(nil) }
-        w.makeKeyAndOrderFront(nil)
-        w.orderFrontRegardless()
-        if let editor = (w.contentView as? NSScrollView)?.documentView as? NSTextView {
-            w.makeFirstResponder(editor)
-        }
-    }
-
-    @objc private func copyTranscript(_ sender: NSButton) {
-        guard checkSession(), let window = result, sender.window === window,
-              let editor = (window.contentView as? NSScrollView)?.documentView as? NSTextView,
-              !editor.string.isEmpty else { return }
-        editor.selectAll(nil)
-        editor.copy(nil)
-    }
-
-    func textDidChange(_ notification: Notification) {
-        guard let editor = notification.object as? NSTextView, let window = result,
-              editor.window === window,
-              let copy = window.titlebarAccessoryViewControllers.first?.view as? NSButton else { return }
-        copy.isEnabled = !editor.string.isEmpty
-    }
-
-    func makeTranscript(_ text: String, title: String = L10n.tr("Текст для вставки")) -> NSWindow {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 180),
-                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        w.isReleasedWhenClosed = false
-        w.isRestorable = false
-        w.isExcludedFromWindowsMenu = true
-        w.title = title
-        w.level = .floating
-        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        w.sharingType = .none
-        let copy = NSButton(title: L10n.tr("Скопировать"), target: self, action: #selector(copyTranscript(_:)))
-        copy.bezelStyle = .accessoryBarAction
-        copy.sizeToFit()
-        copy.isEnabled = !text.isEmpty
-        let titleWidth = (title as NSString).size(withAttributes: [.font: NSFont.boldSystemFont(ofSize: 13)]).width
-        let width = min(560, max(340, ceil(titleWidth) + 2 * max(72, copy.frame.width) + 28))
-        w.contentMinSize = NSSize(width: width, height: 110)
-        if width > 440 { w.setContentSize(NSSize(width: width, height: 180)) }
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .right
-        accessory.view = copy
-        w.addTitlebarAccessoryViewController(accessory)
-        let scroll = NSTextView.scrollableTextView()
-        if let view = scroll.documentView as? NSTextView {
-            view.isRichText = false
-            view.font = .systemFont(ofSize: 15)
-            view.textContainerInset = NSSize(width: 14, height: 16)
-            view.allowsUndo = true
-            view.isAutomaticTextReplacementEnabled = false
-            view.isAutomaticSpellingCorrectionEnabled = false
-            view.string = text
-            view.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
-            view.setAccessibilityLabel(L10n.tr("Диктовка"))
-            view.delegate = self
-        }
-        w.contentView = scroll
-        w.center()
-        w.delegate = self
-        result = w
-        return w
-    }
 }
 
 // A streaming decoder may retract its entire unstable tail. Never erase an
-// editor on a transient empty event. Keep the last phrase for manual recovery
+// editor on a transient empty event. Keep the last phrase for history
 // if final decoding fails, but never auto-insert an unconfirmed partial.
 struct DictationDraft {
     private(set) var lastNonempty = ""

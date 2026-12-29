@@ -2,6 +2,71 @@ import XCTest
 @testable import Lenta
 
 final class DictationLongTests: XCTestCase {
+    func testImmediateSpeechGetsOneShortLeadInButSilenceDoesNot() {
+        var level = DictationInputLevel()
+        var empty: [Float] = []
+        level.process(&empty)
+        let signal = [Float](repeating: 0.3, count: 1600)
+        var first = signal
+        level.process(&first)
+        XCTAssertEqual(first, [Float](repeating: 0, count: 1280) + signal)
+        var next = signal
+        level.process(&next)
+        XCTAssertEqual(next, signal)
+        var quietStart = DictationInputLevel()
+        var delayed = [Float](repeating: 0, count: 1600) + signal
+        quietStart.process(&delayed)
+        XCTAssertEqual(delayed.count, 3200)
+    }
+
+    func testQuietContinuationAfterPauseKeepsTimingAndLoudOnsets() {
+        let normal = [Float](repeating: 0.3, count: 1600)
+        let silence = [Float](repeating: 0, count: 32_000)
+        let quiet = (0..<1600).map { $0.isMultiple(of: 2) ? Float(0.004) : -0.004 }
+        let loud: [Float] = [1, -1, 0.5]
+        var pcm = normal + silence + quiet + loud
+        var level = DictationInputLevel()
+        var silenceBeforeSpeech: [Float] = [0]
+        level.process(&silenceBeforeSpeech)
+        level.process(&pcm)
+        XCTAssertEqual(pcm.count, 35_203)
+        XCTAssertEqual(Array(pcm.prefix(33_600)), normal + silence)
+        XCTAssertGreaterThan(pcm[34_400], 0.04)
+        XCTAssertLessThan(pcm[34_401], -0.04)
+        XCTAssertEqual(Array(pcm.suffix(3)), loud)
+        XCTAssertEqual(pcm[33_600], quiet.first)
+        XCTAssertEqual(pcm[35_199], quiet.last)
+    }
+
+    func testNormalSpeechProtectsNearbyQuietBlocksAcrossReads() {
+        var level = DictationInputLevel()
+        var onset: [Float] = [0.5]
+        level.process(&onset)
+        let quiet = [Float](repeating: 0.006, count: 1600)
+        for _ in 0..<3 {
+            var block = quiet
+            level.process(&block)
+            XCTAssertEqual(block, quiet)
+        }
+        var continued = quiet
+        level.process(&continued)
+        XCTAssertGreaterThan(continued[800], quiet[800])
+    }
+
+    func testLevelDoesNotAmplifyNoiseFloorOrClip() {
+        var floor = [Float](repeating: 0.0002, count: 1601)
+        let original = floor
+        var level = DictationInputLevel()
+        level.process(&floor)
+        XCTAssertEqual(floor, original)
+        for count in [0, 1, 79, 160, 1599, 1600, 1601, 8000] {
+            var samples = [Float](repeating: -0.03, count: count)
+            level.process(&samples)
+            XCTAssertEqual(samples.count, count)
+            XCTAssertTrue(samples.allSatisfy { $0 >= -0.141 && $0 <= -0.03 })
+        }
+    }
+
     func testIndependentReadersAcrossManyWrapsAndShortFinalBlock() throws {
         let rate = 8000
         var buffer = DictationAudioBuffer(rate: Double(rate))

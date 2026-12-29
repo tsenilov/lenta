@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor struct DictationSettings: View {
     @ObservedObject private var speech = DictationController.shared
-    private let help = L10n.tr("Клавиша микрофона запускает диктовку Ленты. Повторное нажатие этой клавиши или нажатие Esc завершает диктовку с сохранением результата. Вставленный текст попадает в историю, если запись разрешена.")
+    private let help = L10n.tr("Нажмите клавишу микрофона для начала диктовки. Нажмите ещё раз или Esc, чтобы вставить текст. Результат сохраняется в истории, если запись разрешена.")
 
     static func name(_ code: String) -> String {
         let locale = Locale(identifier: L10n.language.rawValue)
