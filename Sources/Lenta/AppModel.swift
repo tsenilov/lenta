@@ -336,7 +336,7 @@ import UniformTypeIdentifiers
             do {
                 let erased = try await session.purgeAsync(source.card, preservingSaved: false, lastUsedBefore: nil) {
                     guard let self, self.session === session, let clip = session.replica.clips[source.card], !clip.deleted,
-                          clip.content?.stamp == source.stamp, clip.content?.value.sourceBundleID == source.bundleID,
+                          CardExclusion.Revision(clip) == source.revision, clip.content?.value.sourceBundleID == source.bundleID,
                           self.settingsDefaults.bool(forKey: "excludedApps.explicit"),
                           let saved = self.settingsDefaults.string(forKey: "excludedApps") else { return false }
                     return ClipboardSourceGate.exclusions(saved).contains(source.bundleID.lowercased())
@@ -1547,9 +1547,8 @@ import UniformTypeIdentifiers
         let source: NSRunningApplication?
         let notices: [String]
         let copiedAt: Date
-        let cost: Int
     }
-    private var startupCopies: [PendingCopy] = []
+    private var startupCopies: [(copy: PendingCopy, cost: Int)] = []
     private var startupSkipped = 0
 
     private func invalidateCaptures() {
@@ -1642,17 +1641,18 @@ import UniformTypeIdentifiers
     private func bufferCopy(_ copy: PendingCopy) {
         guard !copy.capture.items.isEmpty else { startupSkipped += copy.capture.skippedCount; return }
         // Retain the newest whole batches, bounded even for image-heavy launches.
-        guard copy.cost <= OperationCodec.maximumRepresentationBytes else {
+        let cost = copy.capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
+        guard cost <= OperationCodec.maximumRepresentationBytes else {
             startupSkipped += copy.capture.items.count + copy.capture.skippedCount
             return
         }
-        var bytes = startupCopies.reduce(copy.cost) { $0 + $1.cost }
+        var bytes = startupCopies.reduce(cost) { $0 + $1.cost }
         while startupCopies.count >= 32 || bytes > OperationCodec.maximumRepresentationBytes {
             let removed = startupCopies.removeFirst()
             bytes -= removed.cost
-            startupSkipped += removed.capture.items.count + removed.capture.skippedCount
+            startupSkipped += removed.copy.capture.items.count + removed.copy.capture.skippedCount
         }
-        startupCopies.append(copy)
+        startupCopies.append((copy, cost))
     }
 
     private func finishStartupObservation() {
@@ -1668,7 +1668,7 @@ import UniformTypeIdentifiers
         startupWriter = Task { @MainActor [self, captureGeneration] in
             defer { startupCopies.removeAll(); startupWriter = nil }
             while !startupCopies.isEmpty, self.session === session, self.captureGeneration == captureGeneration {
-                await persistCopy(startupCopies.removeFirst())
+                await persistCopy(startupCopies.removeFirst().copy)
             }
         }
     }
@@ -2347,9 +2347,9 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func canFinishCapture(_ valid: () -> Bool) -> Bool {
+    private func canFinishCapture(_ valid: (Int) -> Bool) -> Bool {
         // Avoid inspecting a replacement copy, and reject changes during the type check.
-        valid() && refreshClipboardAccess() && isRecordablePasteboard() && valid()
+        valid(pasteboard.changeCount) && refreshClipboardAccess() && isRecordablePasteboard() && valid(pasteboard.changeCount)
     }
 
     /// macOS manages permission for background reading separately from app control.
@@ -2360,7 +2360,7 @@ import UniformTypeIdentifiers
         return !denied
     }
 
-    private func readCapture(sourceApplication: NSRunningApplication?, polling: Bool = false) -> (() -> Bool)? {
+    private func readCapture(sourceApplication: NSRunningApplication?, polling: Bool = false) -> ((Int) -> Bool)? {
         let pb = pasteboard
         let count = pb.changeCount
         // Idle ticks still sample foreground identity and the version. Read
@@ -2381,8 +2381,8 @@ import UniformTypeIdentifiers
         let checkSource = !exclusions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // A lazy provider may replace even an unrestricted pasteboard while we
         // check its privacy markers or request data. Reject that whole read.
-        return { [self, session] in
-            pb.changeCount == count && !Task.isCancelled && !paused && fatalError == nil &&
+        return { [self, session] version in
+            version == count && !Task.isCancelled && !paused && fatalError == nil &&
                 generation == captureGeneration && excludedApps == exclusions &&
                 (self.session === session || (readingDuringStartup && self.session === initialSession)) &&
                 (!checkSource || captureSource.isStable(foreground: sourceID))
@@ -2397,7 +2397,7 @@ import UniformTypeIdentifiers
 
     func capture(sourceApplication: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) {
         let sourceApp = sourceApplication
-        guard let valid = readCapture(sourceApplication: sourceApp), valid() else { return }
+        guard let valid = readCapture(sourceApplication: sourceApp), valid(pasteboard.changeCount) else { return }
         var notices: [String] = []
         let capture = RichClipboard.read(pasteboard) { notices.append($0) }
         guard canFinishCapture(valid),
@@ -2461,7 +2461,7 @@ import UniformTypeIdentifiers
         let copiedAt = Date()
         guard let valid = readCapture(sourceApplication: sourceApp, polling: polling),
               let capture = await RichClipboard.readAsync(pasteboard, isCurrent: valid, skipped: { notices.append($0) }),
-              valid() else { return }
+              valid(pasteboard.changeCount) else { return }
         if skipClipboardSecrets {
             // Keep short copies on the existing path. Scan large text off the
             // main actor and recheck the clipboard version before enqueueing.
@@ -2481,8 +2481,7 @@ import UniformTypeIdentifiers
             quickPollsRemaining = 6
             setPollInterval()
         }
-        let cost = capture.items.reduce(0) { $0 + $1.byteCount + ($1.text?.utf8.count ?? 0) }
-        let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt, cost: cost)
+        let copy = PendingCopy(capture: capture, source: sourceApp, notices: notices, copiedAt: copiedAt)
         guard let session else {
             if capturePhase == .startup { bufferCopy(copy) }
             return

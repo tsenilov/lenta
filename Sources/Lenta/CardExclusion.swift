@@ -6,7 +6,20 @@ import SwiftUI
 /// before offering a rule and check the same source again after confirmation.
 struct CardExclusion: Equatable {
     let card: UUID
-    let stamp: Stamp
+    // Metadata can change independently while the alert or edit queue is pending.
+    struct Revision: Equatable {
+        let content, favorite, collection, title, touched: Stamp?
+
+        init(_ clip: Clip) {
+            content = clip.content?.stamp
+            favorite = clip.favorite?.stamp
+            collection = clip.collection?.stamp
+            title = clip.title?.stamp
+            touched = clip.touched?.stamp
+        }
+    }
+
+    let revision: Revision
     let bundleID: String
     let name: String
     let shared: Bool
@@ -41,7 +54,7 @@ extension AppModel {
               !ClipboardSourceGate.exclusions(excludedApps).contains(source.lowercased()),
               let name = resolve(source), !name.isEmpty, name.count <= 80,
               name.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
-        return CardExclusion(card: id, stamp: content.stamp, bundleID: source, name: name, shared: sharesSettings)
+        return CardExclusion(card: id, revision: CardExclusion.Revision(clip), bundleID: source, name: name, shared: sharesSettings)
     }
 
     @discardableResult

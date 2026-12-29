@@ -87,7 +87,7 @@ import LentaCore
             XCTAssertFalse(Thread.isMainThread)
             XCTAssertNotEqual(url.lastPathComponent, "1.pdf", "No metadata once the budget is spent")
             return try RichClipboard.metadata(url)
-        }, isCurrent: { true }, skipped: { notices.append($0) })
+        }, isCurrent: { _ in true }, skipped: { notices.append($0) })
         let capture = try XCTUnwrap(result)
         XCTAssertEqual(capture.items.compactMap(\.fileName), ["4.pdf", "2.pdf"])
         XCTAssertEqual(capture.skippedCount, 2)
@@ -112,9 +112,9 @@ import LentaCore
             }
             XCTAssertEqual(finished.wait(timeout: .now() + 3), .success)
             return (nil, nil)
-        }, isCurrent: { true }, skipped: { _ in XCTFail("No diagnostics from a stale generation") })
+        }, isCurrent: { _ in true }, skipped: { _ in XCTFail("No diagnostics from a stale generation") })
         XCTAssertNil(result)
-        let fresh = await RichClipboard.readAsync(board, isCurrent: { true }, skipped: { _ in XCTFail() })
+        let fresh = await RichClipboard.readAsync(board, isCurrent: { _ in true }, skipped: { _ in XCTFail() })
         XCTAssertEqual(fresh?.items.compactMap(\.text), ["replacement"])
     }
 

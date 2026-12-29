@@ -3,6 +3,13 @@ import UniformTypeIdentifiers
 import ImageIO
 import LentaCore
 
+@MainActor protocol ClipboardReadSource {
+    var changeCount: Int { get }
+    var pasteboardItems: [NSPasteboardItem]? { get }
+}
+
+extension NSPasteboard: ClipboardReadSource {}
+
 /// Reads only bytes supplied by the source. HTML image URLs are never fetched.
 @MainActor enum RichClipboard {
     static let rtfdType = NSPasteboard.PasteboardType("com.apple.flat-rtfd")
@@ -106,12 +113,14 @@ import LentaCore
 
     // The monitor uses this path. Keep pasteboard objects on the main actor,
     // pass just one file URL and its remaining allowance to a worker at a time.
-    static func readAsync(_ pasteboard: NSPasteboard, maximumTotalBytes: Int = OperationCodec.maximumRepresentationBytes,
+    static func readAsync(_ pasteboard: any ClipboardReadSource, maximumTotalBytes: Int = OperationCodec.maximumRepresentationBytes,
                           fileMetadata: @escaping @Sendable (URL) throws -> (fileSize: Int?, format: FileFormat?) = { try metadata($0) },
-                          isCurrent: () -> Bool, skipped: (String) -> Void) async -> Capture? {
+                          isCurrent: (Int) -> Bool, skipped: (String) -> Void) async -> Capture? {
+        // Share one fresh version sample with the monitor at each boundary.
+        // Standalone readers still reject replacements regardless of their predicate.
         let count = pasteboard.changeCount
-        func valid() -> Bool { !Task.isCancelled && count == pasteboard.changeCount && isCurrent() }
-        guard valid() else { return nil }
+        guard !Task.isCancelled, isCurrent(count) else { return nil }
+        func valid() -> Bool { !Task.isCancelled && count == pasteboard.changeCount && isCurrent(count) }
         let items = pasteboard.pasteboardItems ?? []
         var batch = Batch(remaining: maximumTotalBytes)
         let limit = OperationCodec.maximumRepresentationBytes

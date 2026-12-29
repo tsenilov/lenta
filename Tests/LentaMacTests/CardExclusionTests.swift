@@ -56,6 +56,30 @@ final class CardExclusionTests: XCTestCase {
         }
     }
 
+    @MainActor func testPurgeCannotDiscardChangesToMetadata() async throws {
+        let changes: [Change] = [.favorite(true), .title("Revised"), .collection("Reading"), .touch(Date())]
+        for change in changes {
+            for queued in [false, true] {
+                try await withCard { model, id in
+                    let source = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Notes" })
+                    if queued {
+                        XCTAssertTrue(model.applyCardExclusion(source, deleteCard: true) { _ in "Notes" })
+                    }
+                    XCTAssertTrue(model.change(change, clip: id))
+                    if !queued {
+                        XCTAssertFalse(model.applyCardExclusion(source, deleteCard: true) { _ in "Notes" })
+                    }
+                    await model.waitForPendingEdits()
+                    XCTAssertEqual(model.excludedApps, queued ? source.bundleID : "")
+                    XCTAssertEqual(model.replica.clips[id]?.content?.value.text, "keep me")
+                    XCTAssertEqual(model.replica.clips[id]?.deleted, false)
+                    XCTAssertTrue(model.replica.purgedOperationIDs.isEmpty)
+                    XCTAssertNotNil(model.error)
+                }
+            }
+        }
+    }
+
     @MainActor func testPurgingRequiresCurrentCardAndSavedRule() async throws {
         try await withCard { model, id in
             let source = try XCTUnwrap(model.cardExclusion(for: id) { _ in "Notes" })
