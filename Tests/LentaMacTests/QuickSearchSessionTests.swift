@@ -118,6 +118,41 @@ final class QuickSearchSessionTests: XCTestCase {
         XCTAssertEqual(again.rows.map(\.id), first.rows.map(\.id))
     }
 
+    func testWarmSearchStillChecksOtherLayoutAndSparsePages() async {
+        let session = QuickSearch.Session()
+        let records = (0..<520).map { clip("plain text " + String($0)) }
+        let suggested = clip("привет")
+        let exact = clip("ghbdtn")
+        let first = records + [suggested]
+        _ = await session.results(first, request: request("missing"), entries: [:])
+        let query = request("ghbdtn")
+        let alternate = await session.results(first, request: query, entries: [:])
+        XCTAssertEqual(alternate.rows.map(\.id), [suggested.id])
+        XCTAssertEqual(alternate.variant, "привет")
+        let reordered = [suggested] + records + [exact]
+        let literal = await session.results(reordered, request: query, entries: [:])
+        XCTAssertEqual(literal.rows.map(\.id), [exact.id])
+        XCTAssertNil(literal.variant)
+        let short = await session.results(first, request: request("п"), entries: [:])
+        let direct = await QuickSearch.results(first, request: request("п"), entries: [:])
+        XCTAssertEqual(short.rows.map(\.id), direct.rows.map(\.id))
+    }
+
+    func testCachedRejectionRequiresTheSameIDAndAVisitedOffset() throws {
+        guard let filter = HistorySearchIndex.CandidateFilter(query: "xyz", rule: "") else {
+            throw XCTSkip("Locale does not support trigram filtering")
+        }
+        let record = clip("ab")
+        var cache = HistorySearchIndex.CandidateCache(limit: 520)
+        let first = cache.permits(record, at: 519, primary: filter, alternate: nil, recognized: { _ in nil })
+        XCTAssertFalse(first.primary)
+        XCTAssertTrue(cache.rejectsCached(record.id, at: 519, primary: filter, alternate: nil))
+        XCTAssertFalse(cache.rejectsCached(UUID(), at: 519, primary: filter, alternate: nil))
+        for index in [-1, 0, 256, 518, 520, .max] {
+            XCTAssertFalse(cache.rejectsCached(record.id, at: index, primary: filter, alternate: nil))
+        }
+    }
+
     private func footprintMiB() throws -> Double {
         var info = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &info) { buffer in

@@ -94,6 +94,8 @@ final class QuickSearchCandidateTests: XCTestCase {
         let scan = insert("Report", kind: .image)
         let stale = insert("Report", kind: .image)
         let records = replica.visible
+        let session = QuickSearch.Session()
+        let generation = UUID()
         for query in ["invoice", "cafe", "ежик", "район", "👩‍💻", "in", "invoice report", "absent"] {
             let search = AppModel.TextSearch(query: query, recognized: [
                 scan: .init(fingerprint: scan.uuidString, text: "INVOICE", formatVersion: 2),
@@ -102,6 +104,21 @@ final class QuickSearchCandidateTests: XCTestCase {
             let expected = records.filter(search.matches).map(\.id)
             let rows = await QuickSearch.results(records, matching: search)
             XCTAssertEqual(rows.map(\.id), expected, query)
+
+            // Alternate between a bare index and fresh OCR at the same
+            // revision. Compare each warm scan with the full predicate.
+            for withOCR in [false, true, false] {
+                var request = QuickSearch.Request(term: query, scope: .all, rule: nil, available: true,
+                                                  revision: 1, indexGeneration: withOCR ? generation : nil)
+                request.allWords = true
+                let full = request.search(query, entries: search.recognized)
+                let literal = records.filter(full.matches)
+                let alternate = literal.isEmpty ? full.alternate() : nil
+                let reference = alternate.map { records.filter($0.matches) } ?? literal
+                let actual = await session.results(records, request: request, entries: search.recognized)
+                XCTAssertEqual(actual.rows.map(\.id), reference.map(\.id), query)
+                XCTAssertEqual(actual.variant, reference.isEmpty ? nil : alternate?.query, query)
+            }
         }
     }
 }

@@ -124,8 +124,14 @@ enum QuickSearch {
         // Avoid copying every large Clip through EnumeratedSequence, and bind
         // the OCR lookup once to this scan's immutable snapshot.
         let recognized = search.recognizedText
+        // If the other layout has no filter, its matches still need a full scan.
+        // Never skip a row before evaluating a new OCR snapshot.
+        let earlyFilter = cache.hasEntries && search.recognized.isEmpty &&
+            (alternate == nil || secondary != nil) ? primary : nil
         for index in records.indices {
             if index.isMultiple(of: 32), Task.isCancelled { return ([], nil) }
+            if let earlyFilter, cache.rejectsCached(records[index].id, at: index,
+                                                     primary: earlyFilter, alternate: secondary) { continue }
             let clip = records[index]
             guard scope.contains(clip, filter: filter, now: now) else { continue }
             let allowed = cache.permits(clip, at: index, primary: primary, alternate: secondary,

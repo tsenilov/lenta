@@ -118,6 +118,20 @@ package struct HistorySearchIndex: Sendable {
             self.limit = max(0, min(limit, 100_000))
         }
 
+        package var hasEntries: Bool { !pages.isEmpty }
+
+        // A stored signature can rule out a record without loading its
+        // content. The caller must handle OCR and unfiltered alternatives.
+        package func rejectsCached(_ id: UUID, at offset: Int, primary: CandidateFilter,
+                                   alternate: CandidateFilter?) -> Bool {
+            guard (0..<limit).contains(offset) else { return false }
+            let page = offset / Self.pageSize
+            let index = offset % Self.pageSize
+            guard page < pages.count, index < pages[page].count,
+                  let entry = pages[page][index], entry.id == id else { return false }
+            return !primary.permits(entry.signature) && alternate?.permits(entry.signature) != true
+        }
+
         package mutating func permits(_ clip: Clip, at offset: Int, primary: CandidateFilter?,
                                       alternate: CandidateFilter?, recognized: (Clip) -> String?)
             -> (primary: Bool, alternate: Bool) {
