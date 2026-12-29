@@ -330,3 +330,102 @@ struct DictationDestination {
         return false
     }
 }
+
+// Only an initially empty, readable editor with a writable selection can
+// participate. Never infer ownership from the cursor position alone.
+extension DictationDestination {
+    static func ownsDraft(_ draft: String, value: String?, caret: CFRange?) -> Bool {
+        guard let value, let caret, caret.length == 0, caret.location == draft.utf16.count else { return false }
+        return value.utf16.elementsEqual(draft.utf16)
+    }
+
+    private func draftValue() -> String? {
+        Self.draftValue(read(kAXValueAttribute) as? String, webEditor: webEditor)
+    }
+
+    static func draftValue(_ value: String?, webEditor: Bool) -> String? {
+        // Chromium represents a single empty paragraph (<p><br></p>) as
+        // one LF at offset zero. Never trim spaces or nonempty draft text.
+        return webEditor && value == "\n" ? "" : value
+    }
+
+    private func ownsDraft(_ draft: String) -> Bool {
+        guard stillFocused else { return false }
+        return Self.ownsDraft(draft, value: draftValue(),
+                              caret: Self.selection(of: field))
+    }
+
+    @MainActor func canPreviewInline() -> Bool {
+        guard initialSelection.location == 0, initialSelection.length == 0,
+              ownsDraft("") else { return false }
+        var writable = DarwinBoolean(false)
+        for attribute in [kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute] {
+            guard AXUIElementIsAttributeSettable(field, attribute as CFString, &writable) == .success,
+                  writable.boolValue else { return false }
+        }
+        return true
+    }
+
+    private func selectDraft(_ draft: String) -> Self? {
+        var range = CFRange(location: 0, length: draft.utf16.count)
+        guard !draft.isEmpty, let selection = AXValueCreate(.cfRange, &range),
+              ownsDraft(draft),
+              AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection) == .success else { return nil }
+        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor)
+    }
+
+    @MainActor func updateDraft(from previous: String, to text: String,
+                                sessionActive: @MainActor () -> Bool) async -> Bool {
+        guard Self.safeWebInput(text) else { return false }
+        for _ in 0..<20 where Self.modifiersHeld {
+            guard !Task.isCancelled, sessionActive() else { return false }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        guard !Self.modifiersHeld, sessionActive(), ownsDraft(previous) else { return false }
+        if previous.utf16.elementsEqual(text.utf16) { return sessionActive() }
+        let target: Self
+        if previous.isEmpty { target = self }
+        else {
+            guard sessionActive(), let selected = selectDraft(previous) else { return false }
+            target = selected
+        }
+        defer {
+            // A rejected replacement must not leave the entire draft selected.
+            if !previous.isEmpty, !Task.isCancelled, sessionActive(),
+               target.unchanged(target.initialSelection), draftValue()?.utf16.elementsEqual(previous.utf16) == true,
+               target.unchanged(target.initialSelection), sessionActive() {
+                var caret = CFRange(location: previous.utf16.count, length: 0)
+                if let value = AXValueCreate(.cfRange, &caret) {
+                    AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value)
+                }
+            }
+        }
+        // Selection changes in browser editors are asynchronous. Verify the
+        // exact selected text before sending, not just the requested range.
+        for delay in [0, 20, 45, 80] {
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            guard !Task.isCancelled, sessionActive(), target.stillFocused,
+                  let value = draftValue(),
+                  value.utf16.elementsEqual(previous.utf16) else { return false }
+            if target.unchanged(target.initialSelection) {
+                guard await target.insert(text, sessionActive: sessionActive) else { return false }
+                for wait in [0, 25, 60] {
+                    if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
+                    guard !Task.isCancelled, sessionActive() else { return false }
+                    if ownsDraft(text) { return true }
+                }
+                return false
+            }
+        }
+        return false
+    }
+
+    @MainActor func discardDraft(_ draft: String, sessionActive: () -> Bool) {
+        guard !draft.isEmpty, sessionActive(), ownsDraft(draft), sessionActive() else { return }
+        // Never synthesize deletion keystrokes or overwrite the pasteboard.
+        var writable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
+              writable.boolValue, ownsDraft(draft), sessionActive() else { return }
+        AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString)
+    }
+}

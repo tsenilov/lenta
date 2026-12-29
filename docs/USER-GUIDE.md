@@ -71,10 +71,12 @@ If Lenta detects that the target window changed before a paste, the card stays o
 
 1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
 2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
-3. A preview beside the cursor or pointer shows up to two lines of your draft. Words can change as you speak. The field stays unchanged during recording. If you switch apps, Lenta hides the words and keeps recording. After stopping, press the dictation key once more to open your text. Until then the other app keeps focus.
-4. Press the same key again to finish. Recording stops automatically after one minute. Press **Esc** to cancel during recording or recognition. Pausing history leaves the microphone running during dictation.
+3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. In supported empty fields, words appear and may change as you speak. In a field with existing text or a selection, insertion waits until you finish.
+4. Press the same key again to finish. Recording stops automatically after one minute. A spinner on the icon indicates final recognition. Press **Esc** to cancel. Draft words may remain if the editor cannot clear them or you have edited the field. Pausing history does not mute the microphone.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
+
+If you switch apps, Lenta stops writing in the original field. Stop recording, then press the dictation key again to open the text.
 
 **Manual paste.** If the field changes or Lenta cannot confirm insertion, Lenta offers the text for manual insertion. Check the field first to avoid pasting twice. Lenta won’t retry automatically. If needed, edit the text, choose **Copy** and paste with **⌘V**. If final recognition fails, you may still have a draft to review. Close the window before starting another recording.
 

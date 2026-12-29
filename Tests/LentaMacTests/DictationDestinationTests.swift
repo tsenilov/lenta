@@ -3,6 +3,33 @@ import XCTest
 @testable import Lenta
 
 final class DictationDestinationTests: XCTestCase {
+    func testOnlyTheSingleWebParagraphMarkerCountsAsEmpty() {
+        XCTAssertNil(DictationDestination.draftValue(nil, webEditor: true))
+        XCTAssertEqual(DictationDestination.draftValue("\n", webEditor: true), "")
+        XCTAssertEqual(DictationDestination.draftValue("\n", webEditor: false), "\n")
+        for value in [" ", "\t", "\r\n", "\n\n", "\u{a0}", "слово\n", "\nтекст"] {
+            XCTAssertEqual(DictationDestination.draftValue(value, webEditor: true), value)
+        }
+    }
+
+    func testInlineDraftRequiresExactTextAndCollapsedCaretAtItsUTF16End() {
+        let draft = "Слово 🌙"
+        let end = CFRange(location: draft.utf16.count, length: 0)
+        XCTAssertTrue(DictationDestination.ownsDraft(draft, value: draft, caret: end))
+        XCTAssertTrue(DictationDestination.ownsDraft("", value: "", caret: CFRange(location: 0, length: 0)))
+        XCTAssertFalse(DictationDestination.ownsDraft("", value: "готово", caret: CFRange(location: 0, length: 0)))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: nil, caret: end))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: draft, caret: nil))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: "Слово 🐈", caret: end))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: draft + "!", caret: end))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: draft,
+                                                      caret: CFRange(location: draft.count, length: 0)))
+        XCTAssertFalse(DictationDestination.ownsDraft(draft, value: draft,
+                                                      caret: CFRange(location: 0, length: end.location)))
+        XCTAssertFalse(DictationDestination.ownsDraft("ё", value: "е\u{308}",
+                                                      caret: CFRange(location: 1, length: 0)))
+    }
+
     func testDeepEditorUsesWebInputOnlyInsideAWebArea() {
         var roles = (Array(repeating: kAXGroupRole, count: 32) + ["AXWebArea"]).makeIterator()
         XCTAssertEqual(DictationDestination.hasWebAncestor { roles.next() }, true)

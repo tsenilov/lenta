@@ -38,6 +38,9 @@ private actor SpeechDecoder {
     private var recorder: DictationRecorder?
     private var partialTask: Task<Void, Never>?
     private var partialText = ""
+    private var inlineDraft: String?
+    private var inlineInterrupted = false
+    private var writingPreview = false
     private var pending: Task<Void, Never>?
     private var recipientPID: pid_t?
     private var recipientMonitor: AnyCancellable?
@@ -68,7 +71,7 @@ private actor SpeechDecoder {
             language = Self.defaultLanguage(for: L10n.language)
         }
         useF5 = defaults.object(forKey: "dictation.useF5") as? Bool ?? true
-        escape.action = { [weak self] in self?.stopForPrivacy() }
+        escape.action = { [weak self] in self?.cancelRecording() }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(privacy(_:)), name: name, object: nil)
         }
@@ -231,6 +234,9 @@ private actor SpeechDecoder {
         partialTask?.cancel()
         partialTask = nil
         partialText = ""
+        inlineDraft = nil
+        inlineInterrupted = false
+        writingPreview = false
         _ = recorder?.stop()
         recorder = nil
         destination = nil
@@ -241,6 +247,32 @@ private actor SpeechDecoder {
         result?.orderOut(nil)
         busy = false
         status = ""
+    }
+
+    private func cancelRecording() {
+        if writingPreview, let preview = partialTask {
+            // Stop capture immediately. Only wait for a write already in
+            // flight, so Esc can remove the version the editor accepted.
+            timer?.invalidate()
+            timer = nil
+            _ = recorder?.stop()
+            recorder = nil
+            pending?.cancel()
+            pending = Task {
+                await preview.value
+                guard !Task.isCancelled else { return }
+                discardAndStop()
+            }
+        } else {
+            discardAndStop()
+        }
+    }
+
+    private func discardAndStop() {
+        if let draft = inlineDraft, !inlineInterrupted {
+            destination?.discardDraft(draft) { self.recipientIsActive && self.checkSession() }
+        }
+        stopForPrivacy()
     }
 
     static func sessionAllowsDictation(_ session: [String: Any]?) -> Bool {
@@ -290,7 +322,10 @@ private actor SpeechDecoder {
         pending = Task {
             let field = await DictationDestination.capture(expectedPID: recipientPID ?? -1)
             guard !Task.isCancelled, checkSession() else { return }
-            if field?.pid == recipientPID { destination = field }
+            if let field, field.pid == recipientPID {
+                destination = field
+                if field.canPreviewInline() { inlineDraft = "" }
+            }
             let granted = await AVCaptureDevice.requestAccess(for: .audio)
             guard !Task.isCancelled, checkSession() else { return }
             guard granted else { showError(L10n.tr("Нет доступа к микрофону.")); return }
@@ -328,7 +363,7 @@ private actor SpeechDecoder {
         destination = nil
         if !status.isEmpty {
             hud.close()
-            hud.show(recording: recorder != nil, field: nil, label: status)
+            hud.show(phase: recorder != nil ? .recording : .processing, field: nil, label: status)
         }
     }
 
@@ -338,15 +373,28 @@ private actor SpeechDecoder {
             do {
                 let stream = try await decoder.makeStream()
                 var next = ContinuousClock.now.advanced(by: .milliseconds(100))
-                while !Task.isCancelled {
+                while !Task.isCancelled, self?.recorder === audio {
                     try await Task.sleep(until: next, clock: .continuous)
                     next = .now.advanced(by: .milliseconds(100))
                     guard let (samples, rate) = audio.takePreview(),
                           let words = try await stream.push(samples, rate: rate) else { continue }
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
                     self.partialText = words
-                    if self.recipientIsActive { self.hud.updateTranscript(words) }
-                    else { self.leaveRecipient() }
+                    guard self.recipientIsActive else { self.leaveRecipient(); continue }
+                    guard let target = self.destination, let previous = self.inlineDraft,
+                          !self.inlineInterrupted, !words.isEmpty else { continue }
+                    self.writingPreview = true
+                    let confirmed = await target.updateDraft(from: previous, to: words) {
+                        !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
+                    }
+                    guard !Task.isCancelled else { return }
+                    self.writingPreview = false
+                    if confirmed {
+                        self.inlineDraft = words
+                        if self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
+                    } else {
+                        self.inlineInterrupted = true
+                    }
                 }
             } catch {
                 // A failed preview must not interrupt capture or final recognition.
@@ -367,15 +415,19 @@ private actor SpeechDecoder {
         guard checkSession(), let recorder, let decoder else { return }
         timer?.invalidate()
         timer = nil
-        partialTask?.cancel()
-        partialTask = nil
+        // Let an already dispatched write settle before deciding what the
+        // final recognition is allowed to replace. Never start a new one.
+        let preview = partialTask
+        if !writingPreview { preview?.cancel() }
         let (samples, rate) = recorder.stop()
         self.recorder = nil
         if !recipientIsActive { leaveRecipient() }
-        indicate(L10n.tr("Распознавание текста…") + " · Esc")
+        indicate(L10n.tr("Распознавание текста…") + " · Esc", processing: true)
         pending = Task {
             let text = try? await decoder.recognize(samples, rate: rate)
+            if writingPreview { await preview?.value }
             guard !Task.isCancelled, checkSession() else { return }
+            partialTask = nil
             guard let text, !text.isEmpty else {
                 let draft = partialText
                 if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
@@ -383,13 +435,20 @@ private actor SpeechDecoder {
                 return
             }
             let target = destination
-            let inserted = await target?.insert(text, sessionActive: {
+            let active: @MainActor () -> Bool = {
                 // Focus may move while an AX read is blocking the main actor,
                 // before the activation notification reaches the monitor.
                 guard !Task.isCancelled, self.destination != nil, self.checkSession() else { return false }
                 guard self.recipientIsActive else { self.leaveRecipient(); return false }
                 return true
-            }) == true
+            }
+            let inserted: Bool
+            if inlineInterrupted { inserted = false }
+            else if let draft = inlineDraft, !draft.isEmpty {
+                inserted = await target?.updateDraft(from: draft, to: text, sessionActive: active) == true
+            } else {
+                inserted = await target?.insert(text, sessionActive: active) == true
+            }
             guard !Task.isCancelled, checkSession() else { return }
             if inserted, let target {
                 onInsert?(text, target.pid)
@@ -400,9 +459,9 @@ private actor SpeechDecoder {
         }
     }
 
-    private func indicate(_ message: String, recording: Bool = false) {
+    private func indicate(_ message: String, recording: Bool = false, processing: Bool = false) {
         status = message
-        hud.show(recording: recording, field: destination?.field, label: message)
+        hud.show(phase: recording ? .recording : processing ? .processing : .message, field: destination?.field, label: message)
     }
 
     private func showError(_ message: String) {

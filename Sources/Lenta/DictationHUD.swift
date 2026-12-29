@@ -1,13 +1,12 @@
 import AppKit
-import CoreText
 import SwiftUI
 
 @MainActor final class DictationHUD {
-    private var panel: NSPanel?
-    private var previewFrame = CGRect.zero
-    private var content: NSHostingController<DictationBadge>? {
-        panel?.contentViewController as? NSHostingController<DictationBadge>
+    enum Phase {
+        case recording, processing, message
     }
+
+    private var panel: NSPanel?
 
     func close() {
         panel?.close()
@@ -15,41 +14,25 @@ import SwiftUI
         panel = nil
     }
 
-    func updateTranscript(_ text: String) {
-        guard let panel, let content, content.rootView.recording else { return }
-        let lines = DictationBadge.lastLines(text, width: previewFrame.width)
-        guard lines != (content.rootView.lines ?? []) else { return }
-        let expanding = content.rootView.lines == nil
-        content.rootView.lines = lines
-        if expanding { panel.setFrame(previewFrame, display: true) }
-    }
-
-    func show(recording: Bool, field: AXUIElement?, label: String) {
-        var badge = DictationBadge(recording: recording, label: label)
-        if badge.processing, let content, content.rootView.lines != nil {
-            badge.lines = content.rootView.lines
-            content.rootView = badge
-            return
-        }
-
-        let screens = NSScreen.screens
-        guard let primary = screens.first else { close(); return }
-        let pointer = NSEvent.mouseLocation
-        let fallback = screens.first { $0.frame.contains(pointer) } ?? NSScreen.main ?? primary
-        let caret = field.flatMap(Self.bounds).map { Self.convert($0, primaryHeight: primary.frame.height) }
-        let control = field.flatMap(Self.smallFieldBounds).map { Self.convert($0, primaryHeight: primary.frame.height) }
-        let anchor = Self.anchor(caret: caret, control: control)
-        let screen = anchor.flatMap { rect in
-            screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) }
-        }
-        let visible = (screen ?? fallback).visibleFrame
+    func show(phase: Phase = .message, field: AXUIElement?, label: String) {
+        let badge = DictationBadge(phase: phase, label: label)
         let content = NSHostingController(rootView: badge)
-        let target = screen == nil ? nil : anchor
-        previewFrame = Self.position(size: DictationBadge.previewSize, caret: target,
-                                     pointer: pointer, visible: visible)
-        let initialSize = content.sizeThatFits(in: previewFrame.size)
-        let frame = Self.position(size: initialSize, caret: target, pointer: pointer, visible: visible,
-                                  reservedHeight: recording ? previewFrame.height : 0)
+        let size = content.sizeThatFits(in: DictationBadge.maximumSize)
+        let frame: CGRect
+        if phase != .message {
+            frame = indicatorFrame(field: field, size: size)
+            if let panel, let host = panel.contentViewController as? NSHostingController<DictationBadge>,
+               host.rootView.phase != .message {
+                host.rootView = badge
+                if panel.frame != frame { panel.setFrame(frame, display: true) }
+                return
+            }
+        } else {
+            guard let primary = NSScreen.screens.first else { close(); return }
+            let pointer = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main ?? primary
+            frame = Self.position(size: size, caret: nil, pointer: pointer, visible: screen.visibleFrame)
+        }
         content.sizingOptions = []
         let hud = panel ?? NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                    backing: .buffered, defer: false)
@@ -68,6 +51,71 @@ import SwiftUI
         hud.setFrame(frame, display: true)
         panel = hud
         hud.orderFrontRegardless()
+    }
+
+    // Move on confirmed changes only. Do not poll AX on a display timer.
+    func follow(_ field: AXUIElement) {
+        guard let panel, let host = panel.contentViewController as? NSHostingController<DictationBadge>,
+              host.rootView.phase == .recording else { return }
+        let frame = indicatorFrame(field: field, size: panel.frame.size)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    private func indicatorFrame(field: AXUIElement?, size: CGSize) -> CGRect {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return CGRect(origin: .zero, size: size) }
+        let height = primary.frame.height
+        let caret = field.flatMap(Self.bounds).map { Self.convert($0, primaryHeight: height) }
+        let control = field.flatMap(Self.fieldBounds).map { Self.convert($0, primaryHeight: height) }
+        let aligned = caret.flatMap { rect -> CGRect? in
+            guard let control else { return rect }
+            return control.insetBy(dx: -2, dy: -2).contains(CGPoint(x: rect.midX, y: rect.midY)) ? rect : nil
+        }
+        let selected = [aligned, control].compactMap { $0 }.lazy.compactMap { rect in
+            screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) }
+        }.first
+        let visible = (selected ?? NSScreen.main ?? primary).visibleFrame
+        return Self.indicatorPosition(size: size, caret: aligned, control: control, visible: visible)
+    }
+
+    static func indicatorPosition(size: CGSize, caret: CGRect?, control: CGRect?, visible: CGRect) -> CGRect {
+        let area = visible.insetBy(dx: 2, dy: 2)
+        let box = control?.intersection(area)
+        let field = box.flatMap { $0.width >= size.width && $0.height >= size.height ? $0 : nil }
+        let valid = caret.flatMap { rect -> CGRect? in
+            guard rect.height > 0, rect.height <= 120, rect.width <= 8,
+                  area.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
+            return rect
+        }
+        let region = field ?? area
+        var x: CGFloat
+        var y: CGFloat
+        if let valid, field == nil || region.insetBy(dx: -2, dy: -2).contains(CGPoint(x: valid.midX, y: valid.midY)) {
+            x = valid.midX - size.width / 2
+            y = valid.minY - size.height - 2
+            if y < region.minY {
+                if valid.maxX + 4 + size.width <= region.maxX {
+                    x = valid.maxX + 4
+                    y = valid.midY - size.height / 2
+                } else if valid.maxY + 2 + size.height <= region.maxY {
+                    y = valid.maxY + 2
+                } else {
+                    x = valid.minX - size.width - 4
+                    y = valid.midY - size.height / 2
+                }
+            }
+        } else if let box, !box.isEmpty {
+            x = box.maxX - size.width - 4
+            y = box.minY + 3
+        } else {
+            // No text geometry, e.g. after switching apps. Use a fixed
+            // recording indicator below the menu bar, never the mouse.
+            x = area.midX - size.width / 2
+            y = area.maxY - size.height - 4
+        }
+        return CGRect(x: max(region.minX, min(x.rounded(), region.maxX - size.width)),
+                      y: max(region.minY, min(y.rounded(), region.maxY - size.height)),
+                      width: size.width, height: size.height)
     }
 
     private static func bounds(_ field: AXUIElement) -> CGRect? {
@@ -89,7 +137,7 @@ import SwiftUI
         return rect
     }
 
-    private static func smallFieldBounds(_ field: AXUIElement) -> CGRect? {
+    private static func fieldBounds(_ field: AXUIElement) -> CGRect? {
         var position: CFTypeRef?, dimensions: CFTypeRef?
         var origin = CGPoint.zero
         var size = CGSize.zero
@@ -100,7 +148,7 @@ import SwiftUI
               let dimensions, CFGetTypeID(dimensions) == AXValueGetTypeID(),
               AXValueGetValue(dimensions as! AXValue, .cgSize, &size),
               origin.x.isFinite, origin.y.isFinite, size.width > 0, size.width.isFinite,
-              size.height > 0, size.height <= 100 else { return nil }
+              size.height > 0, size.height.isFinite else { return nil }
         return CGRect(origin: origin, size: size)
     }
 
@@ -109,25 +157,13 @@ import SwiftUI
         CGRect(x: rect.minX, y: primaryHeight - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    // Keep the horizontal anchor at the caret but clear the whole input, when known.
-    static func anchor(caret: CGRect?, control: CGRect?) -> CGRect? {
-        guard var caret else { return control }
-        if let control, control.insetBy(dx: -1, dy: -1).contains(CGPoint(x: caret.midX, y: caret.midY)) {
-            caret.origin.y = control.minY
-            caret.size.height = control.height
-        }
-        return caret
-    }
-
-    static func position(size: CGSize, caret: CGRect?, pointer: CGPoint, visible: CGRect,
-                         reservedHeight: CGFloat = 0) -> CGRect {
+    static func position(size: CGSize, caret: CGRect?, pointer: CGPoint, visible: CGRect) -> CGRect {
         let area = visible.insetBy(dx: 8, dy: 8)
         let width = min(ceil(size.width), area.width)
         let height = min(ceil(size.height), area.height)
         let x = (caret?.midX ?? pointer.x) - width / 2
         let anchor = caret ?? CGRect(origin: pointer, size: .zero).insetBy(dx: -12, dy: -12)
-        // Choose the side once, before the first words arrive.
-        let fitsBelow = anchor.minY - max(height, reservedHeight) - 6 >= area.minY
+        let fitsBelow = anchor.minY - height - 6 >= area.minY
         let y = fitsBelow ? anchor.minY - height - 6 : anchor.maxY + 6
         return CGRect(x: max(area.minX, min(x.rounded(), area.maxX - width)),
                       y: max(area.minY, min(y.rounded(), area.maxY - height)), width: width, height: height)
@@ -135,84 +171,51 @@ import SwiftUI
 }
 
 struct DictationBadge: View {
-    static let previewSize = CGSize(width: 320, height: 80)
-    private static let inset: CGFloat = 12
-    private static let font = NSFont.systemFont(ofSize: 14)
-    private static let shortcut = " · Esc"
+    static let maximumSize = CGSize(width: 320, height: 80)
 
-    let recording: Bool
+    let phase: DictationHUD.Phase
     let label: String
-    // nil before the first word. A withdrawn hypothesis clears the text without resizing.
-    var lines: [String]?
-    var processing: Bool { !recording && label.hasSuffix(Self.shortcut) }
-    private var title: String {
-        label.hasSuffix(Self.shortcut) ? String(label.dropLast(Self.shortcut.count)) : label
-    }
-
-    // Break from the start so the first line stays put as new words arrive.
-    // Core Text handles scripts without spaces and composed characters.
-    static func lastLines(_ text: String, width: CGFloat) -> [String] {
-        let phrase = text.suffix(2048).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let source = NSAttributedString(string: phrase, attributes: [.font: font])
-        let typesetter = CTTypesetterCreateWithAttributedString(source)
-        let available = max(1, width - 2 * inset - 2)
-        var start = 0
-        var ranges: [NSRange] = []
-        while start < source.length {
-            let length = CTTypesetterSuggestLineBreak(typesetter, start, available)
-            guard length > 0 else { break }
-            ranges.append(NSRange(location: start, length: length))
-            start += length
-        }
-        return ranges.suffix(2).map {
-            (phrase as NSString).substring(with: $0).trimmingCharacters(in: .whitespaces)
-        }
-    }
 
     var body: some View {
-        let expanded = lines != nil
-        let shape = RoundedRectangle(cornerRadius: expanded ? 16 : 18, style: .continuous)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 7) {
-                BrandMark(size: 20)
-                Text(verbatim: title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary.opacity(expanded ? 0.78 : 1))
-                    .lineLimit(recording || processing ? 1 : 3)
-                    .fixedSize(horizontal: false, vertical: true)
-                if expanded { Spacer(minLength: 0) }
-                if recording {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.orange)
-                } else if processing {
-                    ProgressView().controlSize(.small).frame(width: 16, height: 16)
-                }
-                if recording || processing {
-                    Text(verbatim: "Esc")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 6).frame(height: 19)
-                        .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-                }
-            }
-            if let lines {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(lines.indices, id: \.self) { i in
-                        Text(verbatim: lines[i])
-                            .font(Font(Self.font))
-                            .lineLimit(1).truncationMode(.head)
-                            .frame(height: 19)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
+        Group {
+            switch phase {
+            case .recording, .processing:
+                indicator
+            case .message:
+                message
             }
         }
-        .padding(.horizontal, Self.inset)
-        .padding(.vertical, expanded ? 9 : 8)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
-        .overlay(shape.strokeBorder(.primary.opacity(0.16), lineWidth: 0.75))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: label))
-        .accessibilityValue(Text(verbatim: lines?.joined(separator: " ") ?? ""))
+    }
+
+    private var indicator: some View {
+        ZStack {
+            Circle().fill(Color(nsColor: .controlAccentColor))
+            if phase == .recording {
+                Image(nsImage: LentaBrand.image)
+                    .renderingMode(.template).resizable().scaledToFit()
+                    .foregroundStyle(.white).frame(width: 14, height: 14)
+            } else {
+                ProgressView().controlSize(.mini).environment(\.colorScheme, .dark)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+    }
+
+    private var message: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return HStack(spacing: 7) {
+            BrandMark(size: 20)
+            Text(verbatim: label)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.16), lineWidth: 0.75))
     }
 }
