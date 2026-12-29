@@ -198,10 +198,22 @@ struct DictationDestination {
                 $0.value == 0x2028 || $0.value == 0x2029 || (0xf700...0xf8ff).contains($0.value) }
     }
 
-    // A dictated line break is text. It must never become an Enter event
-    // (which would submit a form). Offer it only via AXSelectedText.
-    static func requiresAXText(_ text: String) -> Bool {
-        text.utf8.contains(10)
+    // A web editor may split a paragraph into several DOM nodes, changing
+    // AX offsets. Keep only the live preview flat. Preserve LF in history
+    // and commit the complete text once, never a Return key or bare newline.
+    static func webPreview(_ text: String) -> String {
+        guard text.utf8.contains(10) else { return text }
+        return text.split(separator: "\n").joined(separator: " ")
+    }
+
+    func previewText(_ text: String) -> String {
+        webEditor ? Self.webPreview(text) : text
+    }
+
+    static func safeWebCommit(_ text: String) -> Bool {
+        guard text.utf8.contains(10), text.utf16.count <= 16_384,
+              let first = text.first, !first.isWhitespace else { return false }
+        return safeWebInput(text.replacingOccurrences(of: "\n", with: " "))
     }
 
     private static var modifiersHeld: Bool {
@@ -235,10 +247,11 @@ struct DictationDestination {
     }
 
     // A single Unicode event pair targets only this process. No clipboard,
-    // keyboard layout switching, newline, submit action or per-letter replay.
+    // keyboard layout switching, Return key, submit action or per-letter replay.
     @MainActor private func sendWebText(_ text: String, at range: CFRange, sessionActive: @MainActor () -> Bool) -> Bool {
         var writable = DarwinBoolean(false)
-        guard Self.safeWebInput(text), CGPreflightPostEventAccess(),
+        guard Self.safeWebInput(text) || (Self.safeWebCommit(text) &&
+              read(kAXRoleAttribute) as? String == kAXTextAreaRole), CGPreflightPostEventAccess(),
               AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success,
               writable.boolValue,
               let source = CGEventSource(stateID: .privateState),
@@ -328,10 +341,15 @@ struct DictationDestination {
         guard sessionActive(), unchanged(range) else { return false }
         let wasPresent = inline ? nil : matches(text, start: range.location)
         return await Self.deliverOnce(sessionActive: sessionActive, send: {
-            return webEditor && !Self.requiresAXText(text) ? sendWebText(text, at: range, sessionActive: sessionActive)
+            return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
+            // The final multiline commit will never be replaced. Chromium's
+            // caret may exclude line breaks, so verify the entire field instead.
+            if inline && webEditor && text.utf8.contains(10) {
+                return context?.matches(text, value: draftValue())
+            }
             if inline { return context?.owns(text, value: draftValue(), caret: Self.selection(of: field)) }
             let now = matches(text, start: range.location)
             let caret = now == true && wasPresent != false ? Self.selection(of: field) : nil
@@ -436,7 +454,7 @@ extension DictationDestination {
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
         guard let context, !text.isEmpty,
-              Self.safeWebInput(text) || Self.requiresAXText(text) else { return false }
+              !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return false }
         for _ in 0..<20 where Self.modifiersHeld {
             guard !Task.isCancelled, sessionActive() else { return false }
             try? await Task.sleep(for: .milliseconds(30))

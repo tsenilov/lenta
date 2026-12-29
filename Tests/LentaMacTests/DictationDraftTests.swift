@@ -43,13 +43,23 @@ final class DictationDraftTests: XCTestCase {
         XCTAssertEqual(draft.lastNonempty.utf16.count, 2)
     }
 
-    func testSpokenParagraphRequiresAXAndKeepsOriginalSurroundings() throws {
+    func testWebPreviewStaysReplaceableUntilTheFinalCommit() {
+        XCTAssertEqual(DictationDestination.webPreview("Привет, мир!\n"), "Привет, мир!")
+        XCTAssertEqual(DictationDestination.webPreview("До\n\nПосле"), "До После")
+        XCTAssertTrue(DictationDestination.safeWebCommit("Привет, мир!\nСегодня хорошая погода."))
+        for bad in ["\n", "\nа", " \n", "а\r\nб", "а\n\tб", "а\n\u{1b}", "а\n\u{2028}", "а\n\u{f700}",
+                    String(repeating: "🙂", count: 8192) + "\n"] {
+            XCTAssertFalse(DictationDestination.safeWebCommit(bad))
+        }
+    }
+
+    func testSpokenParagraphKeepsOriginalSurroundings() throws {
         let context = try XCTUnwrap(DictationDestination.DraftContext(
             value: "Л🌙", caret: CFRange(location: 1, length: 0)))
         let phrase = "раз\n\nдва"
-        XCTAssertTrue(DictationDestination.requiresAXText(phrase))
+        XCTAssertTrue(DictationDestination.safeWebCommit(phrase))
         XCTAssertFalse(DictationDestination.safeWebInput(phrase))
-        XCTAssertFalse(DictationDestination.requiresAXText("раз два"))
+        XCTAssertFalse(DictationDestination.safeWebCommit("раз два"))
         XCTAssertTrue(context.canReplace("раз", with: phrase, in: "Лраз🌙"))
         XCTAssertFalse(context.canReplace("раз", with: phrase, in: "Лраз!🌙"))
         XCTAssertFalse(context.canReplace("раз", with: phrase, in: "Лраз🌏"))

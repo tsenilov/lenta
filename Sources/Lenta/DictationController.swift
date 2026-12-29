@@ -388,10 +388,12 @@ private actor SpeechDecoder {
                           let words = try await stream.push(samples, rate: rate) else { continue }
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
                     guard self.recipientIsActive else { self.leaveRecipient(); return }
-                    guard let target = self.destination, self.draft.observe(words) else { continue }
+                    guard let target = self.destination else { continue }
+                    let preview = target.previewText(words)
+                    guard self.draft.observe(preview) else { continue }
                     let previous = self.draft.confirmed
                     self.writingPreview = true
-                    let confirmed = await target.updateDraft(from: previous, to: words) {
+                    let confirmed = await target.updateDraft(from: previous, to: preview) {
                         !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
                     }
                     guard !Task.isCancelled else { return }

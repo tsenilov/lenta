@@ -74,7 +74,7 @@ If Lenta detects that the target window changed before a paste, the card stays o
 3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. Words appear at the cursor and may change as you speak in supported editors. Selections are replaced when you finish. Very large documents and some editors also use final insertion only. The receiving app may autosave draft words.
 4. Press the same key again or **Esc** to finish. Recording stops automatically after 10 minutes. A spinner on the icon indicates final recognition. Both shortcuts finish recognition and try to insert the final text in the original field. Pausing history does not mute the microphone.
 
-**Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. If the editor does not accept a line break, check the field before pasting manually.
+**Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. In web editors the preview stays on one line until you finish dictating. If the editor does not accept a line break, check the field before pasting manually.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The system clipboard stays unchanged.
 
