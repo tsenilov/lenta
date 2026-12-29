@@ -13,14 +13,14 @@ import LentaCore
         }
     }
 
-    func testEscapeCancelsEvenDuringShortcutCapture() async {
+    func testEscapeReachesDictationEvenDuringShortcutCapture() async {
         let saved = ShortcutCapture.receive
         defer { ShortcutCapture.receive = saved }
         var captured = [UInt16]()
         ShortcutCapture.receive = { captured.append($0.code); return true }
-        var cancelled = false
-        HotKey.dispatch(KeyBinding(code: UInt16(kVK_Escape), modifiers: 0, key: "Esc")) { cancelled = true }
-        XCTAssertTrue(cancelled)
+        var handled = false
+        HotKey.dispatch(KeyBinding(code: UInt16(kVK_Escape), modifiers: 0, key: "Esc")) { handled = true }
+        XCTAssertTrue(handled)
         XCTAssertTrue(captured.isEmpty)
         HotKey.dispatch(DictationController.binding(false)) { XCTFail("Shortcut should go to editor") }
         XCTAssertEqual(captured, [UInt16(kVK_ANSI_D)])

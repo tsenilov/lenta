@@ -71,7 +71,7 @@ private actor SpeechDecoder {
             language = Self.defaultLanguage(for: L10n.language)
         }
         useF5 = defaults.object(forKey: "dictation.useF5") as? Bool ?? true
-        escape.action = { [weak self] in self?.cancelRecording() }
+        escape.action = { [weak self] in self?.finishFromEscape() }
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(privacy(_:)), name: name, object: nil)
         }
@@ -249,30 +249,11 @@ private actor SpeechDecoder {
         status = ""
     }
 
-    private func cancelRecording() {
-        if writingPreview, let preview = partialTask {
-            // Stop capture immediately. Only wait for a write already in
-            // flight, so Esc can remove the version the editor accepted.
-            timer?.invalidate()
-            timer = nil
-            _ = recorder?.stop()
-            recorder = nil
-            pending?.cancel()
-            pending = Task {
-                await preview.value
-                guard !Task.isCancelled else { return }
-                discardAndStop()
-            }
-        } else {
-            discardAndStop()
-        }
-    }
-
-    private func discardAndStop() {
-        if let draft = inlineDraft, !inlineInterrupted {
-            destination?.discardDraft(draft) { self.recipientIsActive && self.checkSession() }
-        }
-        stopForPrivacy()
+    private func finishFromEscape() {
+        // Escape and the microphone key finish the same recording. A second
+        // press while decoding must not cancel an already pending insertion.
+        if starting { stopForPrivacy() }
+        else if recorder != nil { finish() }
     }
 
     static func sessionAllowsDictation(_ session: [String: Any]?) -> Bool {
@@ -422,7 +403,7 @@ private actor SpeechDecoder {
         let (samples, rate) = recorder.stop()
         self.recorder = nil
         if !recipientIsActive { leaveRecipient() }
-        indicate(L10n.tr("Распознавание текста…") + " · Esc", processing: true)
+        indicate(L10n.tr("Распознавание текста…"), processing: true)
         pending = Task {
             let text = try? await decoder.recognize(samples, rate: rate)
             if writingPreview { await preview?.value }

@@ -30,6 +30,68 @@ final class DictationDestinationTests: XCTestCase {
                                                       caret: CFRange(location: 1, length: 0)))
     }
 
+    func testInlineReplacementAndDiscardAtOriginalUTF16Offset() throws {
+        for (prefix, suffix) in [("", "хвост"), ("👩‍💻е\u{308} ", " 🌙"), ("конец", "")] {
+            let original = prefix + suffix
+            let start = prefix.utf16.count
+            let caret = CFRange(location: start, length: 0)
+            let context = try XCTUnwrap(DictationDestination.DraftContext(value: original, caret: caret))
+            var value = original
+            var previous = ""
+            for words in ["раз", "раз 🌙 два", "итог", ""] {
+                XCTAssertTrue(context.canReplace(previous, with: words, in: value))
+                let range = context.range(for: previous)
+                XCTAssertEqual(range.location, start)
+                XCTAssertEqual(range.length, previous.utf16.count)
+                value = try XCTUnwrap(DictationDestination.replacing(range, in: value, with: words,
+                                                                    expectedSelection: previous))
+                XCTAssertEqual(value, prefix + words + suffix)
+                let end = CFRange(location: start + words.utf16.count, length: 0)
+                XCTAssertTrue(context.owns(words, value: value, caret: end))
+                previous = words
+            }
+            XCTAssertEqual(value, original)
+        }
+    }
+
+    func testIdenticalNeighbouringTextDoesNotProveInsertionOrAllowDuplicate() throws {
+        let start = CFRange(location: 3, length: 0)
+        let end = CFRange(location: 6, length: 0)
+        let context = try XCTUnwrap(DictationDestination.DraftContext(value: "коткот", caret: start))
+        XCTAssertFalse(context.owns("кот", value: "коткот", caret: end))
+        XCTAssertTrue(context.owns("кот", value: "коткоткот", caret: end))
+        XCTAssertFalse(context.canReplace("", with: "кот", in: "коткоткот"))
+        XCTAssertFalse(context.owns("кот", value: "коткоткоткот", caret: end))
+        XCTAssertFalse(context.owns("кот", value: "коткоткот", caret: start))
+        XCTAssertFalse(context.owns("кот", value: "коткоткот", caret: CFRange(location: 6, length: 1)))
+    }
+
+    func testChangedSurroundingsInvalidateDraftEvenAtSameCaret() throws {
+        let start = CFRange(location: 1, length: 0)
+        let end = CFRange(location: 2, length: 0)
+        let context = try XCTUnwrap(DictationDestination.DraftContext(value: "Å!", caret: start))
+        XCTAssertTrue(context.owns("я", value: "Åя!", caret: end))
+        // U+212B and U+00C5 compare equal as Swift Strings.
+        for value in ["Åя!", "Ая!", "Åя?", "Åю!", "Åя!!"] {
+            XCTAssertFalse(context.owns("я", value: value, caret: end))
+            XCTAssertFalse(context.canReplace("я", with: "", in: value))
+        }
+        XCTAssertFalse(context.matches("", value: "Å?"))
+        XCTAssertFalse(context.matches("я", value: nil))
+    }
+
+    func testInlineRejectsSelectionUnreadableDocumentAndSplitGraphemes() throws {
+        typealias Context = DictationDestination.DraftContext
+        let caret = CFRange(location: 1, length: 0)
+        XCTAssertNil(Context(value: nil, caret: caret))
+        XCTAssertNil(Context(value: "abc", caret: CFRange(location: 1, length: 1)))
+        XCTAssertNil(Context(value: "🌊", caret: caret))
+        XCTAssertNil(Context(value: "е\u{308}", caret: caret))
+        XCTAssertNil(Context(value: String(repeating: "а", count: 65_537), caret: caret))
+        let context = try XCTUnwrap(Context(value: "ab", caret: caret))
+        XCTAssertFalse(context.canReplace("", with: "\u{308}", in: "ab"))
+    }
+
     func testDeepEditorUsesWebInputOnlyInsideAWebArea() {
         var roles = (Array(repeating: kAXGroupRole, count: 32) + ["AXWebArea"]).makeIterator()
         XCTAssertEqual(DictationDestination.hasWebAncestor { roles.next() }, true)

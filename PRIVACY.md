@@ -176,8 +176,9 @@ system can clear this cache.
 
 Lenta requests microphone access on first use. Each recording lasts up to
 60 seconds. Audio is processed in memory on this Mac and is never uploaded by
-Lenta. Draft words can appear on screen while you speak. Press Esc to cancel
-recording or recognition. Pausing history alone does not stop dictation.
+Lenta. Draft words can appear in the destination field while you speak.
+The receiving app may save or sync them before you finish. Press Esc or the dictation key again to finish
+recording and keep the result. Pausing history alone does not stop dictation.
 
 Direct insertion uses Accessibility to check the original field, selection
 and inserted text. This can involve reading the field’s contents locally.
@@ -186,8 +187,8 @@ It does not press Return or change the clipboard. The destination app can
 save or sync the text independently.
 
 If insertion is unavailable or unconfirmed, Lenta keeps an editable transcript.
-Switching apps hides the live words and cancels automatic insertion. Recording
-continues until you stop or cancel it, or the time limit is reached. After
+Switching apps stops further insertion. Words already entered can remain in the field. Recording
+continues until you stop it, or the time limit is reached. After
 stopping, press the dictation key again to reveal the transcript.
 Check the field before pasting manually. Drafts stay in memory while the editor
 is open. They do not enter history automatically.

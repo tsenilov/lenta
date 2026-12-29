@@ -43,7 +43,7 @@ unmarked text cannot reliably be identified as a password.
 | Open favorites | ⌥⇧⌘F | Global |
 | Pause or resume history recording | ⌥⇧⌘P | Global |
 | Start or finish dictation | Microphone key or F5 | When dictation is enabled |
-| Cancel dictation | Esc | During speech capture or recognition |
+| Finish dictation | Esc | While recording |
 | Paste selected card | Return | Shelf |
 | Paste plain text | ⇧Return | Shelf, when the card contains text |
 | Paste card 1–9 | ⌘1–9 | Shelf |
@@ -71,8 +71,8 @@ If Lenta detects that the target window changed before a paste, the card stays o
 
 1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
 2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
-3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. In supported empty fields, words appear and may change as you speak. In a field with existing text or a selection, insertion waits until you finish.
-4. Press the same key again to finish. Recording stops automatically after one minute. A spinner on the icon indicates final recognition. Press **Esc** to cancel. Draft words may remain if the editor cannot clear them or you have edited the field. Pausing history does not mute the microphone.
+3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. Words appear at the cursor and may change as you speak in supported editors. Selections are replaced when you finish. Very large documents and some editors also use final insertion only. The receiving app may autosave draft words.
+4. Press the same key again or **Esc** to finish. Recording stops automatically after one minute. A spinner on the icon indicates final recognition. Both shortcuts keep the result in the field and save it to history when allowed. Pausing history does not mute the microphone.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
 

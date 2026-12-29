@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import CryptoKit
 
 struct DictationDestination {
     static func permitsInsertion(role: String, subrole: String?, result: AXError, secureInput: Bool,
@@ -26,6 +27,7 @@ struct DictationDestination {
     private let initialSelection: CFRange
     private let selectedText: String?
     private let webEditor: Bool
+    private let context: DraftContext?
 
     private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
@@ -147,8 +149,10 @@ struct DictationDestination {
                     case .wait: break
                     case .ready:
                         if let range, let web = isWebEditor(field), !Task.isCancelled {
+                            let value = range.length == 0 ? read(field, kAXValueAttribute) as? String : nil
+                            let context = DraftContext(value: draftValue(value, webEditor: web), caret: range)
                             return Self(pid: pid, field: field, initialSelection: range,
-                                        selectedText: selected, webEditor: web)
+                                        selectedText: selected, webEditor: web, context: context)
                         }
                     }
                 } else if pinned != nil { return nil }
@@ -212,7 +216,9 @@ struct DictationDestination {
     }
 
     private func unchanged(_ range: CFRange) -> Bool {
-        guard stillFocused, let now = Self.selection(of: field),
+        guard stillFocused else { return false }
+        if let context, !context.matches(selectedText ?? "", value: draftValue()) { return false }
+        guard let now = Self.selection(of: field),
               now.location == range.location, now.length == range.length else { return false }
         return Self.sameSelection(range, now, before: selectedText, after: Self.selectedFragment(field, range: now))
     }
@@ -241,7 +247,8 @@ struct DictationDestination {
         return true
     }
 
-    @MainActor private func sendNativeText(_ text: String, at range: CFRange, sessionActive: @MainActor () -> Bool) -> Bool {
+    @MainActor private func sendNativeText(_ text: String, at range: CFRange, inline: Bool,
+                                           sessionActive: @MainActor () -> Bool) -> Bool {
         var writable = DarwinBoolean(false)
         let status = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable)
         let attribute: String
@@ -251,7 +258,7 @@ struct DictationDestination {
             replacement = text
             guard unchanged(range) else { return false }
         } else {
-            guard status == .success || status == .attributeUnsupported,
+            guard !inline, status == .success || status == .attributeUnsupported,
                   read(kAXRoleAttribute) as? String == kAXTextFieldRole,
                   AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
                   writable.boolValue, let original = read(kAXValueAttribute) as? String,
@@ -294,6 +301,10 @@ struct DictationDestination {
     }
 
     @MainActor func insert(_ text: String, sessionActive: @MainActor () -> Bool) async -> Bool {
+        await insert(text, inline: false, sessionActive: sessionActive)
+    }
+
+    @MainActor private func insert(_ text: String, inline: Bool, sessionActive: @MainActor () -> Bool) async -> Bool {
         let range = initialSelection
         guard !text.isEmpty, sessionActive(),
               text.utf16.count <= Int.max - range.location, unchanged(range) else { return false }
@@ -304,12 +315,13 @@ struct DictationDestination {
             }
         }
         guard sessionActive(), unchanged(range) else { return false }
-        let wasPresent = matches(text, start: range.location)
+        let wasPresent = inline ? nil : matches(text, start: range.location)
         return await Self.deliverOnce(sessionActive: sessionActive, send: {
-            webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
-                : sendNativeText(text, at: range, sessionActive: sessionActive)
+            return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
+                : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
+            if inline { return context?.owns(text, value: draftValue(), caret: Self.selection(of: field)) }
             let now = matches(text, start: range.location)
             let caret = now == true && wasPresent != false ? Self.selection(of: field) : nil
             return Self.confirmed(before: wasPresent, after: now, caret: caret,
@@ -331,12 +343,49 @@ struct DictationDestination {
     }
 }
 
-// Only an initially empty, readable editor with a writable selection can
-// participate. Never infer ownership from the cursor position alone.
 extension DictationDestination {
+    // Pin the original surroundings without retaining the editor's contents.
+    // AX offsets are UTF-16. Compare bytes without Unicode normalization.
+    struct DraftContext {
+        let start: Int
+        let originalLength: Int
+        private let digest: SHA256.Digest
+
+        init?(value: String?, caret: CFRange) {
+            guard let value, caret.length == 0, value.utf16.count <= 65_536,
+                  DictationDestination.replacing(caret, in: value, with: "") != nil else { return nil }
+            start = caret.location
+            originalLength = value.utf16.count
+            digest = SHA256.hash(data: Data(value.utf8))
+        }
+
+        func range(for draft: String) -> CFRange {
+            CFRange(location: start, length: draft.utf16.count)
+        }
+
+        func matches(_ draft: String, value: String?) -> Bool {
+            guard let value, draft.utf16.count <= 16_384,
+                  value.utf16.count == originalLength + draft.utf16.count,
+                  let original = DictationDestination.replacing(range(for: draft), in: value,
+                                                               with: "", expectedSelection: draft) else { return false }
+            return SHA256.hash(data: Data(original.utf8)) == digest
+        }
+
+        func canReplace(_ draft: String, with text: String, in value: String?) -> Bool {
+            guard let value, matches(draft, value: value),
+                  let updated = DictationDestination.replacing(range(for: draft), in: value, with: text) else { return false }
+            // A combining mark or ZWJ can join a neighbouring grapheme.
+            return matches(text, value: updated)
+        }
+
+        func owns(_ draft: String, value: String?, caret: CFRange?) -> Bool {
+            guard let caret, caret.length == 0, caret.location == start + draft.utf16.count else { return false }
+            return matches(draft, value: value)
+        }
+    }
+
     static func ownsDraft(_ draft: String, value: String?, caret: CFRange?) -> Bool {
-        guard let value, let caret, caret.length == 0, caret.location == draft.utf16.count else { return false }
-        return value.utf16.elementsEqual(draft.utf16)
+        DraftContext(value: "", caret: CFRange(location: 0, length: 0))?.owns(draft, value: value, caret: caret) == true
     }
 
     private func draftValue() -> String? {
@@ -350,14 +399,12 @@ extension DictationDestination {
     }
 
     private func ownsDraft(_ draft: String) -> Bool {
-        guard stillFocused else { return false }
-        return Self.ownsDraft(draft, value: draftValue(),
-                              caret: Self.selection(of: field))
+        guard let context, stillFocused else { return false }
+        return context.owns(draft, value: draftValue(), caret: Self.selection(of: field))
     }
 
     @MainActor func canPreviewInline() -> Bool {
-        guard initialSelection.location == 0, initialSelection.length == 0,
-              ownsDraft("") else { return false }
+        guard ownsDraft("") else { return false }
         var writable = DarwinBoolean(false)
         for attribute in [kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute] {
             guard AXUIElementIsAttributeSettable(field, attribute as CFString, &writable) == .success,
@@ -366,66 +413,52 @@ extension DictationDestination {
         return true
     }
 
-    private func selectDraft(_ draft: String) -> Self? {
-        var range = CFRange(location: 0, length: draft.utf16.count)
+    @MainActor private func selectDraft(_ draft: String, sessionActive: @MainActor () -> Bool) -> Self? {
+        guard let context else { return nil }
+        var range = context.range(for: draft)
         guard !draft.isEmpty, let selection = AXValueCreate(.cfRange, &range),
-              ownsDraft(draft),
+              ownsDraft(draft), sessionActive(),
               AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection) == .success else { return nil }
-        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor)
+        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor, context: context)
     }
 
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
-        guard Self.safeWebInput(text) else { return false }
+        guard let context, Self.safeWebInput(text) else { return false }
         for _ in 0..<20 where Self.modifiersHeld {
             guard !Task.isCancelled, sessionActive() else { return false }
             try? await Task.sleep(for: .milliseconds(30))
         }
         guard !Self.modifiersHeld, sessionActive(), ownsDraft(previous) else { return false }
         if previous.utf16.elementsEqual(text.utf16) { return sessionActive() }
+        guard context.canReplace(previous, with: text, in: draftValue()) else { return false }
         let target: Self
         if previous.isEmpty { target = self }
         else {
-            guard sessionActive(), let selected = selectDraft(previous) else { return false }
+            guard sessionActive(), let selected = selectDraft(previous, sessionActive: sessionActive) else { return false }
             target = selected
         }
         defer {
-            // A rejected replacement must not leave the entire draft selected.
-            if !previous.isEmpty, !Task.isCancelled, sessionActive(),
-               target.unchanged(target.initialSelection), draftValue()?.utf16.elementsEqual(previous.utf16) == true,
-               target.unchanged(target.initialSelection), sessionActive() {
-                var caret = CFRange(location: previous.utf16.count, length: 0)
-                if let value = AXValueCreate(.cfRange, &caret) {
-                    AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value)
-                }
-            }
+            if !previous.isEmpty { target.restoreCaret(sessionActive: sessionActive) }
         }
         // Selection changes in browser editors are asynchronous. Verify the
         // exact selected text before sending, not just the requested range.
         for delay in [0, 20, 45, 80] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled, sessionActive(), target.stillFocused,
-                  let value = draftValue(),
-                  value.utf16.elementsEqual(previous.utf16) else { return false }
+                  context.matches(previous, value: draftValue()) else { return false }
             if target.unchanged(target.initialSelection) {
-                guard await target.insert(text, sessionActive: sessionActive) else { return false }
-                for wait in [0, 25, 60] {
-                    if wait > 0 { try? await Task.sleep(for: .milliseconds(wait)) }
-                    guard !Task.isCancelled, sessionActive() else { return false }
-                    if ownsDraft(text) { return true }
-                }
-                return false
+                return await target.insert(text, inline: true, sessionActive: sessionActive)
             }
         }
         return false
     }
 
-    @MainActor func discardDraft(_ draft: String, sessionActive: () -> Bool) {
-        guard !draft.isEmpty, sessionActive(), ownsDraft(draft), sessionActive() else { return }
-        // Never synthesize deletion keystrokes or overwrite the pasteboard.
-        var writable = DarwinBoolean(false)
-        guard AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
-              writable.boolValue, ownsDraft(draft), sessionActive() else { return }
-        AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, "" as CFString)
+    @MainActor private func restoreCaret(sessionActive: @MainActor () -> Bool) {
+        guard sessionActive(), unchanged(initialSelection), sessionActive() else { return }
+        var caret = CFRange(location: initialSelection.location + initialSelection.length, length: 0)
+        if let value = AXValueCreate(.cfRange, &caret) {
+            AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value)
+        }
     }
 }
