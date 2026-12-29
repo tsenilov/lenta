@@ -41,6 +41,7 @@ final class WheelFramePumpTests: XCTestCase {
             XCTAssertLessThan(emitted.first ?? .infinity, 0.045, "Watchdog phase \(phase) ms")
         }
         XCTAssertFalse(WheelFramePump.needsFallback(elapsed: interval, awaitingFirstFrame: true))
+        XCTAssertTrue(WheelFramePump.needsFallback(elapsed: 0.019, awaitingFirstFrame: true))
         XCTAssertFalse(WheelFramePump.needsFallback(elapsed: 0.05, awaitingFirstFrame: false))
         XCTAssertTrue(WheelFramePump.needsFallback(elapsed: 0.051, awaitingFirstFrame: false))
     }

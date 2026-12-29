@@ -19,7 +19,7 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
     private var recipient: Int32?
     private var response = WheelTuning.response
     private var lastFrame = 0.0
-    private var awaitingFirstFrame = false
+    private var startupFramesRemaining = 0
     private var fallback = false
     private var running = false
     private var closed = false
@@ -84,7 +84,7 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
             guard !motion.pending.isEmpty else { clearLocked(); return false }
             running = true; fallback = displayLink == nil
             lastFrame = ProcessInfo.processInfo.systemUptime
-            awaitingFirstFrame = true
+            startupFramesRemaining = 2
             displayLink?.isPaused = false
             perform { [weak self] in self?.startWatchdog() }
         }
@@ -114,19 +114,22 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
     @objc func displayFrame(_ link: CADisplayLink) { advance(usingFallback: false) }
 
     static func needsFallback(elapsed: Double, awaitingFirstFrame: Bool) -> Bool {
-        // A 60 Hz watchdog needs two ticks before 60 ms when the first
-        // display callback is missing. Keep the existing steady-state grace.
-        awaitingFirstFrame ? elapsed >= 0.025 : elapsed > 0.05
+        // Allow one full 60 Hz refresh plus slack. A zero-delta display
+        // callback is not evidence that the first movement reached the view.
+        awaitingFirstFrame ? elapsed >= 0.018 : elapsed > 0.05
     }
 
     private func startWatchdog() {
         lock.lock(); defer { lock.unlock() }
         guard running, !closed, watchdog == nil else { return }
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        // Anchor to the input, rather than adding the worker dispatch delay.
+        let delay = max(0, 0.019 - (ProcessInfo.processInfo.systemUptime - lastFrame))
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 1.0 / 60, repeats: true) { [weak self] timer in
             guard let self else { return }
             self.lock.lock()
+            guard self.watchdog === timer else { self.lock.unlock(); return }
             let elapsed = ProcessInfo.processInfo.systemUptime - self.lastFrame
-            let due = self.running && Self.needsFallback(elapsed: elapsed, awaitingFirstFrame: self.awaitingFirstFrame)
+            let due = self.running && Self.needsFallback(elapsed: elapsed, awaitingFirstFrame: self.startupFramesRemaining > 0)
             if due { self.fallback = true; self.displayLink?.isPaused = true }
             let tick = self.running && self.fallback
             self.lock.unlock()
@@ -143,7 +146,6 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
         guard now - lastFrame < 0.15 else { clearLocked(); lock.unlock(); return }
         let delta = motion.advance(seconds: now - lastFrame, response: response)
         lastFrame = now
-        awaitingFirstFrame = false
         var failure = false
         fractions.x += delta.x; fractions.y += delta.y
         let x = Int32(fractions.x), y = Int32(fractions.y)
@@ -153,6 +155,7 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
                 // Serialize posting with cancellation: after cancel returns, no
                 // captured frame from the old burst can escape this lock.
                 failure = !post(event, recipient)
+                if !failure && startupFramesRemaining > 0 { startupFramesRemaining -= 1 }
             } else { failure = true }
         }
         if failure || motion.pending.isEmpty { clearLocked() }
@@ -161,7 +164,7 @@ final class WheelFramePump: NSObject, @unchecked Sendable {
     }
 
     private func clearLocked() {
-        running = false; fallback = false; awaitingFirstFrame = false
+        running = false; fallback = false; startupFramesRemaining = 0
         motion.reset(); fractions = ScrollVector()
         template = nil; recipient = nil
         displayLink?.isPaused = true
