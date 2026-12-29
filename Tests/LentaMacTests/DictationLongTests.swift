@@ -29,6 +29,19 @@ final class DictationLongTests: XCTestCase {
         XCTAssertFalse(buffer.failed)
     }
 
+    func testEngineInterruptionPreservesTheTailOnlyAsADraft() throws {
+        var buffer = DictationAudioBuffer(rate: 16000)
+        let samples: [Float] = [0.2, 0.1, 0.3]
+        samples.withUnsafeBufferPointer { buffer.append($0) }
+        buffer.stop(interrupted: true)
+        buffer.stop()
+        XCTAssertTrue(buffer.failed)
+        let tail = try XCTUnwrap(buffer.takeFinal())
+        XCTAssertTrue(tail.final)
+        XCTAssertEqual(tail.samples, samples)
+        XCTAssertNil(buffer.takeFinal())
+    }
+
     func testOverrunDrainsContiguousPrefixExactlyOnce() {
         var buffer = DictationAudioBuffer(rate: 8000)
         let input = (0..<80000).map { Float($0) }

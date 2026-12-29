@@ -33,7 +33,10 @@ struct DictationAudioBuffer {
 
     var ready: Bool { stopped || failed || written - decoded > Int(rate / 2) }
 
-    mutating func stop() { stopped = true }
+    mutating func stop(interrupted: Bool = false) {
+        if interrupted { failed = true }
+        stopped = true
+    }
     mutating func fail() { failed = true }
 
     private func copy(from offset: Int, count: Int) -> [Float] {
@@ -106,7 +109,11 @@ final class DictationRecorder: DictationAudioSource, @unchecked Sendable {
         do { try audio.start() } catch { stop(); throw error }
     }
 
-    var failed: Bool { lock.withLock { buffer?.failed == true } }
+    // The existing session watchdog checks this on the main actor. An engine
+    // stopped by the system must not commit a partial sentence as final.
+    @MainActor var failed: Bool {
+        (installed && !audio.isRunning) || lock.withLock { buffer?.failed == true }
+    }
     func fail() { lock.withLock { buffer?.fail() } }
     func takePreview() -> ([Float], Double)? { lock.withLock { buffer?.takePreview() } }
     func takeFinal() -> DictationAudioBuffer.Chunk? {
@@ -114,12 +121,13 @@ final class DictationRecorder: DictationAudioSource, @unchecked Sendable {
     }
 
     func stop() {
+        let interrupted = installed && !audio.isRunning
         if installed {
             audio.stop()
             audio.inputNode.removeTap(onBus: 0)
             installed = false
         }
-        lock.withLock { buffer?.stop() }
+        lock.withLock { buffer?.stop(interrupted: interrupted) }
         signal.continuation.yield(())
         signal.continuation.finish()
     }
