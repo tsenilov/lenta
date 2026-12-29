@@ -112,19 +112,21 @@ struct FullArchivePreferencesView: View {
         ), hint: L10n.tr("Ежедневная копия на Google Drive"), context: L10n.tr("Архив истории")).disabled(busy)
         BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticArchiveBackups,
                            hasConnectionLink: model.needsBackupConnection)
-        PreferenceActions {
-            Button(L10n.tr("Копии на Google Drive…")) {
-                perform {
-                    let found = try await model.listCloudArchives()
-                    try Task.checkCancellation()
-                    copies = found
-                    if copies.isEmpty && model.archiveStatus.isEmpty {
-                        model.archiveStatus = L10n.tr("Резервных копий пока нет.")
+        if !model.needsBackupConnection {
+            PreferenceActions {
+                Button(L10n.tr("Копии на Google Drive…")) {
+                    perform {
+                        let found = try await model.listCloudArchives()
+                        try Task.checkCancellation()
+                        copies = found
+                        if copies.isEmpty && model.archiveStatus.isEmpty {
+                            model.archiveStatus = L10n.tr("Резервных копий пока нет.")
+                        }
                     }
-                }
-            }.disabled(!driveReady)
-                .accessibilityLabel(L10n.tr("Архив истории") + " · " + L10n.tr("Копии на Google Drive…"))
-                .settingsRow(L10n.tr("Копии на Google Drive…"))
+                }.disabled(!driveReady)
+                    .accessibilityLabel(L10n.tr("Архив истории") + " · " + L10n.tr("Копии на Google Drive…"))
+                    .settingsRow(L10n.tr("Копии на Google Drive…"))
+            }
         }
         Divider()
         Button { confirmingForget = true } label: {

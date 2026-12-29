@@ -12,9 +12,8 @@ private actor SpeechDecoder {
 
     func makeStream() throws -> DictationStream { try core.makeStream() }
 
-    func recognize(_ samples: [Float], rate: Double) throws -> String {
-        try Task.checkCancellation()
-        return try core.transcribe(DictationRecorder.convert(samples, rate: rate))
+    func recognize(_ audio: DictationRecorder) async throws -> String {
+        try await core.recognize(audio)
     }
 }
 
@@ -37,16 +36,17 @@ private actor SpeechDecoder {
     private var destination: DictationDestination?
     private var recorder: DictationRecorder?
     private var partialTask: Task<Void, Never>?
-    private var partialText = ""
-    private var inlineDraft: String?
-    private var inlineInterrupted = false
+    private var recognition: Task<String, Error>?
+    private var captureTask: Task<Void, Never>?
+    private var draft = DictationDraft()
+    private var supportsPreview = false
     private var writingPreview = false
     private var pending: Task<Void, Never>?
     private var recipientPID: pid_t?
     private var recipientMonitor: AnyCancellable?
     private var starting = false
     private var sessionTimer: Timer?
-    private var timer: Timer?
+    private var recordingLimit: Timer?
     private let hud = DictationHUD()
     private let microphone = DictationKeyLease()
     private var extraF5: HotKey?
@@ -229,15 +229,18 @@ private actor SpeechDecoder {
         recipientMonitor = nil
         sessionTimer?.invalidate()
         sessionTimer = nil
-        timer?.invalidate()
-        timer = nil
+        recordingLimit?.invalidate()
+        recordingLimit = nil
+        captureTask?.cancel()
+        captureTask = nil
+        recognition?.cancel()
+        recognition = nil
         partialTask?.cancel()
         partialTask = nil
-        partialText = ""
-        inlineDraft = nil
-        inlineInterrupted = false
+        draft = DictationDraft()
+        supportsPreview = false
         writingPreview = false
-        _ = recorder?.stop()
+        recorder?.stop()
         recorder = nil
         destination = nil
         escape.unregister()
@@ -275,7 +278,7 @@ private actor SpeechDecoder {
         guard enabled, checkSession() else { return }
         if starting { stopForPrivacy(); return }
         if recorder != nil { finish(); return }
-        guard !busy else { return }
+        guard !busy, let decoder else { return }
         if let result {
             pending?.cancel()
             pending = nil
@@ -297,17 +300,27 @@ private actor SpeechDecoder {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] notification in
                     let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                    if app?.processIdentifier != originalPID { self?.leaveRecipient() }
+                    if self?.recipientPID == originalPID, app?.processIdentifier != originalPID { self?.leaveRecipient() }
                 }
         }
-        pending = Task {
-            let field = await DictationDestination.capture(expectedPID: recipientPID ?? -1)
-            guard !Task.isCancelled, checkSession() else { return }
-            if let field, field.pid == recipientPID {
-                destination = field
-                if field.canPreviewInline() { inlineDraft = "" }
+        // A slow AX tree must not cost the first syllables. Start the lookup
+        // immediately, pin it to this app, and accept its result only once.
+        if let originalPID {
+            captureTask = Task.detached(priority: .userInitiated) { [weak self] in
+                let field = await DictationDestination.capture(expectedPID: originalPID)
+                guard !Task.isCancelled, let field else { return }
+                let preview = field.canPreviewInline()
+                await self?.receive(field, preview: preview)
             }
-            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        }
+        pending = Task {
+            guard !Task.isCancelled, checkSession() else { return }
+            let granted: Bool
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized: granted = true
+            case .notDetermined: granted = await AVCaptureDevice.requestAccess(for: .audio)
+            default: granted = false
+            }
             guard !Task.isCancelled, checkSession() else { return }
             guard granted else { showError(L10n.tr("Нет доступа к микрофону.")); return }
             let audio = DictationRecorder()
@@ -315,19 +328,32 @@ private actor SpeechDecoder {
             starting = false
             recorder = audio
             guard checkSession() else { return }
+            recognition = Task { try await decoder.recognize(audio) }
             // A missed lock notification must also stop a silent recording.
             let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
                                  userInfo: nil, repeats: true)
             watchdog.tolerance = 0.1
             sessionTimer = watchdog
             RunLoop.main.add(watchdog, forMode: .common)
-            startPreview(audio)
-            if !recipientIsActive { leaveRecipient() }
-            indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
-            let limit = Timer(timeInterval: 60, target: self, selector: #selector(limitReached(_:)), userInfo: nil, repeats: false)
-            timer = limit
+            // Bound an accidentally unattended recording. Use the same
+            // finalization as the microphone key, including recovery.
+            let limit = Timer(timeInterval: 10 * 60, target: self, selector: #selector(limitReached(_:)),
+                              userInfo: nil, repeats: false)
+            recordingLimit = limit
             RunLoop.main.add(limit, forMode: .common)
+            if !recipientIsActive { leaveRecipient() }
+            startPreviewIfNeeded()
+            indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
         }
+    }
+
+    private func receive(_ field: DictationDestination, preview: Bool) {
+        guard !Task.isCancelled, field.pid == recipientPID, checkSession() else { return }
+        guard recipientIsActive else { leaveRecipient(); return }
+        destination = field
+        supportsPreview = preview
+        startPreviewIfNeeded()
+        if recorder != nil { hud.follow(field.field) }
     }
 
     private var recipientIsActive: Bool {
@@ -341,41 +367,46 @@ private actor SpeechDecoder {
         guard recipientMonitor != nil else { return }
         recipientPID = nil
         recipientMonitor = nil
+        captureTask?.cancel()
+        captureTask = nil
+        partialTask?.cancel()
+        writingPreview = false
         destination = nil
         if !status.isEmpty {
-            hud.close()
             hud.show(phase: recorder != nil ? .recording : .processing, field: nil, label: status)
         }
     }
 
-    private func startPreview(_ audio: DictationRecorder) {
-        guard let decoder else { return }
+    // The recorder buffers the first samples while AX resolves the field.
+    // Avoid a second decoder entirely when no live preview can be displayed.
+    private func startPreviewIfNeeded() {
+        guard supportsPreview, destination != nil, let audio = recorder,
+              partialTask == nil, let decoder else { return }
         partialTask = Task { [weak self] in
             do {
                 let stream = try await decoder.makeStream()
-                var next = ContinuousClock.now.advanced(by: .milliseconds(100))
+                var next = ContinuousClock.now
                 while !Task.isCancelled, self?.recorder === audio {
                     try await Task.sleep(until: next, clock: .continuous)
                     next = .now.advanced(by: .milliseconds(100))
                     guard let (samples, rate) = audio.takePreview(),
                           let words = try await stream.push(samples, rate: rate) else { continue }
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
-                    self.partialText = words
-                    guard self.recipientIsActive else { self.leaveRecipient(); continue }
-                    guard let target = self.destination, let previous = self.inlineDraft,
-                          !self.inlineInterrupted, !words.isEmpty else { continue }
+                    guard self.recipientIsActive else { self.leaveRecipient(); return }
+                    guard let target = self.destination, self.draft.observe(words) else { continue }
+                    let previous = self.draft.confirmed
                     self.writingPreview = true
                     let confirmed = await target.updateDraft(from: previous, to: words) {
                         !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
                     }
                     guard !Task.isCancelled else { return }
                     self.writingPreview = false
-                    if confirmed {
-                        self.inlineDraft = words
-                        if self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
-                    } else {
-                        self.inlineInterrupted = true
+                    self.draft.completeWrite(confirmed)
+                    guard confirmed else {
+                        if !target.stillFocused { self.leaveRecipient() }
+                        return
                     }
+                    if self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
                 }
             } catch {
                 // A failed preview must not interrupt capture or final recognition.
@@ -386,33 +417,41 @@ private actor SpeechDecoder {
     @objc private func checkRecordingSession(_ source: Timer) {
         guard sessionTimer === source, checkSession() else { return }
         if !recipientIsActive { leaveRecipient() }
+        if recorder?.failed == true { finish() }
     }
 
     @objc private func limitReached(_ source: Timer) {
-        if timer === source { finish() }
+        if recordingLimit === source { finish() }
     }
 
     private func finish() {
-        guard checkSession(), let recorder, let decoder else { return }
-        timer?.invalidate()
-        timer = nil
+        guard checkSession(), let recorder, let recognition else { return }
+        recordingLimit?.invalidate()
+        recordingLimit = nil
         // Let an already dispatched write settle before deciding what the
         // final recognition is allowed to replace. Never start a new one.
         let preview = partialTask
         if !writingPreview { preview?.cancel() }
-        let (samples, rate) = recorder.stop()
+        recorder.stop()
         self.recorder = nil
         if !recipientIsActive { leaveRecipient() }
         indicate(L10n.tr("Распознавание текста…"), processing: true)
         pending = Task {
-            let text = try? await decoder.recognize(samples, rate: rate)
+            let text = try? await recognition.value
+            guard !Task.isCancelled else { return }
+            await captureTask?.value
+            guard !Task.isCancelled else { return }
             if writingPreview { await preview?.value }
             guard !Task.isCancelled, checkSession() else { return }
             partialTask = nil
             guard let text, !text.isEmpty else {
-                let draft = partialText
+                let draft = self.draft.lastNonempty
                 if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
                 else { recover(draft, title: L10n.tr("Черновик диктовки")) }
+                return
+            }
+            guard !recorder.failed else {
+                recover(text, title: L10n.tr("Черновик диктовки"))
                 return
             }
             let target = destination
@@ -424,9 +463,9 @@ private actor SpeechDecoder {
                 return true
             }
             let inserted: Bool
-            if inlineInterrupted { inserted = false }
-            else if let draft = inlineDraft, !draft.isEmpty {
-                inserted = await target?.updateDraft(from: draft, to: text, sessionActive: active) == true
+            if draft.interrupted { inserted = false }
+            else if !draft.confirmed.isEmpty {
+                inserted = await target?.updateDraft(from: draft.confirmed, to: text, sessionActive: active) == true
             } else {
                 inserted = await target?.insert(text, sessionActive: active) == true
             }
@@ -469,12 +508,13 @@ private actor SpeechDecoder {
 
     private func recover(_ text: String, title: String) {
         let originalPID = recipientPID
+        let lostField = destination?.stillFocused == false
         stopForPrivacy()
         let w = makeTranscript(text, title: title)
-        guard checkSession() else { return }
         // AX requests and creating the editor can run before an activation
         // notification gets delivered. Check the actual focus one last time.
-        if originalPID == nil || NSWorkspace.shared.frontmostApplication?.processIdentifier != originalPID {
+        guard checkSession() else { return }
+        if lostField || originalPID == nil || NSWorkspace.shared.frontmostApplication?.processIdentifier != originalPID {
             // Do not steal focus or reveal the draft in a different application.
             let key = useF5 ? "F5" : "⌃⌥D"
             showNotice(L10n.tr("Открыть текст · {0}", arguments: [key]))
@@ -548,5 +588,27 @@ private actor SpeechDecoder {
         w.delegate = self
         result = w
         return w
+    }
+}
+
+// A streaming decoder may retract its entire unstable tail. Never erase an
+// editor on a transient empty event. Keep the last phrase for manual recovery
+// if final decoding fails, but never auto-insert an unconfirmed partial.
+struct DictationDraft {
+    private(set) var lastNonempty = ""
+
+    private(set) var confirmed = ""
+    private(set) var interrupted = false
+
+    mutating func observe(_ words: String) -> Bool {
+        guard !interrupted, !words.isEmpty else { return false }
+        lastNonempty = words
+        return !confirmed.utf16.elementsEqual(words.utf16)
+    }
+
+    mutating func completeWrite(_ success: Bool) {
+        guard !interrupted else { return }
+        if success { confirmed = lastNonempty }
+        else { interrupted = true }
     }
 }

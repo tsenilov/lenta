@@ -16,17 +16,24 @@ import SwiftUI
 
     func show(phase: Phase = .message, field: AXUIElement?, label: String) {
         let badge = DictationBadge(phase: phase, label: label)
+        // Recording and processing share a fixed-size badge. Reuse its
+        // host and last confirmed location without asking a busy editor for
+        // geometry again at stop. Losing the recipient resets the position.
+        if phase != .message, let panel,
+           let host = panel.contentViewController as? NSHostingController<DictationBadge>,
+           host.rootView.phase != .message {
+            host.rootView = badge
+            if field == nil {
+                let frame = indicatorFrame(field: nil, size: panel.frame.size)
+                if panel.frame != frame { panel.setFrame(frame, display: true) }
+            }
+            return
+        }
         let content = NSHostingController(rootView: badge)
         let size = content.sizeThatFits(in: DictationBadge.maximumSize)
         let frame: CGRect
         if phase != .message {
             frame = indicatorFrame(field: field, size: size)
-            if let panel, let host = panel.contentViewController as? NSHostingController<DictationBadge>,
-               host.rootView.phase != .message {
-                host.rootView = badge
-                if panel.frame != frame { panel.setFrame(frame, display: true) }
-                return
-            }
         } else {
             guard let primary = NSScreen.screens.first else { close(); return }
             let pointer = NSEvent.mouseLocation

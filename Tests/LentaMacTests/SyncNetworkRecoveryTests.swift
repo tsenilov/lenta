@@ -240,6 +240,48 @@ import LentaCore
         XCTAssertFalse(model.syncWaitingForNetwork)
     }
 
+    func testLostUploadAcknowledgementReconcilesOnReconnect() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let name = "Lenta.LostAck." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.set(false, forKey: "mouse.enabled")
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "mac",
+                             settingsDefaults: defaults, updateChannelEnabled: false)
+        let drive = RecoveryDrive()
+        model.provider = drive
+        model.auth.connected = true
+        model.start()
+        defer { model.beginTermination() }
+        await model.waitForPendingEdits()
+        let id = UUID()
+        let clip = ClipContent(kind: .text, text: "Sample", source: "Test", deviceName: "Mac", fingerprint: "sample")
+        XCTAssertTrue(model.change(.insert(clip), clip: id))
+        drive.delayAcknowledgement = true
+        drive.acknowledgementError = URLError(.networkConnectionLost)
+        let exchange = Task { await model.synchronize() }
+        try await wait { drive.acknowledgement != nil }
+        model.networkPathChanged(available: false)
+        try XCTUnwrap(drive.acknowledgement).resume()
+        await exchange.value
+        XCTAssertTrue(model.syncWaitingForNetwork)
+        XCTAssertFalse(model.syncFailed)
+        XCTAssertEqual(drive.uploads.count, 1)
+        XCTAssertTrue(model.change(.favorite(true), clip: id))
+        model.networkPathChanged(available: true)
+        try await wait { model.lastSyncedAt != nil && !model.syncing }
+        XCTAssertFalse(model.syncWaitingForNetwork)
+        XCTAssertEqual(model.replica.clips[id]?.isFavorite, true)
+        XCTAssertEqual(drive.uploads.count, 2)
+        XCTAssertEqual(Set(drive.uploads).count, 2)
+        await model.prepareForTermination()
+    }
+
     func testCallerCancellationDuringUploadPreservesEditsAndAllowsReconciliation() async throws {
         for wasOffline in [false, true] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

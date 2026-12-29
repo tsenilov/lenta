@@ -44,7 +44,30 @@ struct SpotlightRecord: Equatable, Sendable {
         }
         text = parts.filter { !$0.isEmpty }.joined(separator: "\n")
         let first = Self.prefix(name.isEmpty ? text : name, bytes: 256).prefix { !$0.isNewline }
-        title = first.isEmpty ? L10n.tr("Лента") : String(first)
+        title = first.isEmpty ? Self.fallbackTitle : String(first)
+    }
+
+    private static let scanLimit = 16 * 1024
+    private static let fallbackTitle = L10n.tr("Лента")
+
+    // Hash only the bytes the projection can inspect. The extra byte distinguishes
+    // a truncated URL token from one ending exactly at the redaction boundary.
+    // Length prefixes keep fields unambiguous even with embedded NULs.
+    static func inputDigest(content: ClipContent, name: String?, recognized: LocalTextIndex.Entry?) -> Data {
+        var data = Data()
+        func append(_ value: String) {
+            let count = min(value.utf8.count, scanLimit + 1)
+            withUnsafeBytes(of: UInt16(count).bigEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: value.utf8.prefix(count))
+        }
+        append(content.text)
+        append(name ?? "")
+        append(recognized?.fingerprint == content.fingerprint ? recognized?.text ?? "" : "")
+        append(fallbackTitle)
+        if content.kind == .link, let url = content.representations["public.url"], url.count <= 2048 {
+            data.append(url)
+        }
+        return Data(SHA256.hash(data: data))
     }
 
     var attributes: CSSearchableItemAttributeSet {
@@ -74,7 +97,7 @@ struct SpotlightRecord: Equatable, Sendable {
     private static func redacted(_ value: String) -> String {
         // Inspect beyond the output budget. If the end of the token is
         // unknown, even an apparent host could still be a username.
-        let limit = 16 * 1024
+        let limit = scanLimit
         let truncated = value.utf8.count > limit
         let bounded = truncated ? utf8Prefix(value, bytes: limit) : value
         guard mayContain(UInt8(ascii: "/"), in: bounded),
@@ -463,6 +486,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     private struct Batch: Sendable {
         var changed: [(record: SpotlightRecord, digest: Data)] = []
         var removed: [UUID] = []
+        var refreshed: [(UUID, Data)] = []
     }
 
     // Drop the copy-on-write history snapshot before awaiting the system.
@@ -475,12 +499,24 @@ private actor SystemSpotlightBackend: SpotlightBackend {
             var batch = Batch()
             for id in ids {
                 guard let clip = view.clips[id], scope.includes(clip, deviceID: view.deviceID),
-                      let record = SpotlightRecord(clip, recognized: view.recognized[id]) else {
+                      let content = clip.content?.value else {
                     if indexed[id] != nil || requested.contains(id) { batch.removed.append(id) }
                     continue
                 }
+                let recognized = view.recognized[id]
+                let input = SpotlightRecord.inputDigest(content: content, name: clip.title?.value, recognized: recognized)
+                let previous = indexed[id]
+                // Older v3 checkpoints contain just the projection digest. Upgrade
+                // them in place without rewriting identical system records.
+                if !requested.contains(id), let previous, previous.count == input.count * 2,
+                   previous.suffix(input.count) == input { continue }
+                guard let record = SpotlightRecord(clip, recognized: recognized) else { continue }
                 let digest = record.digest
-                if indexed[id] != digest || requested.contains(id) { batch.changed.append((record, digest)) }
+                if !requested.contains(id), previous?.prefix(digest.count) == digest {
+                    batch.refreshed.append((id, digest + input))
+                } else {
+                    batch.changed.append((record, digest + input))
+                }
             }
             return batch
         }.value
@@ -489,6 +525,7 @@ private actor SystemSpotlightBackend: SpotlightBackend {
     private func nextBatch() async throws {
         let batch = await prepareBatch()
         guard !needsClear, !needsScan else { return }
+        for (id, value) in batch.refreshed where !pending.contains(id) { indexed[id] = value }
         let removed = batch.removed
         if !removed.isEmpty {
             forced.subtract(removed)
@@ -541,13 +578,24 @@ private actor SystemSpotlightBackend: SpotlightBackend {
         return saved.digests
     }
 
+    // Keep the original 32-byte projection digest on very large libraries.
+    // 450k pairs of extended digests are already ~59 MB as JSON (64 MB store).
+    // Only the optional fast path is dropped. Never omit an indexed ID.
+    nonisolated static func checkpointDigests(_ values: [UUID: Data],
+                                              extendedLimit: Int = 450_000) -> [UUID: Data] {
+        guard values.count > extendedLimit else { return values }
+        return values.mapValues { Data($0.prefix(SHA256.Digest.byteCount)) }
+    }
+
     private func saveCheckpoint() async {
         guard worker == nil, let store = pendingCheckpointStore else { return }
         let state = Checkpoint(projectionVersion: Checkpoint.currentVersion, token: UUID().uuidString,
                                scope: scope, digests: indexed)
         let current = revision
         guard let data = await Task.detached(priority: .utility, operation: {
-            try? JSONEncoder().encode(state)
+            let compact = Checkpoint(projectionVersion: state.projectionVersion, token: state.token,
+                                     scope: state.scope, digests: Self.checkpointDigests(state.digests))
+            return try? JSONEncoder().encode(compact)
         }).value, current == revision,
               let file = try? await store.stage(data, account: Key.checkpoint),
               current == revision, store === checkpointStore?() else { return }

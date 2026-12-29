@@ -4,6 +4,18 @@ import LentaCore
 @testable import Lenta
 
 final class QuickSearchCandidateTests: XCTestCase {
+    func testPendingRowsOnlySurviveTypingOnTheSameSnapshot() {
+        let generation = UUID()
+        let old = QuickSearch.Request(term: "one", scope: .all, rule: nil, available: true, revision: 1, indexGeneration: generation)
+        func next(_ revision: Int, _ index: UUID?) -> QuickSearch.Request {
+            .init(term: "two", scope: .all, rule: nil, available: true, revision: revision, indexGeneration: index)
+        }
+        XCTAssertTrue(next(1, generation).canDisplayRows(from: old))
+        XCTAssertFalse(next(2, generation).canDisplayRows(from: old))
+        XCTAssertFalse(next(1, UUID()).canDisplayRows(from: old))
+        XCTAssertFalse(next(1, nil).canDisplayRows(from: old))
+    }
+
     func testLateLiteralOverridesFullLayoutPageButOnlyInScope() async {
         var replica = Replica(device: "local")
         func insert(_ text: String, favorite: Bool) -> UUID {
@@ -51,8 +63,13 @@ final class QuickSearchCandidateTests: XCTestCase {
         XCTAssertNil(literal.variant)
         input.allWords = true
         let words = await QuickSearch.results(records, request: input, entries: [:])
-        XCTAssertTrue(words.rows.isEmpty)
-        XCTAssertNil(words.variant)
+        XCTAssertEqual(words.rows.map(\.id), [composite])
+        XCTAssertEqual(words.variant, "привет мир")
+        let reversed = await QuickSearch.results(records, request: input, entries: [
+            scan: .init(fingerprint: "current", text: "vbh then ghbdtn", formatVersion: 2)
+        ])
+        XCTAssertEqual(reversed.rows.map(\.id), [scan])
+        XCTAssertNil(reversed.variant)
     }
 
     func testOrderedResultsMatchFullPredicateAcrossFieldsAndUnicode() async {

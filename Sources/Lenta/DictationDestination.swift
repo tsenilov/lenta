@@ -120,7 +120,7 @@ struct DictationDestination {
         }
     }
 
-    @MainActor static func capture(expectedPID: pid_t) async -> Self? {
+    static func capture(expectedPID: pid_t) async -> Self? {
         guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == expectedPID, expectedPID != getpid() else { return nil }
         let pid = app.processIdentifier
@@ -159,7 +159,7 @@ struct DictationDestination {
                 else if let role = read(field, kAXRoleAttribute) as? String,
                    !["AXWebArea", kAXGroupRole, kAXWindowRole, kAXApplicationRole].contains(role) { return nil }
             }
-            if delay == 0, app.bundleURL.map({ FileManager.default.fileExists(
+            if delay == 0, !Task.isCancelled, app.isActive, app.bundleURL.map({ FileManager.default.fileExists(
                 atPath: $0.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
             }) == true {
                 let target = AXUIElementCreateApplication(pid)
@@ -181,7 +181,7 @@ struct DictationDestination {
         return value.replacingCharacters(in: indices, with: text)
     }
 
-    private var stillFocused: Bool {
+    var stillFocused: Bool {
         guard !Task.isCancelled, let current = Self.focused(in: pid), CFEqual(current, field),
               Self.eligible(current), !IsSecureEventInputEnabled() else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
@@ -191,6 +191,12 @@ struct DictationDestination {
         !text.isEmpty && text.utf16.count <= 16_384 &&
             !text.unicodeScalars.contains { $0.value < 32 || (127...159).contains($0.value) ||
                 $0.value == 0x2028 || $0.value == 0x2029 || (0xf700...0xf8ff).contains($0.value) }
+    }
+
+    // A dictated line break is text. It must never become an Enter event
+    // (which would submit a form). Offer it only via AXSelectedText.
+    static func requiresAXText(_ text: String) -> Bool {
+        text.utf8.contains(10)
     }
 
     private static var modifiersHeld: Bool {
@@ -258,7 +264,7 @@ struct DictationDestination {
             replacement = text
             guard unchanged(range) else { return false }
         } else {
-            guard !inline, status == .success || status == .attributeUnsupported,
+            guard !inline, !webEditor, status == .success || status == .attributeUnsupported,
                   read(kAXRoleAttribute) as? String == kAXTextFieldRole,
                   AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success,
                   writable.boolValue, let original = read(kAXValueAttribute) as? String,
@@ -317,7 +323,7 @@ struct DictationDestination {
         guard sessionActive(), unchanged(range) else { return false }
         let wasPresent = inline ? nil : matches(text, start: range.location)
         return await Self.deliverOnce(sessionActive: sessionActive, send: {
-            return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
+            return webEditor && !Self.requiresAXText(text) ? sendWebText(text, at: range, sessionActive: sessionActive)
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
@@ -403,7 +409,7 @@ extension DictationDestination {
         return context.owns(draft, value: draftValue(), caret: Self.selection(of: field))
     }
 
-    @MainActor func canPreviewInline() -> Bool {
+    func canPreviewInline() -> Bool {
         guard ownsDraft("") else { return false }
         var writable = DarwinBoolean(false)
         for attribute in [kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute] {
@@ -424,7 +430,8 @@ extension DictationDestination {
 
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
-        guard let context, Self.safeWebInput(text) else { return false }
+        guard let context, !text.isEmpty,
+              Self.safeWebInput(text) || Self.requiresAXText(text) else { return false }
         for _ in 0..<20 where Self.modifiersHeld {
             guard !Task.isCancelled, sessionActive() else { return false }
             try? await Task.sleep(for: .milliseconds(30))

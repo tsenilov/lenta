@@ -106,6 +106,18 @@ import LentaCore
     private var activationObserver: NSObjectProtocol?
     private var healthTimer: Timer?
     private var started = false
+    private var displaySleeping = false
+
+    func setDisplaySleeping(_ sleeping: Bool) {
+        guard displaySleeping != sleeping else { return }
+        displaySleeping = sleeping
+        if sleeping {
+            reconcileHealthTimer()
+            stop()
+        } else if started {
+            update()
+        }
+    }
     nonisolated static let marker: Int64 = 0x4C454E544153
 
     func start() {
@@ -131,7 +143,7 @@ import LentaCore
     var healthTimerActive: Bool { healthTimer?.isValid == true }
 
     private func reconcileHealthTimer() {
-        guard started && enabled && hasWheelEffect else {
+        guard started && !displaySleeping && enabled && hasWheelEffect else {
             healthTimer?.invalidate()
             healthTimer = nil
             return
@@ -160,6 +172,7 @@ import LentaCore
 
     private func update(healthCheck: Bool) {
         reconcileHealthTimer()
+        guard !displaySleeping else { return }
         guard enabled else { sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Выключено")); return }
         guard hasWheelEffect else {
             sessionDeclined = false; declinedTap = nil; stop(); setStatus(L10n.tr("Включите реверс или плавность")); return

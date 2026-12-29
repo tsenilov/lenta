@@ -56,6 +56,23 @@ final class GlobalSearchSidebarTests: XCTestCase {
         }
     }
 
+    @MainActor func testAllWordsLayoutFallbackHighlightsCorrectedTerm() async throws {
+        try await withWordSearch { model in
+            let id = UUID()
+            XCTAssertTrue(model.change(.insert(.init(kind: .text, text: "мир говорит привет", source: "Notes",
+                deviceName: "Mac", fingerprint: "test")), clip: id))
+            model.query = "ghbdtn vbh"
+            XCTAssertTrue(model.canSearchAllWords)
+            model.setSearchAllWords(true)
+            XCTAssertEqual(model.clips.map(\.id), [id])
+            XCTAssertEqual(model.layoutAlternative, "привет мир")
+            XCTAssertEqual(model.highlightQuery(for: try XCTUnwrap(model.clips.first)), "привет")
+            XCTAssertEqual(model.query, "ghbdtn vbh")
+            model.setSearchAllWords(false)
+            XCTAssertTrue(model.clips.isEmpty)
+        }
+    }
+
     @MainActor func testAllWordsIsExplicitAndKeepsSmartRuleLiteral() async throws {
         try await withWordSearch { model in
             @MainActor func insert(_ text: String) -> UUID {

@@ -42,6 +42,14 @@ enum QuickSearch {
         var periodTick = 0
         var allWords = false
 
+        // Preserve the shelf while typing, but never render a stale snapshot
+        // after deletion, an OCR reset, or a time-dependent scope change.
+        func canDisplayRows(from previous: Self?) -> Bool {
+            guard available, let previous, previous.available else { return false }
+            return scope == previous.scope && rule == previous.rule && revision == previous.revision &&
+                periodTick == previous.periodTick && indexGeneration == previous.indexGeneration
+        }
+
         var highlightTerm: String {
             term.isEmpty ? (rule?.query.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : term
         }
@@ -97,7 +105,7 @@ enum QuickSearch {
                              cache: inout HistorySearchIndex.CandidateCache) -> (rows: [Clip], variant: String?) {
         guard request.available, !Task.isCancelled else { return ([], nil) }
         let search = request.search(request.term, entries: entries)
-        return scan(records, matching: search, alternate: request.allWords ? nil : search.alternate(),
+        return scan(records, matching: search, alternate: search.alternate(),
                     scope: request.scope, filter: request.rule?.smartFilter, cache: &cache)
     }
 
@@ -561,9 +569,8 @@ struct QuickSearchView: View {
         let style = ThemeAppearance(theme: model.theme, scheme: scheme, contrast: contrast)
         let input = request
         let pending = selection.completed != input
-        let sameScope = selection.completed?.scope == input.scope && selection.completed?.rule == input.rule
         let term = selection.alternative ?? selection.completed?.highlightTerm ?? ""
-        let wordSearch = input.allWords ? input.search(input.term, entries: index.entries) : nil
+        let wordSearch = input.allWords ? input.search(selection.alternative ?? input.term, entries: index.entries) : nil
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -580,7 +587,7 @@ struct QuickSearchView: View {
             Divider()
             if selection.choosingScope {
                 scopeList
-            } else if !input.available || !sameScope || selection.rows.isEmpty {
+            } else if !input.canDisplayRows(from: selection.completed) || selection.rows.isEmpty {
                 emptyResults(input, pending: pending)
             } else {
                 ScrollViewReader { reader in
@@ -719,7 +726,7 @@ struct QuickSearchView: View {
                 selection.replaceRows([], variant: nil, input: input)
             }
             selection.insert(clip, matching: primary, scope: input.scope, filter: filter)
-        } else if !input.allWords, selection.rows.isEmpty || selection.alternative != nil,
+        } else if selection.rows.isEmpty || selection.alternative != nil,
                   let term = selection.alternative ?? SearchLayout.alternative(for: input.term) {
             selection.insert(clip, matching: input.search(term, entries: index.entries), scope: input.scope, filter: filter)
             if !selection.rows.isEmpty { selection.alternative = term }
@@ -740,7 +747,7 @@ struct QuickSearchView: View {
             guard let content = latest.content?.value, let link = CleanLink.from(content) else { return }
             plainPaste?(CardTextTools.temporaryCopy(of: latest, text: link))
         case .preview:
-            let term = input.allWords ? input.search(input.term, entries: index.entries).highlight(in: latest)
+            let term = input.allWords ? input.search(selection.alternative ?? input.term, entries: index.entries).highlight(in: latest)
                 : (selection.alternative ?? input.highlightTerm)
             model.previewRequested?(latest, term)
         case .move:

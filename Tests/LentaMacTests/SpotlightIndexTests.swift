@@ -673,6 +673,41 @@ final class SpotlightIndexTests: XCTestCase {
         XCTAssertNil(try f.store?.get("spotlight-checkpoint"))
     }
 
+    @MainActor func testRestartChecksBodyURLAndOCRDespiteUnchangedFingerprint() async throws {
+        let f = SpotlightFixture(self)
+        try f.useTemporaryStore(self)
+        let body = f.add("before"), scan = f.add("image"), link = UUID(), redacted = UUID()
+        func address(_ path: String) -> ClipContent {
+            .init(kind: .link, text: "Title", source: "Browser", deviceName: "Mac", fingerprint: "fp",
+                  representations: ["public.url": Data("https://example.org/\(path)".utf8)])
+        }
+        f.replica.make(.insert(address("old")), clipID: link)
+        f.replica.make(.insert(address("same?old")), clipID: redacted)
+        f.recognized[scan] = .init(fingerprint: "fp", text: "previous", formatVersion: 2)
+        let first = f.makeIndex()
+        first.start()
+        first.setEnabled(true)
+        await first.finish()
+        f.replica.make(.insert(.init(kind: .text, text: "after", source: "Notes", deviceName: "Mac",
+                                     fingerprint: "fp")), clipID: body)
+        f.replica.make(.insert(address("new")), clipID: link)
+        f.replica.make(.insert(address("same?new")), clipID: redacted)
+        f.recognized[scan] = .init(fingerprint: "fp", text: "current", formatVersion: 2)
+        for _ in 0..<2 {
+            let restarted = f.makeIndex()
+            restarted.start()
+            await restarted.finish()
+            let log = await f.backend.log
+            XCTAssertEqual(log.clears, 1)
+            XCTAssertEqual(log.writes.count, 2)
+            XCTAssertEqual(Set(log.writes.last ?? []), Set([body, scan, link]))
+            XCTAssertEqual(log.cards[body]?.text, "after")
+            XCTAssertEqual(log.cards[scan]?.text, "image\ncurrent")
+            XCTAssertEqual(log.cards[link]?.text, "Title\nhttps://example.org/new")
+            XCTAssertEqual(log.cards[redacted]?.text, "Title\nhttps://example.org/same")
+        }
+    }
+
     @MainActor func testPreviousProjectionClearsDomainOnceBeforeReusingNewProjection() async throws {
         try await checkProjectionUpgrade(from: 2)
     }

@@ -175,7 +175,8 @@ file sizes and SHA-256 digests and caches the files locally. The operating
 system can clear this cache.
 
 Lenta requests microphone access on first use. Each recording lasts up to
-60 seconds. Audio is processed in memory on this Mac and is never uploaded by
+10 minutes. A rolling buffer holds up to 10 seconds of microphone samples.
+Audio is processed in memory on this Mac and is never uploaded by
 Lenta. Draft words can appear in the destination field while you speak.
 The receiving app may save or sync them before you finish. Press Esc or the dictation key again to finish
 recording and keep the result. Pausing history alone does not stop dictation.

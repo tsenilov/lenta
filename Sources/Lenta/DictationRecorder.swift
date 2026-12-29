@@ -1,53 +1,127 @@
 import AVFoundation
 
-/// Keep only the first channel, bounded by the recording limit. Never write microphone audio to disk.
-final class DictationRecorder {
+/// Two independent readers share one fixed allocation. Preview may lag, but
+/// the final decoder must either receive every sample or explicitly fail.
+struct DictationAudioBuffer {
+    private var storage: [Float]
+    private var written = 0
+    private var preview = 0
+    private var decoded = 0
+    private var finished = false
+    private(set) var failed = false
+    private(set) var stopped = false
+    let rate: Double
+
+    init(rate: Double) {
+        self.rate = rate
+        storage = Array(repeating: 0, count: Int(rate * 10))
+    }
+
+    mutating func append(_ samples: UnsafeBufferPointer<Float>) {
+        guard !stopped, !failed, let source = samples.baseAddress else { return }
+        let capacity = storage.count
+        guard samples.count <= capacity - (written - decoded) else { failed = true; return }
+        let start = written % capacity
+        let first = min(samples.count, capacity - start)
+        storage.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            (base + start).update(from: source, count: first)
+            if first < samples.count { base.update(from: source + first, count: samples.count - first) }
+        }
+        written += samples.count
+    }
+
+    var ready: Bool { stopped || failed || written - decoded > Int(rate / 2) }
+
+    mutating func stop() { stopped = true }
+    mutating func fail() { failed = true }
+
+    private func copy(from offset: Int, count: Int) -> [Float] {
+        let start = offset % storage.count
+        let first = min(count, storage.count - start)
+        var samples = Array(storage[start..<(start + first)])
+        if first < count { samples += storage.prefix(count - first) }
+        return samples
+    }
+
+    mutating func takePreview() -> ([Float], Double)? {
+        // Do not feed discontiguous data to an existing preview session.
+        guard !stopped, preview < written, written - preview <= storage.count else { return nil }
+        let count = min(written - preview, Int(rate / 2))
+        defer { preview += count }
+        return (copy(from: preview, count: count), rate)
+    }
+
+    struct Chunk {
+        let samples: [Float]
+        let rate: Double
+        let final: Bool
+    }
+
+    mutating func takeFinal() -> Chunk? {
+        // Keep a short tail so the final conversion always flushes its filter
+        // with real input, even if Stop coincides with a read boundary.
+        let block = Int(rate / 2)
+        let available = written - decoded
+        guard ready, !finished else { return nil }
+        let count = min(block, available)
+        defer { decoded += count }
+        finished = (stopped || failed) && count == available
+        return Chunk(samples: copy(from: decoded, count: count), rate: rate, final: finished)
+    }
+}
+
+protocol DictationAudioSource: AnyObject, Sendable {
+    var available: AsyncStream<Void> { get }
+    func takeFinal() -> DictationAudioBuffer.Chunk?
+    func fail()
+}
+
+/// AVAudioEngine lifecycle stays on the main thread. The tap and both readers
+/// only touch the locked buffer. Audio never goes to disk.
+final class DictationRecorder: DictationAudioSource, @unchecked Sendable {
     private let audio = AVAudioEngine()
     private let lock = NSLock()
-    private var samples = [Float]()
-    private var rate = 0.0
+    private var buffer: DictationAudioBuffer?
     private var installed = false
-    private var previewOffset = 0
+    private let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    var available: AsyncStream<Void> { signal.stream }
 
     func start() throws {
         let input = audio.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, (8000...192000).contains(format.sampleRate),
               format.commonFormat == .pcmFormatFloat32, !format.isInterleaved else { throw Failure.format }
-        rate = format.sampleRate
-        let limit = Int(rate * 60)
-        samples.reserveCapacity(limit)
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            guard let self, let channel = buffer.floatChannelData?[0] else { return }
-            self.lock.lock()
-            defer { self.lock.unlock() }
-            let length = min(Int(buffer.frameLength), limit - self.samples.count)
-            if length > 0 { self.samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: length)) }
+        lock.withLock { buffer = DictationAudioBuffer(rate: format.sampleRate) }
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] pcm, _ in
+            guard let self, let channel = pcm.floatChannelData?[0] else { return }
+            let notify = self.lock.withLock {
+                let ready = self.buffer?.ready == true
+                self.buffer?.append(UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)))
+                return !ready && self.buffer?.ready == true
+            }
+            if notify { self.signal.continuation.yield(()) }
         }
         installed = true
-        do { try audio.start() } catch { _ = stop(); throw error }
+        do { try audio.start() } catch { stop(); throw error }
     }
 
-    /// Copy only fresh audio. Retaining a slice of the recording here would force
-    /// the audio tap to copy the entire buffer on its next append.
-    func takePreview() -> ([Float], Double)? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard previewOffset < samples.count else { return nil }
-        let end = min(samples.count, previewOffset + Int(rate / 2))
-        defer { previewOffset = end }
-        return (Array(samples[previewOffset..<end]), rate)
+    var failed: Bool { lock.withLock { buffer?.failed == true } }
+    func fail() { lock.withLock { buffer?.fail() } }
+    func takePreview() -> ([Float], Double)? { lock.withLock { buffer?.takePreview() } }
+    func takeFinal() -> DictationAudioBuffer.Chunk? {
+        lock.withLock { buffer?.takeFinal() }
     }
 
-    func stop() -> ([Float], Double) {
+    func stop() {
         if installed {
             audio.stop()
             audio.inputNode.removeTap(onBus: 0)
             installed = false
         }
-        lock.lock()
-        defer { samples = []; previewOffset = 0; lock.unlock() }
-        return (samples, rate)
+        lock.withLock { buffer?.stop() }
+        signal.continuation.yield(())
+        signal.continuation.finish()
     }
 
     enum Failure: Error { case format }

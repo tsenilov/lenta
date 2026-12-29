@@ -23,6 +23,25 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertFalse(MouseScrollController(defaults: defaults).reversesLocalWheel(for: app))
     }
 
+    @MainActor func testSleepingDisplaySuppressesHealthChecksAndWheelActivation() throws {
+        let name = "Lenta.MouseSleep." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        mouse.setDisplaySleeping(true)
+        mouse.enabled = true
+        mouse.reverse = true
+        mouse.start()
+        defer { mouse.stopForTermination() }
+        XCTAssertTrue(mouse.hasWheelEffect)
+        XCTAssertFalse(mouse.healthTimerActive)
+        mouse.update()
+        XCTAssertFalse(mouse.healthTimerActive)
+        mouse.enabled = false
+        mouse.setDisplaySleeping(false)
+        XCTAssertFalse(mouse.healthTimerActive)
+    }
+
     @MainActor func testHealthTimerStaysOffWithoutWheelEffects() throws {
         let name = "Lenta.MouseTimer.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

@@ -289,12 +289,14 @@ struct BackupPreferencesView: View {
                            hint: L10n.tr("Ежедневная копия настроек на Google Drive"), context: L10n.tr("Только настройки"))
             BackupScheduleHint(message: model.backupConnectionHint, scheduled: model.automaticSettingsBackups,
                                hasConnectionLink: model.needsBackupConnection)
-            PreferenceActions {
-                Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
-                Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
-                    .accessibilityLabel(L10n.tr("Только настройки") + " · " + L10n.tr("Копии на Google Drive…"))
-                    .settingsRow(L10n.tr("Копии на Google Drive…"))
-            }.disabled(!driveReady)
+            if !model.needsBackupConnection {
+                PreferenceActions {
+                    Button(L10n.tr("Создать копию сейчас")) { Task { await model.synchronize(forceBackup: true) } }.settingsRow(L10n.tr("Создать копию сейчас"))
+                    Button(L10n.tr("Копии на Google Drive…")) { loadCloud() }
+                        .accessibilityLabel(L10n.tr("Только настройки") + " · " + L10n.tr("Копии на Google Drive…"))
+                        .settingsRow(L10n.tr("Копии на Google Drive…"))
+                }.disabled(!driveReady)
+            }
             if let date = model.lastSettingsBackup {
                 Text(L10n.tr("Последняя копия: ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)))
                     .font(.caption).foregroundStyle(.secondary)

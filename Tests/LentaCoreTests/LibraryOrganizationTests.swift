@@ -89,6 +89,33 @@ extension LibraryOrganizationMergeTests {
         XCTAssertEqual(restored.conditions.sources, ["org.browser", "org.reader"])
     }
 
+    func testWeeklyDomainCutoffAndAnyModeRespectExclusions() throws {
+        var replica = Replica(device: "local")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func card(age: TimeInterval, host: String) throws -> Clip {
+            let id = UUID()
+            replica.make(.insert(.init(kind: .link, text: "Title", source: "Browser", deviceName: "Mac",
+                copiedAt: now.addingTimeInterval(-age), fingerprint: id.uuidString,
+                representations: ["public.url": Data("https://\(host)/path".utf8)])), clipID: id)
+            return try XCTUnwrap(replica.clips[id])
+        }
+        let limit: TimeInterval = 7 * 86400
+        let boundary = try card(age: limit, host: "sub.example.org")
+        let expired = try card(age: limit + 1, host: "example.org")
+        let recent = try card(age: 1, host: "other.org")
+        var rule = SmartCollection(name: "Weekly", query: "", filter: ClipFilter())
+        rule.filter.period = .week
+        rule.conditions.domains = "example.org"
+        XCTAssertTrue(rule.smartFilter.matches(boundary, now: now))
+        XCTAssertFalse(rule.smartFilter.matches(expired, now: now))
+        XCTAssertFalse(rule.smartFilter.matches(recent, now: now))
+        rule.conditions.any = true
+        XCTAssertTrue(rule.smartFilter.matches(expired, now: now))
+        XCTAssertTrue(rule.smartFilter.matches(recent, now: now))
+        rule.conditions.excludedDomains = "other.org"
+        XCTAssertFalse(rule.smartFilter.matches(recent, now: now))
+    }
+
     func testDomainChecksActualURLAndExclusionOnlyRules() throws {
         var replica = Replica(device: "a")
         let id = UUID()

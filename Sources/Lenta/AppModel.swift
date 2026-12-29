@@ -395,7 +395,9 @@ import UniformTypeIdentifiers
         resetResultSelection()
     }
     func highlightQuery(for clip: Clip) -> String {
-        searchAllWords ? currentTextSearch.highlight(in: clip) : effectiveSearchQuery
+        guard searchAllWords else { return effectiveSearchQuery }
+        let search = currentTextSearch
+        return (layoutAlternative == nil ? search : search.alternate() ?? search).highlight(in: clip)
     }
 
     @Published private(set) var previousSearch: String?
@@ -551,8 +553,9 @@ import UniformTypeIdentifiers
         }
 
         func alternate() -> Self? {
-            guard words.isEmpty, let replacement = SearchLayout.alternative(for: query) else { return nil }
-            return Self(query: replacement, recognized: recognized, ruleQuery: ruleQuery)
+            guard let replacement = SearchLayout.alternative(for: query) else { return nil }
+            return Self(query: replacement, recognized: recognized, ruleQuery: ruleQuery,
+                        words: words.isEmpty ? [] : Self.wordTerms(replacement))
         }
 
         func recognizedText(_ clip: Clip) -> String? {
@@ -761,16 +764,14 @@ import UniformTypeIdentifiers
               backgroundRule?.matches(clip) != false else { return }
         // A new literal hit always takes precedence over converted text.
         // Keep both sets separate so a late image never mixes the two.
-        if let alternate = search.alternate(),
-           (entry.text.localizedStandardContains(alternate.query) ||
-            (!alternate.ruleQuery.isEmpty && entry.text.localizedStandardContains(alternate.ruleQuery))),
-           alternate.matches(clip) {
-            if let existing = alternateMatches {
-                let position = LibrarySnapshot.position(clip, in: existing)
-                if position == existing.count || existing[position].id != id {
-                    alternateMatches?.insert(clip, at: position)
-                    cachedSearch = nil
-                }
+        if alternateMatches != nil, let alternate = search.alternate(),
+           ((!alternate.query.isEmpty && entry.text.localizedStandardContains(alternate.query)) ||
+            alternate.words.contains(where: { entry.text.localizedStandardContains($0) }) ||
+            (!alternate.ruleQuery.isEmpty && entry.text.localizedStandardContains(alternate.ruleQuery))) {
+            if alternate.words.isEmpty && alternate.ruleQuery.isEmpty {
+                insertAlternateMatch(clip)
+            } else {
+                checkLateMatch(clip, converted: true) { alternate.matches(clip) }
             }
         }
         let hitQuery = !search.query.isEmpty && entry.text.localizedStandardContains(search.query)
@@ -792,17 +793,26 @@ import UniformTypeIdentifiers
         checkLateMatch(clip) { content.containsText(other) }
     }
 
-    private func checkLateMatch(_ clip: Clip, check: @escaping @Sendable () -> Bool) {
+    private func checkLateMatch(_ clip: Clip, converted: Bool = false, check: @escaping @Sendable () -> Bool) {
         let generation = searchGeneration, id = clip.id
         Task { [weak self] in
             let matches = await Task.detached(priority: .userInitiated) { check() }.value
             guard matches, let self, self.searchGeneration == generation,
                   let current = self.replica.clips[id], !current.deleted,
                   current.content?.stamp == clip.content?.stamp, current.title?.stamp == clip.title?.stamp else { return }
-            self.insertSearchMatch(current)
+            if converted { self.insertAlternateMatch(current) }
+            else { self.insertSearchMatch(current) }
             if self.selected == nil || self.layoutAlternative != nil { self.reconcileSearchSelection() }
             self.objectWillChange.send()
         }
+    }
+
+    private func insertAlternateMatch(_ clip: Clip) {
+        guard let matches = alternateMatches else { return }
+        let position = LibrarySnapshot.position(clip, in: matches)
+        guard position == matches.count || matches[position].id != clip.id else { return }
+        alternateMatches?.insert(clip, at: position)
+        cachedSearch = nil
     }
 
     private func insertSearchMatch(_ clip: Clip) {
@@ -1020,6 +1030,7 @@ import UniformTypeIdentifiers
     private(set) var syncDelay: TimeInterval = 20
     private let monitorNetworkPath: Bool
     private var networkObservation: AnyCancellable?
+    private var networkGeneration = UUID()
     private var networkAvailable: Bool?
     private var networkRestoredDuringSync = false
     private var lastNetworkRetry: ContinuousClock.Instant?
@@ -1315,6 +1326,7 @@ import UniformTypeIdentifiers
         captureSource.applicationActivated()
         wakeAndClockObservation = nil
         screenObservation = nil
+        networkGeneration = UUID()
         networkObservation = nil
         activeSync?.cancel()
         syncTimer?.invalidate(); syncTimer = nil
@@ -2176,6 +2188,7 @@ import UniformTypeIdentifiers
                 Task { @MainActor in
                     guard let self, self.capturePhase == .running else { return }
                     self.screenAsleep = asleep
+                    self.mouse.setDisplaySleeping(asleep)
                     self.quickPollsRemaining = 0
                     self.setPollInterval()
                     if !asleep { self.pollClipboard() }
@@ -2240,6 +2253,8 @@ import UniformTypeIdentifiers
     private func updateSyncTimer() {
         guard capturePhase == .running else { return }
         if !canUseGoogleDrive || temporaryStorage || simpleDeviceDisconnected {
+            networkGeneration = UUID()
+            syncTimerGeneration = UUID()
             networkObservation = nil
             networkAvailable = nil
             syncTimer?.invalidate(); syncTimer = nil
@@ -2256,8 +2271,11 @@ import UniformTypeIdentifiers
         syncTimer?.invalidate(); syncTimer = nil
         guard capturePhase == .running, canUseGoogleDrive, !temporaryStorage, !simpleDeviceDisconnected else { return }
         if monitorNetworkPath && networkObservation == nil {
+            // A cancelled monitor may already have enqueued its last callback.
+            let observed = networkGeneration
             networkObservation = SyncNetworkMonitor.observe { [weak self] available in
-                self?.networkPathChanged(available: available)
+                guard let self, self.networkGeneration == observed else { return }
+                self.networkPathChanged(available: available)
             }
         }
         if !networkRetry { syncDelay = delay }
@@ -3595,7 +3613,11 @@ import UniformTypeIdentifiers
                 return
             }
             if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
-            if (error as? URLError)?.code == .notConnectedToInternet, googleRecoveryRequired == nil {
+            // A lost connection can follow a successful remote write. Resume with
+            // a fresh listing, without replaying the interrupted upload directly.
+            if let code = (error as? URLError)?.code,
+               code == .notConnectedToInternet || code == .networkConnectionLost,
+               googleRecoveryRequired == nil {
                 nextDelay = min(300, max(20, previousDelay * 2))
                 syncWaitingForNetwork = true
                 syncSummary = L10n.tr("Ждём сеть")

@@ -116,7 +116,12 @@ public struct SmartFilter: Equatable, Sendable {
         guard !conditions.excludedSources.contains(source) else { return false }
         let sourceMatches = conditions.sources.contains(source)
         if !conditions.any && !conditions.sources.isEmpty && !sourceMatches { return false }
-        if conditions.any && sourceMatches && exclusions.isEmpty { return true }
+        // Reject expired cards before decoding an embedded URL. In "any"
+        // mode a matching period can only bypass the host if nothing is denied.
+        if !conditions.any && !filter.matches(clip, now: now) { return false }
+        let periodMatches = conditions.any && filter.period != .all &&
+            content.copiedAt >= now.addingTimeInterval(-Double(filter.period.rawValue) * 86400)
+        if conditions.any && (sourceMatches || periodMatches) && exclusions.isEmpty { return true }
         let host = domains.isEmpty && exclusions.isEmpty ? nil : Self.host(content)
         if !exclusions.isEmpty && host == nil && content.representations["public.url"] != nil {
             return false
@@ -127,10 +132,9 @@ public struct SmartFilter: Equatable, Sendable {
         }
         guard !exclusions.contains(where: matchesHost) else { return false }
         if !conditions.any {
-            return (domains.isEmpty || domains.contains(where: matchesHost)) && filter.matches(clip, now: now)
+            return domains.isEmpty || domains.contains(where: matchesHost)
         }
-        if sourceMatches || domains.contains(where: matchesHost) { return true }
-        if filter.period != .all && content.copiedAt >= now.addingTimeInterval(-Double(filter.period.rawValue) * 86400) { return true }
+        if sourceMatches || periodMatches || domains.contains(where: matchesHost) { return true }
         if filter.type != .all {
             var typeOnly = filter
             typeOnly.period = .all

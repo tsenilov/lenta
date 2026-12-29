@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.59 · build 79**
+**Lenta 0.5.60 · build 80**
 
 [Shortcuts](#2-open-select-and-paste) · [Dictation](#dictation) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -72,7 +72,9 @@ If Lenta detects that the target window changed before a paste, the card stays o
 1. Open **Settings → Shortcuts → Dictation**. Choose a language and turn on **Recognize speech on this Mac**. Wait for the model to download. Direct insertion requires Accessibility permission for Lenta.
 2. Place the cursor in a text field. Press the microphone key without Fn on a compatible Apple keyboard or press **F5**. Allow microphone access on first use. Start speaking when the recording indicator appears.
 3. The Lenta icon follows the insertion point during recording. If the editor does not report its location, look near the edge of the field or below the menu bar. Words appear at the cursor and may change as you speak in supported editors. Selections are replaced when you finish. Very large documents and some editors also use final insertion only. The receiving app may autosave draft words.
-4. Press the same key again or **Esc** to finish. Recording stops automatically after one minute. A spinner on the icon indicates final recognition. Both shortcuts keep the result in the field and save it to history when allowed. Pausing history does not mute the microphone.
+4. Press the same key again or **Esc** to finish. Recording stops automatically after 10 minutes. A spinner on the icon indicates final recognition. Both shortcuts keep the result in the field and save it to history when allowed. Pausing history does not mute the microphone.
+
+**Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. If the editor does not accept a line break, check the field before pasting manually.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The clipboard stays unchanged.
 

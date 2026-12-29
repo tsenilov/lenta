@@ -8,7 +8,9 @@ struct DictationWord: Decodable {
     let join: Bool?
 
     func append(to result: inout String) {
-        if !result.isEmpty && join != true { result.append(" ") }
+        guard let first = text.first else { return }
+        if let last = result.last, !last.isWhitespace, !first.isWhitespace, join != true,
+           !".,!?;:…)]}»".contains(first), !"([{«".contains(last) { result.append(" ") }
         result.append(text)
     }
 }
@@ -23,26 +25,33 @@ struct DictationStreamText {
         let tail: [DictationWord]?
     }
 
-    private var committed = ""
+    private let language: String
+    private var committed: DictationFormatting
+
+    init(language: String = "") {
+        self.language = language
+        committed = DictationFormatting(language: language)
+    }
+
     private var shown = ""
 
     mutating func update(_ data: Data) throws -> String? {
-        var next = shown
+        var next: DictationFormatting?
         for event in try JSONDecoder().decode([Event].self, from: data) {
             switch event.type {
             case "commit", "replace":
-                if event.type == "replace" { committed = "" }
-                for word in event.words ?? [] { word.append(to: &committed) }
+                if event.type == "replace" { committed = DictationFormatting(language: language) }
+                for word in event.words ?? [] { committed.append(word) }
                 next = committed
             case "partial":
                 next = committed
-                for word in event.open ?? [] { word.append(to: &next) }
-                for word in event.tail ?? [] { word.append(to: &next) }
+                for word in event.open ?? [] { next?.append(word) }
+                for word in event.tail ?? [] { next?.append(word) }
             default:
                 continue
             }
         }
-        guard next != shown else { return nil }
+        guard let next = next?.rendered, next != shown else { return nil }
         shown = next
         return next
     }
@@ -55,9 +64,10 @@ actor DictationStream {
     private let engine: DictationEngine
     private let session: OpaquePointer
     private var resampler: DictationResampler?
-    private var text = DictationStreamText()
+    private var text: DictationStreamText
 
-    init(engine: DictationEngine, session: OpaquePointer) {
+    init(engine: DictationEngine, session: OpaquePointer, language: String) {
+        self.text = DictationStreamText(language: language)
         self.engine = engine
         self.session = session
     }

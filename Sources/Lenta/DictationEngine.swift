@@ -48,43 +48,89 @@ final class DictationEngine: @unchecked Sendable {
         guard let session = tinyasr_session_new(models, language, nil, 1, 1, &error, error.count) else {
             throw Failure(String(cString: error))
         }
-        return DictationStream(engine: self, session: session)
+        return DictationStream(engine: self, session: session, language: language)
     }
 
-    /// Normalized mono PCM at 16 kHz. A fresh decoder keeps recordings independent.
-    func transcribe(_ pcm: [Float]) throws -> String {
-        try Task.checkCancellation()
-        guard !pcm.isEmpty else { return "" }
-        guard pcm.allSatisfy({ $0.isFinite }) else { throw Failure("Повреждены данные аудио.") }
-        var error = [CChar](repeating: 0, count: 512)
-        guard let file = tinyasr_file_new(models, language, 4, &error, error.count) else {
-            throw Failure(String(cString: error))
-        }
-        defer { tinyasr_file_free(file) }
+    /// One sequential consumer per file. TinyASR retains only a sliding
+    /// window when each push is drained before the next one.
+    private final class FileDecoder {
+        private let engine: DictationEngine
+        private let file: OpaquePointer
+        private let decoder = JSONDecoder()
+        private var text: DictationFormatting
+        var draft: String { text.rendered }
 
-        let decoder = JSONDecoder()
-        var text = ""
-        func drain() throws {
+        init(_ engine: DictationEngine) throws {
+            try Task.checkCancellation()
+            var error = [CChar](repeating: 0, count: 512)
+            guard let loaded = tinyasr_file_new(engine.models, engine.language, 4, &error, error.count) else {
+                throw Failure(String(cString: error))
+            }
+            self.engine = engine
+            file = loaded
+            text = DictationFormatting(language: engine.language)
+        }
+
+        deinit { tinyasr_file_free(file) }
+
+        private func drain() throws {
             while true {
                 try Task.checkCancellation()
                 guard let json = tinyasr_file_next(file) else { break }
-                try Task.checkCancellation()
                 let data = Data(bytes: json, count: strlen(json))
-                for word in try decoder.decode([DictationWord].self, from: data) { word.append(to: &text) }
+                for word in try decoder.decode([DictationWord].self, from: data) { text.append(word) }
             }
         }
 
-        try pcm.withUnsafeBufferPointer { buffer in
-            guard let start = buffer.baseAddress else { return }
-            try Self.forEachChunk(count: buffer.count) { offset, length in
-                tinyasr_file_push(file, start + offset, length)
-                try drain()
+        func push(_ pcm: [Float]) throws {
+            guard pcm.allSatisfy(\.isFinite) else { throw DictationRecorder.Failure.format }
+            try pcm.withUnsafeBufferPointer { buffer in
+                guard let start = buffer.baseAddress else { return }
+                try DictationEngine.forEachChunk(count: buffer.count) { offset, length in
+                    tinyasr_file_push(file, start + offset, length)
+                    try drain()
+                }
             }
         }
-        try Task.checkCancellation()
-        tinyasr_file_finish(file)
-        try drain()
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func finish() throws -> String {
+            try Task.checkCancellation()
+            tinyasr_file_finish(file)
+            try drain()
+            return draft
+        }
+    }
+
+    func transcribe(_ pcm: [Float]) throws -> String {
+        let decoder = try FileDecoder(self)
+        try decoder.push(pcm)
+        return try decoder.finish()
+    }
+
+    /// The readiness signal holds no PCM. A slow consumer catches up by
+    /// draining the ring independently of preview writes to the recipient.
+    func recognize(_ audio: any DictationAudioSource) async throws -> String {
+        var active: FileDecoder?
+        do {
+            let decoder = try FileDecoder(self)
+            active = decoder
+            var resampler: DictationResampler?
+            for await _ in audio.available {
+                while let chunk = audio.takeFinal() {
+                    try Task.checkCancellation()
+                    if resampler == nil { resampler = try DictationResampler(rate: chunk.rate) }
+                    guard let resampler else { throw DictationRecorder.Failure.format }
+                    try decoder.push(resampler.convert(chunk.samples, final: chunk.final))
+                    if chunk.final { return try decoder.finish() }
+                }
+            }
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            audio.fail()
+            if let draft = active?.draft, !draft.isEmpty { return draft }
+            throw error
+        }
     }
 }
 
@@ -96,6 +142,7 @@ final class DictationEngine {
     init(model: URL, vad: URL, language: String) throws { throw CocoaError(.featureUnsupported) }
     func makeStream() throws -> DictationStream { throw CocoaError(.featureUnsupported) }
     func transcribe(_ pcm: [Float]) throws -> String { throw CocoaError(.featureUnsupported) }
+    func recognize(_ audio: any DictationAudioSource) async throws -> String { throw CocoaError(.featureUnsupported) }
 }
 #endif
 
