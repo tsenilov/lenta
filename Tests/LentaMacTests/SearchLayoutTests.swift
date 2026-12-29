@@ -62,6 +62,46 @@ final class SearchLayoutTests: XCTestCase {
         XCTAssertEqual(model.smartCollections, [rule])
     }
 
+    @MainActor func testLastLiteralExpiringRevealsAlternativeWithoutSelectingIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = AppModel(testDirectory: directory, pasteboard: board, deviceID: "expiry",
+                             updateChannelEnabled: false, testClipboardAccess: { true })
+        func add(_ text: String, at date: Date = Date()) -> UUID {
+            let id = UUID()
+            XCTAssertTrue(model.change(.insert(ClipContent(kind: .text, text: text, source: "Fixture",
+                deviceName: "Mac", copiedAt: date, fingerprint: id.uuidString)), clip: id))
+            return id
+        }
+        func settle() async throws {
+            for _ in 0..<300 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.searching)
+        }
+        // Force the background path, which initially skips the alternative.
+        _ = add(String(repeating: "x", count: 520 * 1024))
+        let alternate = add("привет")
+        let deadline = Date().addingTimeInterval(2)
+        let literal = add("ghbdtn", at: deadline.addingTimeInterval(-86400))
+        model.filter.period = .day
+        model.query = "ghbdtn"
+        XCTAssertTrue(model.searching)
+        try await settle()
+        XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [literal])
+        try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.05))
+        model.refreshTimedSearch()
+        try await settle()
+        XCTAssertEqual(model.clips.map(\.id), [alternate])
+        XCTAssertEqual(model.layoutAlternative, "привет")
+        XCTAssertTrue(model.clipsForSelectedPaste.isEmpty)
+        model.selectCard(alternate)
+        XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [alternate])
+        await model.prepareForTermination()
+    }
+
     @MainActor func testLayoutReplacementRequiresAnotherSelectionInMainPanel() async throws {
         for background in [false, true] {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -186,6 +226,16 @@ final class SearchLayoutTests: XCTestCase {
         model.openSection(second.destination)
         XCTAssertTrue(model.searching)
         XCTAssertTrue(model.clips.isEmpty)
+        for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.searching)
+        XCTAssertEqual(Set(model.clips.map(\.id)), expected[1])
+        model.setDisplaySleeping(true)
+        for _ in 0..<4 {
+            model.refreshTimedSearch()
+            XCTAssertFalse(model.searching)
+        }
+        model.setDisplaySleeping(false)
+        XCTAssertTrue(model.searching)
         for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.searching)
         XCTAssertEqual(Set(model.clips.map(\.id)), expected[1])

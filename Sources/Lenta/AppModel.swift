@@ -729,7 +729,7 @@ import UniformTypeIdentifiers
         imagesIndexedDuringSearch.removeAll()
         searchTask = nil
         cachedSearch = nil
-        if snapshotRevision != revision || (temporary != filter && alternative == nil &&
+        if snapshotRevision != revision || ((temporary != filter || filter.period != .all) && alternative == nil &&
             currentTextSearch.alternate() != nil && !matches.contains(where: { filter.matches($0) })) {
             refreshTextSearch(historyChanged: true)
             objectWillChange.send()
@@ -856,10 +856,7 @@ import UniformTypeIdentifiers
         didSet {
             guard !openingSection, filter != oldValue else { return }
             resetResultSelection()
-            if clips.isEmpty, !searching, alternateMatches == nil, currentTextSearch.alternate() != nil,
-               needsBackgroundSearch {
-                refreshTextSearch(historyChanged: true)
-            }
+            refreshMissingAlternative()
         }
     }
     func resetResultSelection() {
@@ -2152,13 +2149,34 @@ import UniformTypeIdentifiers
     }
     var favoriteCount: Int { library.favorites.count }
 
+    // A background scan stops after a literal hit. If a filter change or
+    // expiration removes the last hit, the other layout may never have run.
+    private func refreshMissingAlternative() {
+        guard !searching, alternateMatches == nil, hasTextSearch,
+              currentTextSearch.alternate() != nil, needsBackgroundSearch, clips.isEmpty else { return }
+        refreshTextSearch(historyChanged: true)
+    }
+
     func refreshTimedSearch() {
-        guard hasTimeFilter else { return }
-        if backgroundRule != nil { refreshTextSearch(historyChanged: true) }
+        guard !screenAsleep, hasTimeFilter else { return }
         cachedSearch = nil
+        if backgroundRule != nil { refreshTextSearch(historyChanged: true) }
+        else { refreshMissingAlternative() }
         // Expiration can remove an unselected row without changing focus or marks.
         if !searching { objectWillChange.send() }
         reconcileSearchSelection()
+    }
+
+    func setDisplaySleeping(_ asleep: Bool) {
+        let waking = screenAsleep && !asleep
+        screenAsleep = asleep
+        mouse.setDisplaySleeping(asleep)
+        quickPollsRemaining = 0
+        setPollInterval()
+        if !asleep { pollClipboard() }
+        // Only defer time-based search presentation. Retention and sync
+        // continue on their own schedules while the display is asleep.
+        if waking { refreshTimedSearch() }
     }
 
     func start() {
@@ -2187,11 +2205,7 @@ import UniformTypeIdentifiers
                 let asleep = note.name == NSWorkspace.screensDidSleepNotification
                 Task { @MainActor in
                     guard let self, self.capturePhase == .running else { return }
-                    self.screenAsleep = asleep
-                    self.mouse.setDisplaySleeping(asleep)
-                    self.quickPollsRemaining = 0
-                    self.setPollInterval()
-                    if !asleep { self.pollClipboard() }
+                    self.setDisplaySleeping(asleep)
                 }
             }
         wakeAndClockObservation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
