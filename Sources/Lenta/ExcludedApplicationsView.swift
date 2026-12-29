@@ -12,6 +12,7 @@ struct ExcludedApplicationsView: View {
     private let resolveApplication: (String) -> URL?
     @State private var expanded = false
     @FocusState private var editing: Bool
+    @State private var initial = ""
     @State private var draft = ""
     @State private var message = ""
 
@@ -45,7 +46,7 @@ struct ExcludedApplicationsView: View {
                 .disabled(expanded)
                 .settingsRow(L10n.tr("Добавить приложение…"))
                 Button {
-                    if !expanded { draft = value; message = ""; expanded = true }
+                    if !expanded { initial = value; draft = value; message = ""; expanded = true }
                     editing = true
                 } label: {
                     PreferenceActionLabel(title: L10n.tr("Ввести ID…"))
@@ -91,7 +92,7 @@ struct ExcludedApplicationsView: View {
             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.orange) }
             PreferenceActions {
                 Button(L10n.tr("Применить список")) {
-                    apply(draft.components(separatedBy: .newlines))
+                    apply(draft.components(separatedBy: .newlines), since: initial)
                     if message.isEmpty { expanded = false } else { editing = true }
                 }.buttonStyle(.borderedProminent)
                 Button(L10n.tr("Отмена")) { expanded = false; message = "" }
@@ -100,13 +101,30 @@ struct ExcludedApplicationsView: View {
         }
     }
 
-    private func apply(_ input: [String]) {
-        let ids = Array(Set(input.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
-        guard ids.allSatisfy({ $0.utf8.count <= 255 && !$0.contains(where: { $0.isWhitespace || $0 == "/" }) }) else {
-            message = L10n.tr("Идентификатор приложения не должен содержать пробелы или путь к файлу."); return
+    static func proposedList(_ input: [String], current: String, since initial: String?) -> String {
+        func normalized(_ rows: [String]) -> String {
+            Set(rows.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                .sorted().joined(separator: "\n")
         }
-        value = ids.joined(separator: "\n"); draft = value; message = ""; changed()
+        let draft = normalized(input)
+        guard let initial, current != initial else { return draft }
+        return SharedPreferences.mergeIDs(remote: normalized(current.components(separatedBy: .newlines)),
+                                          local: draft, base: normalized(initial.components(separatedBy: .newlines)))
     }
+
+    private func apply(_ input: [String], since initial: String? = nil) {
+        let proposed = Self.proposedList(input, current: value, since: initial)
+        guard SharedPreferences.validIDs(proposed) else {
+            message = proposed.utf8.count >= 32768
+                ? L10n.tr("Список исключений слишком большой. Сократите его.")
+                : L10n.tr("ID приложения должен занимать не более 255 байт и не может содержать пробелы, управляющие символы или знак «/».")
+            return
+        }
+        draft = proposed
+        message = ""
+        if value != proposed { value = proposed; changed() }
+    }
+
     private func chooseApplications() {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.applicationBundle]
         panel.allowsMultipleSelection = true; panel.canChooseDirectories = false
@@ -114,7 +132,10 @@ struct ExcludedApplicationsView: View {
         panel.title = L10n.tr("Исключённые приложения"); panel.prompt = L10n.tr("Добавить")
         guard panel.runModal() == .OK else { return }
         let added = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
-        if added.isEmpty { message = L10n.tr("Не удалось прочитать выбранное приложение."); return }
+        guard !added.isEmpty, added.count == panel.urls.count, added.allSatisfy(SharedPreferences.validApplicationID) else {
+            message = L10n.tr("Не удалось прочитать выбранное приложение.")
+            return
+        }
         apply(identifiers + added)
     }
 }

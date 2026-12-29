@@ -53,18 +53,23 @@ struct SharedPreferences: Codable, Equatable {
         .message(L10n.tr("Файл настроек повреждён или имеет неподдерживаемую версию."))
     }
 
-    func validate() throws {
-        func validIDs(_ list: String) -> Bool {
-            list.utf8.count < 32768 && list.split(whereSeparator: \.isNewline).allSatisfy { id in
-                id.utf8.count <= 255 && !id.contains(where: { $0.isWhitespace || $0 == "/" })
-                    && id.rangeOfCharacter(from: .controlCharacters) == nil
-            }
+    static func validApplicationID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.count <= 255 && !id.contains(where: { $0.isWhitespace || $0 == "/" })
+            && id.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    static func validIDs(_ list: String) -> Bool {
+        list.utf8.count < 32768 && list.split(whereSeparator: \.isNewline).allSatisfy {
+            validApplicationID(String($0))
         }
+    }
+
+    func validate() throws {
         guard interfaceLanguage == "system" || L10n.Language(rawValue: interfaceLanguage) != nil,
               (25...50).contains(panelPercent), (176...360).contains(sidebarWidth),
               HotCorner(rawValue: hotCorner) != nil, [200, 400, 800].contains(cornerDelay),
               (0.005...1).contains(mouseResponse), (0.25...4).contains(mouseSpeed),
-              (0...120).contains(mouseMinimumStep), validIDs(mouseExcluded), validIDs(excludedApps),
+              (0...120).contains(mouseMinimumStep), Self.validIDs(mouseExcluded), Self.validIDs(excludedApps),
               shortcuts.count <= ShortcutAction.allCases.count,
               shortcuts.values.allSatisfy({ !$0.key.isEmpty && $0.key.utf8.count <= 256 })
         else { throw Self.invalid }
