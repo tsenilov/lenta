@@ -67,7 +67,7 @@ struct SharedPreferences: Codable, Equatable {
     func validate() throws {
         guard interfaceLanguage == "system" || L10n.Language(rawValue: interfaceLanguage) != nil,
               (25...50).contains(panelPercent), (176...360).contains(sidebarWidth),
-              HotCorner(rawValue: hotCorner) != nil, [200, 400, 800].contains(cornerDelay),
+              HotCorner(rawValue: hotCorner) != nil, HotCorner.delays.contains(cornerDelay),
               (0.005...1).contains(mouseResponse), (0.25...4).contains(mouseSpeed),
               (0...120).contains(mouseMinimumStep), Self.validIDs(mouseExcluded), Self.validIDs(excludedApps),
               shortcuts.count <= ShortcutAction.allCases.count,

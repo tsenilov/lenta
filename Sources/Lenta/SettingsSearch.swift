@@ -52,7 +52,11 @@ struct SettingsDestination: Identifiable, Equatable {
         "Сбросить разрешение только Lenta": ["сброс"],
         "По умолчанию": ["сброс прокрутки"],
         "Показывать левое меню": ["sidebar", "боковая панель"],
-        "Открывать панель из угла экрана": ["активный угол", "горячий угол", L10n.tr("горячий угол"), "hot corner"],
+        "Открывать панель из угла экрана": ["активный угол", "горячий угол", L10n.tr("горячий угол"), "hot corner"]
+            + HotCorner.allCases.filter { $0 != .off }.map(\.title),
+        "Задержка": ["задержка угла", "задержка панели", "corner delay"]
+            + HotCorner.delays.map { L10n.tr("{0} мс", arguments: [String($0)]) },
+        "Только с клавишей ⌥": ["option", "alt", "⌥"],
         "Тема": ["оформление", "цвет", "theme"],
         "Язык интерфейса": ["language"],
         "Распознавать речь на этом Mac": ["голосовой ввод", "распознавание речи", "voice typing", "speech recognition"],
@@ -200,6 +204,9 @@ struct SettingsDestination: Identifiable, Equatable {
     }
 
     static func results(_ query: String, manualOrder: Bool = true) -> [Self] {
+        // A pasted document is not a settings query. Bound tokenization and
+        // repeated locale-aware comparisons on the UI thread.
+        guard query.utf8.count <= 1024 else { return [] }
         let term = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !term.isEmpty else { return [] }
         func find(_ text: String) -> [Self] {

@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
             hotCornerChanged?()
         }
     }
-    @Published var cornerDelay = [200, 400, 800].first { $0 == UserDefaults.standard.integer(forKey: "cornerDelay") } ?? 400 {
+    @Published var cornerDelay = HotCorner.delays.first { $0 == UserDefaults.standard.integer(forKey: "cornerDelay") } ?? 400 {
         didSet {
             UserDefaults.standard.set(cornerDelay, forKey: "cornerDelay")
             hotCornerChanged?()

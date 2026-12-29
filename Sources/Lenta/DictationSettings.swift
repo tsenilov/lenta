@@ -7,9 +7,10 @@ import SwiftUI
     private let help = L10n.tr("Нажмите клавишу микрофона для начала диктовки. Нажмите ещё раз или Esc, чтобы вставить текст. Результат сохраняется в истории, если запись разрешена.")
 
     static func name(_ code: String) -> String {
-        let locale = Locale(identifier: L10n.language.rawValue)
+        let locale = L10n.locale
         let base = String(code.prefix { $0 != "-" && $0 != "_" })
-        let name = locale.localizedString(forLanguageCode: base) ?? base
+        let localized = locale.localizedString(forLanguageCode: base) ?? base
+        let name = String(localized.prefix(1)).uppercased(with: locale) + localized.dropFirst()
         guard base != code else { return name }
         let variant = String(code.dropFirst(base.count + 1))
         if variant.count == 2, let region = locale.localizedString(forRegionCode: variant) {
@@ -22,20 +23,24 @@ import SwiftUI
     private static let choices = DictationModels.languages.map { ($0, name($0)) }
         .sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
 
-    private func choice<Control: View>(_ title: String, value: String, @ViewBuilder control: () -> Control) -> some View {
+    private static func menuWidth(_ value: String) -> CGFloat {
         // Leave room for the native menu arrows. A language variant can be
         // the only difference between two choices, so keep its suffix visible.
-        let width = max(156, ceil((value as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) + 42)
-        let picker = control().labelsHidden().disabled(speech.busy).help(value)
+        max(156, ceil((value as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width) + 42)
+    }
+
+    private func choice<Control: View>(_ title: String, value: String, width: CGFloat,
+                                       @ViewBuilder control: () -> Control) -> some View {
+        let picker = control().labelsHidden().accessibilityLabel(title).disabled(speech.busy).help(value)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                Text(title).fixedSize()
-                Spacer(minLength: 0)
-                picker.frame(width: width)
+                Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+                    .frame(minWidth: 86, idealWidth: 92, maxWidth: .infinity, alignment: .leading)
+                picker.frame(width: width, alignment: .trailing)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).fixedSize(horizontal: false, vertical: true)
-                picker.frame(maxWidth: .infinity)
+                Text(title).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
+                picker.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .settingsRow(title)
@@ -46,14 +51,17 @@ import SwiftUI
             SettingsSwitch(title: L10n.tr("Распознавать речь на этом Mac"),
                            isOn: Binding(get: { speech.enabled }, set: speech.setEnabled), hint: help)
                 .disabled(speech.busy && !speech.enabled)
-            choice(L10n.tr("Язык диктовки"), value: Self.name(speech.language)) {
+            Divider()
+            let language = Self.name(speech.language)
+            let shortcut = L10n.tr("Микрофон") + " · ⌃⌥D"
+            let functionKey = L10n.tr("Микрофон") + " · F5"
+            let width = max(Self.menuWidth(shortcut), Self.menuWidth(functionKey))
+            choice(L10n.tr("Язык диктовки"), value: language, width: max(width, Self.menuWidth(language))) {
                 Picker(L10n.tr("Язык диктовки"), selection: Binding(get: { speech.language }, set: speech.selectLanguage)) {
                     ForEach(Self.choices, id: \.0) { item in Text(item.1).tag(item.0) }
                 }
             }
-            let shortcut = L10n.tr("Микрофон") + " · ⌃⌥D"
-            let functionKey = L10n.tr("Микрофон") + " · F5"
-            choice(L10n.tr("Клавиши диктовки"), value: speech.useF5 ? functionKey : shortcut) {
+            choice(L10n.tr("Клавиши диктовки"), value: speech.useF5 ? functionKey : shortcut, width: width) {
                 Picker(L10n.tr("Клавиши диктовки"), selection: Binding(get: { speech.useF5 }, set: speech.setUseF5)) {
                     Text(shortcut).tag(false)
                     Text(functionKey).tag(true)

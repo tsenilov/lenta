@@ -5,6 +5,8 @@ import SwiftUI
 enum HotCorner: String, CaseIterable {
     case off, topLeft, topRight, bottomLeft, bottomRight
 
+    static let delays = [200, 400, 800]
+
     var title: String {
         switch self {
         case .off: L10n.tr("Выключено")
@@ -36,15 +38,13 @@ struct HotCornerPreferences: View {
         .help(L10n.tr("Задержите указатель в выбранном углу, чтобы открыть ленту. Задержка помогает избежать случайных открытий."))
         PreferenceControl(title: L10n.tr("Задержка")) {
             Picker(L10n.tr("Задержка"), selection: $model.cornerDelay) {
-                ForEach([200, 400, 800], id: \.self) { delay in
+                ForEach(HotCorner.delays, id: \.self) { delay in
                     Text(L10n.tr("{0} мс", arguments: [String(delay)])).lineLimit(1).minimumScaleFactor(0.75).tag(delay)
                 }
             }.labelsHidden().pickerStyle(.segmented)
         }
-        PreferenceControl(title: L10n.tr("Только с клавишей ⌥")) {
-            Toggle(L10n.tr("Только с клавишей ⌥"), isOn: $model.cornerOption)
-                .labelsHidden().toggleStyle(.switch)
-        }
+        SettingsSwitch(title: L10n.tr("Только с клавишей ⌥"), isOn: $model.cornerOption,
+                       context: L10n.tr("Открывать панель из угла экрана"))
     }
 }
 

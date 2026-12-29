@@ -142,6 +142,25 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(reset.allSatisfy { $0.page == .mouse || $0.row == L10n.tr("Сбросить разрешение только Lenta") })
     }
 
+    @MainActor func testCornerValuesRevealTheirControls() {
+        for corner in HotCorner.allCases where corner != .off {
+            XCTAssertEqual(SettingsDestination.results(corner.title).first?.row,
+                           L10n.tr("Открывать панель из угла экрана"), corner.title)
+        }
+        for delay in HotCorner.delays {
+            let query = L10n.tr("{0} мс", arguments: [String(delay)])
+            XCTAssertEqual(SettingsDestination.results(query).first?.row, L10n.tr("Задержка"), query)
+        }
+        XCTAssertEqual(SettingsDestination.results("option").first?.row, L10n.tr("Только с клавишей ⌥"))
+    }
+
+    @MainActor func testPastedDocumentDoesNotEnterSettingsSearch() {
+        let search = SettingsDestination.Search()
+        XCTAssertTrue(search.results(String(repeating: "а ", count: 100_000), manualOrder: true).isEmpty)
+        XCTAssertEqual(search.results("горячий угол", manualOrder: true).first?.row,
+                       L10n.tr("Открывать панель из угла экрана"))
+    }
+
     @MainActor func testEverydayPhrasesFindTheOwningControl() {
         for (alias, label) in [("горячий угол", "Открывать панель из угла экрана"),
                                ("скорость мыши", "Скорость колеса"),
