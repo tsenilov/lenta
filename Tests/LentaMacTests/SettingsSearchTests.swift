@@ -5,6 +5,20 @@ import LentaCore
 @testable import Lenta
 
 final class SettingsSearchTests: XCTestCase {
+    @MainActor func testRepeatedSearchPreservesMatchesAndTracksManualOrder() {
+        let search = SettingsDestination.Search()
+        for (query, manual) in [("сортировку", true), ("сортировку", false), ("сортировку", true),
+                                ("", true), ("    ", true), ("микрофон", true), ("cloud", false),
+                                ("crjhjcnm", false), ("несуществующий запрос", false)] {
+            let expected = SettingsDestination.results(query, manualOrder: manual)
+            for _ in 0..<3 {
+                XCTAssertEqual(search.results(query, manualOrder: manual), expected)
+            }
+        }
+        XCTAssertFalse(search.results("сортировку", manualOrder: true).isEmpty)
+        XCTAssertFalse(search.results("сортировку", manualOrder: false).contains { $0.page == .general })
+    }
+
     @MainActor func testSidebarArrowsFollowVisibleOrderAndStopAtEdges() {
         let pages = PreferencesView.Page.allCases
         XCTAssertNil(pages.first?.adjacent(down: false))

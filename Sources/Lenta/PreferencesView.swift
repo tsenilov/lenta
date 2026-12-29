@@ -124,11 +124,26 @@ struct PreferencesView: View {
                             Button {
                                 reveal(SettingsDestination(page: .sync, heading: "Google Drive", label: "Google Drive"))
                             } label: {
-                                Label(L10n.tr("Настройки Google Drive…"), systemImage: "cloud")
+                                HStack(spacing: 8) {
+                                    Image(systemName: "cloud").frame(width: 17).accessibilityHidden(true)
+                                    Text("Google Drive").fontWeight(.medium)
+                                    Spacer(minLength: 0)
+                                    Text(L10n.tr("Не подключён"))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Image(systemName: "chevron.right").font(.caption)
+                                        .foregroundStyle(.secondary).accessibilityHidden(true)
+                                }
+                                .font(.callout)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                                .background(Color.primary.opacity(0.045),
+                                            in: RoundedRectangle(cornerRadius: model.theme.controlRadius))
                             }
-                            .buttonStyle(.link)
-                            .font(.callout)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L10n.tr("Настройки Google Drive…"))
+                            .accessibilityValue(L10n.tr("Не подключён"))
+                            .help(L10n.tr("Настройки Google Drive…"))
                         }
                         FullArchivePreferencesView(model: model)
                         BackupPreferencesView(model: model)
@@ -182,6 +197,17 @@ struct PreferencesView: View {
     }
 
     func resolveSearchResult(_ item: SettingsDestination) -> SettingsDestination? {
+        // A signed-out account has no remote backup controls to reveal.
+        // Keep local exports, restore and the two schedules reachable.
+        if item.page == .data, model.needsBackupConnection,
+           item.row == L10n.tr("Копии на Google Drive…") || item.row == L10n.tr("Создать копию сейчас") {
+            let awaiting = auth.signingIn || model.reconnectingGoogleDrive
+            let canSignIn = auth.configured && !awaiting && auth.signInBlock == nil && !model.temporaryStorage
+            let action = canSignIn ? L10n.tr("Войти через Google") : nil
+            let reason = awaiting ? L10n.tr("Ожидаем подтверждение в браузере") : L10n.tr("Сначала подключите Google Drive.")
+            return SettingsDestination(page: .sync, heading: "Google Drive", label: action ?? "Google Drive",
+                                       row: action, reason: reason)
+        }
         guard item.page == .sync else { return item }
         let accountVisible = auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive
         if item.row == L10n.tr("Выйти из Google") && !accountVisible { return nil }

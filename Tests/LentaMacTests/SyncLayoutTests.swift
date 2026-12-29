@@ -125,6 +125,19 @@ import XCTest
         let target = try XCTUnwrap(preferences.resolveSearchResult(code))
         let signOut = try XCTUnwrap(SettingsDestination.results("выход").first)
         XCTAssertEqual(preferences.resolveSearchResult(signOut) != nil, auth.connected && !auth.signingIn)
+        let backups = SettingsDestination.results(L10n.tr("Копии на Google Drive…")).filter { $0.page == .data }
+        XCTAssertEqual(backups.count, 2)
+        for backup in backups {
+            let resolved = try XCTUnwrap(preferences.resolveSearchResult(backup))
+            if state == "sign-in" || state == "signing-in" {
+                XCTAssertEqual(resolved.page, .sync)
+                XCTAssertEqual(resolved.row, state == "sign-in" ? L10n.tr("Войти через Google") : nil)
+            } else {
+                XCTAssertEqual(resolved, backup)
+            }
+        }
+        let local = try XCTUnwrap(SettingsDestination.results(L10n.tr("Выгрузить в файл…")).first)
+        XCTAssertEqual(preferences.resolveSearchResult(local), local)
         XCTAssertNotNil(target.reason)
         switch state {
         case "sign-in": XCTAssertEqual(target.row, L10n.tr("Войти через Google"))

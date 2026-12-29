@@ -179,6 +179,26 @@ struct SettingsDestination: Identifiable, Equatable {
         "Объединить с копией": "Восстановить из файла…"
     ]
 
+    /// One search field owns this single entry. Dynamic account actions
+    /// are resolved afterwards on every render, including arrow navigation.
+    final class Search {
+        private var last: (query: String, manualOrder: Bool, matches: [SettingsDestination])?
+
+        func results(_ query: String, manualOrder: Bool) -> [SettingsDestination] {
+            if query.isEmpty {
+                last = nil
+                return []
+            }
+            if let last, last.manualOrder == manualOrder, last.query == query {
+                return last.matches
+            }
+            let matches = SettingsDestination.results(query, manualOrder: manualOrder)
+            // Do not retain oversized pasted input or unsuccessful searches.
+            last = !matches.isEmpty && query.utf8.count <= 256 ? (query, manualOrder, matches) : nil
+            return matches
+        }
+    }
+
     static func results(_ query: String, manualOrder: Bool = true) -> [Self] {
         let term = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !term.isEmpty else { return [] }
@@ -260,6 +280,7 @@ struct SettingsFindField: View {
     let resolve: (SettingsDestination) -> SettingsDestination?
     let icon: (PreferencesView.Page) -> String
     let reveal: (SettingsDestination) -> Void
+    @State private var search = SettingsDestination.Search()
     @State private var selectedID: SettingsDestination.ID?
     @Environment(\.settingsTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -269,7 +290,7 @@ struct SettingsFindField: View {
         let style = ThemeAppearance(theme: theme, scheme: scheme, contrast: contrast)
         let field = RoundedRectangle(cornerRadius: theme.controlRadius, style: .continuous)
         var seen = Set<String>()
-        let results = SettingsDestination.results(query, manualOrder: manualOrder)
+        let results = search.results(query, manualOrder: manualOrder)
             .compactMap(resolve).filter { seen.insert($0.id).inserted }
         let cursor = SettingsDestination.selectionIndex(in: results, id: selectedID)
         HStack(spacing: 5) {
