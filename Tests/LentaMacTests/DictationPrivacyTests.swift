@@ -45,9 +45,9 @@ import XCTest
             withBundleIdentifier: "com.apple.dock").first)
         let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
         var saved: [String] = []
-        controller.onResult = { text, pid in
-            XCTAssertEqual(pid, source.processIdentifier)
-            saved.append(text)
+        controller.makeHistoryWriter = { app in
+            XCTAssertEqual(app.processIdentifier, source.processIdentifier)
+            return { saved.append($0) }
         }
         controller.beginHistory(source, secure: false)
         controller.complete("First\nSecond")

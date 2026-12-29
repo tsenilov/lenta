@@ -51,8 +51,9 @@ private actor SpeechDecoder {
     private let microphone = DictationKeyLease()
     private var extraF5: HotKey?
     @Published private(set) var keyUnavailable = false
-    var onResult: ((String, pid_t) -> Void)?
-    private var historySource: NSRunningApplication?
+    typealias HistoryWriter = @MainActor (String) -> Void
+    var makeHistoryWriter: ((NSRunningApplication) -> HistoryWriter?)?
+    private var historyWriter: HistoryWriter?
 
     static func defaultLanguage(for language: L10n.Language) -> String {
         switch language {
@@ -223,7 +224,7 @@ private actor SpeechDecoder {
         pending?.cancel()
         pending = nil
         starting = false
-        historySource = nil
+        historyWriter = nil
         recipientPID = nil
         recipientMonitor = nil
         sessionTimer?.invalidate()
@@ -265,7 +266,8 @@ private actor SpeechDecoder {
     }
 
     private func checkSession() -> Bool {
-        if Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) { return true }
+        if !IsSecureEventInputEnabled(),
+           Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) { return true }
         stopForPrivacy()
         return false
     }
@@ -301,7 +303,7 @@ private actor SpeechDecoder {
             captureTask = Task.detached(priority: .userInitiated) { [weak self] in
                 let field = await DictationDestination.capture(expectedPID: originalPID) { [weak self] in
                     guard !Task.isCancelled else { return }
-                    self?.historySource = nil
+                    self?.stopForPrivacy()
                 }
                 guard !Task.isCancelled, let field else { return }
                 let preview = field.canPreviewInline()
@@ -413,7 +415,6 @@ private actor SpeechDecoder {
 
     @objc private func checkRecordingSession(_ source: Timer) {
         guard sessionTimer === source, checkSession() else { return }
-        if IsSecureEventInputEnabled() { historySource = nil }
         if !recipientIsActive { leaveRecipient() }
         if recorder?.failed == true { finish() }
     }
@@ -475,15 +476,15 @@ private actor SpeechDecoder {
     }
 
     func beginHistory(_ source: NSRunningApplication?, secure: Bool) {
-        historySource = secure ? nil : source
+        historyWriter = secure ? nil : source.flatMap { makeHistoryWriter?($0) }
     }
 
     func complete(_ text: String) {
         defer { stopForPrivacy() }
-        guard let source = historySource, !source.isTerminated, !IsSecureEventInputEnabled(),
+        guard let writer = historyWriter, !IsSecureEventInputEnabled(),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        historySource = nil
-        onResult?(text, source.processIdentifier)
+        historyWriter = nil
+        writer(text)
     }
 
     private func indicate(_ message: String, recording: Bool = false, processing: Bool = false) {

@@ -63,6 +63,35 @@ import LentaCore
         await reopened.prepareForTermination()
     }
 
+    func testHistoryPermissionCoversEntireDictation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let model = try isolatedModel(root, board)
+        let app = try testSource()
+        model.paused = true
+        XCTAssertNil(model.dictationWriter(for: app))
+        model.paused = false
+        let paused = try XCTUnwrap(model.dictationWriter(for: app))
+        model.paused = true
+        model.paused = false
+        paused("interrupted")
+        let excluded = try XCTUnwrap(model.dictationWriter(for: app))
+        model.excludedApps = try XCTUnwrap(app.bundleIdentifier)
+        let privateStart = model.dictationWriter(for: app)
+        model.excludedApps = ""
+        excluded("changed")
+        privateStart?("private")
+        let filtered = try XCTUnwrap(model.dictationWriter(for: app))
+        model.skipClipboardSecrets.toggle()
+        filtered("old policy")
+        let allowed = try XCTUnwrap(model.dictationWriter(for: app))
+        allowed("current")
+        await model.waitForPendingEdits()
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["current"])
+        await model.prepareForTermination()
+    }
+
     func testPauseAndExclusionsAlsoCancelQueuedDictations() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

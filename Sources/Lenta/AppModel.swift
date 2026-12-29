@@ -2533,6 +2533,17 @@ import UniformTypeIdentifiers
         }
     }
 
+    // Bind history permission to the whole recording, including time spent
+    // waiting for recognition. Resuming capture cannot authorize earlier speech.
+    func dictationWriter(for source: NSRunningApplication) -> (@MainActor (String) -> Void)? {
+        guard !paused, fatalError == nil, let session, !source.isTerminated else { return nil }
+        return { [weak self, weak session, captureGeneration] text in
+            guard let self, let session, self.session === session,
+                  self.captureGeneration == captureGeneration, !source.isTerminated else { return }
+            self.recordDictation(text, pid: source.processIdentifier)
+        }
+    }
+
     func recordDictation(_ text: String, pid: pid_t) {
         guard !paused, fatalError == nil, let session,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

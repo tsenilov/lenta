@@ -122,7 +122,9 @@ struct DictationDestination {
 
     static func capture(expectedPID: pid_t,
                         protectedField: @MainActor @Sendable () -> Void = {}) async -> Self? {
-        guard !Task.isCancelled, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+        guard !Task.isCancelled else { return nil }
+        if IsSecureEventInputEnabled() { await protectedField(); return nil }
+        guard AXIsProcessTrusted(),
               let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == expectedPID, expectedPID != getpid() else { return nil }
         let pid = app.processIdentifier
         // Reading the application role requests Chromium's accessibility tree
@@ -137,7 +139,9 @@ struct DictationDestination {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(750))
         for delay in [0, 60, 120, 200] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard ContinuousClock.now < deadline, !Task.isCancelled, !app.isTerminated, !IsSecureEventInputEnabled(),
+            guard !Task.isCancelled else { return nil }
+            if IsSecureEventInputEnabled() { await protectedField(); return nil }
+            guard ContinuousClock.now < deadline, !app.isTerminated,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
             if let field = focused(in: pid) {
                 if let pinned, !CFEqual(pinned, field) { return nil }
