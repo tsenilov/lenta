@@ -33,9 +33,10 @@ final class DictationEngine: @unchecked Sendable {
         var cores: UInt32 = 1
         var size = MemoryLayout.size(ofValue: cores)
         if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) == 0 {
-            // Bound parallelism for short, frequent preview passes. The models
-            // share this pool with final recognition for their entire lifetime.
-            tinyasr_set_threads(loaded, min(2, max(1, cores)))
+            // TinyASR requires the pool to be configured before opening any
+            // session. Never reconfigure it under a running decoder.
+            tinyasr_set_threads(loaded, Self.threadCount(performanceCores: cores,
+                                                         lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
         }
     }
 
@@ -150,6 +151,10 @@ final class DictationEngine {
 #endif
 
 extension DictationEngine {
+    static func threadCount(performanceCores: UInt32, lowPower: Bool) -> UInt32 {
+        lowPower ? 1 : min(2, max(1, performanceCores))
+    }
+
     static func forEachChunk(count: Int, push: (Int, Int) throws -> Void) throws {
         let chunk = 16_000 * 5
         for offset in stride(from: 0, to: count, by: chunk) {

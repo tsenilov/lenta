@@ -2,6 +2,13 @@ import XCTest
 @testable import Lenta
 
 final class DictationLongTests: XCTestCase {
+    func testDecoderParallelismRespectsPowerModeAtModelLoad() {
+        for cores: UInt32 in [0, 1, 2, 8, .max] {
+            XCTAssertEqual(DictationEngine.threadCount(performanceCores: cores, lowPower: true), 1)
+            XCTAssertEqual(DictationEngine.threadCount(performanceCores: cores, lowPower: false), cores < 2 ? 1 : 2)
+        }
+    }
+
     func testImmediateSpeechGetsOneShortLeadInButSilenceDoesNot() {
         var level = DictationInputLevel()
         var empty: [Float] = []
