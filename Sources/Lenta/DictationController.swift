@@ -392,7 +392,7 @@ private actor SpeechDecoder {
                     guard self.recipientIsActive else { self.leaveRecipient(); return }
                     guard let target = self.destination else { continue }
                     let preview = target.previewText(words)
-                    guard self.draft.observe(preview) else { continue }
+                    guard self.draft.observe(words, preview: preview) else { continue }
                     let previous = self.draft.confirmed
                     self.writingPreview = true
                     let confirmed = await target.updateDraft(from: previous, to: preview) {
@@ -516,18 +516,23 @@ private actor SpeechDecoder {
 struct DictationDraft {
     private(set) var lastNonempty = ""
 
+    private var pendingPreview = ""
     private(set) var confirmed = ""
     private(set) var interrupted = false
 
-    mutating func observe(_ words: String) -> Bool {
-        guard !interrupted, !words.isEmpty else { return false }
+    mutating func observe(_ words: String, preview: String? = nil) -> Bool {
+        let displayed = preview ?? words
+        guard !interrupted, !displayed.isEmpty else { return false }
+        // A web preview flattens line breaks. Keep the original transcript
+        // for history even when its visible form didn't change.
         lastNonempty = words
-        return !confirmed.utf16.elementsEqual(words.utf16)
+        pendingPreview = displayed
+        return !confirmed.utf16.elementsEqual(displayed.utf16)
     }
 
     mutating func completeWrite(_ success: Bool) {
         guard !interrupted else { return }
-        if success { confirmed = lastNonempty }
+        if success { confirmed = pendingPreview }
         else { interrupted = true }
     }
 }

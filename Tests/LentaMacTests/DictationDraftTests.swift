@@ -3,6 +3,21 @@ import XCTest
 @testable import Lenta
 
 final class DictationDraftTests: XCTestCase {
+    func testWebPreviewKeepsLineBreaksForHistoryWhenFinalDecodeFails() {
+        var draft = DictationDraft()
+        let flat = "Первая строка Вторая строка"
+        let lines = "Первая строка\nВторая строка"
+        XCTAssertTrue(draft.observe(flat))
+        draft.completeWrite(true)
+        XCTAssertFalse(draft.observe(lines, preview: DictationDestination.webPreview(lines)))
+        XCTAssertEqual(draft.confirmed, flat)
+        XCTAssertEqual(draft.lastNonempty, lines)
+        XCTAssertTrue(draft.observe(lines + "!", preview: flat + "!"))
+        draft.completeWrite(true)
+        XCTAssertEqual(draft.confirmed, flat + "!")
+        XCTAssertEqual(draft.lastNonempty, lines + "!")
+    }
+
     func testRetractedTailKeepsConfirmedWordsWithoutReplayingThem() {
         var draft = DictationDraft()
         XCTAssertFalse(draft.observe(""))
