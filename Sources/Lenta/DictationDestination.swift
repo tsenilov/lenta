@@ -214,6 +214,23 @@ struct DictationDestination {
         webEditor ? Self.webPreview(text) : text
     }
 
+    // Single-line web inputs cannot accept LF. Resolve the visible form
+    // before comparing/selecting the draft so confirmation checks the text
+    // actually sent. History still receives the full transcript.
+    static func finalWebText(_ text: String, role: String?) -> String? {
+        guard safeWebCommit(text) else { return nil }
+        switch role {
+        case kAXTextAreaRole: return text
+        case kAXTextFieldRole: return webPreview(text)
+        default: return nil
+        }
+    }
+
+    func finalText(_ text: String) -> String? {
+        guard webEditor, text.utf8.contains(10) else { return text }
+        return Self.finalWebText(text, role: read(kAXRoleAttribute) as? String)
+    }
+
     static func safeWebCommit(_ text: String) -> Bool {
         guard text.utf8.contains(10), text.utf16.count <= 16_384,
               let first = text.first, !first.isWhitespace else { return false }

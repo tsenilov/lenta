@@ -68,6 +68,23 @@ final class DictationDraftTests: XCTestCase {
         }
     }
 
+    func testSingleLineWebCommitKeepsWordsWithoutSendingLineBreaks() throws {
+        let phrase = "Привет, мир!\n\nСегодня хорошая погода."
+        let visible = try XCTUnwrap(DictationDestination.finalWebText(phrase, role: kAXTextFieldRole))
+        XCTAssertEqual(visible, "Привет, мир! Сегодня хорошая погода.")
+        XCTAssertTrue(DictationDestination.safeWebInput(visible))
+        XCTAssertEqual(DictationDestination.finalWebText(phrase, role: kAXTextAreaRole), phrase)
+        XCTAssertNil(DictationDestination.finalWebText(phrase, role: nil))
+        XCTAssertNil(DictationDestination.finalWebText(phrase, role: kAXButtonRole))
+        for bad in ["\n", "\nввод", "а\r\nб", "а\n\tб", "а\n\u{1b}б"] {
+            XCTAssertNil(DictationDestination.finalWebText(bad, role: kAXTextFieldRole))
+        }
+        let context = try XCTUnwrap(DictationDestination.DraftContext(
+            value: "До [] После", caret: CFRange(location: 4, length: 0)))
+        XCTAssertTrue(context.canReplace("Привет", with: visible, in: "До [Привет] После"))
+        XCTAssertFalse(context.canReplace("Привет", with: visible, in: "До [Привет!] После"))
+    }
+
     func testSpokenParagraphKeepsOriginalSurroundings() throws {
         let context = try XCTUnwrap(DictationDestination.DraftContext(
             value: "Л🌙", caret: CFRange(location: 1, length: 0)))

@@ -463,11 +463,11 @@ private actor SpeechDecoder {
             }
             // A missing acknowledgement can mean the editor already
             // accepted the text. Do not retry or take focus to show a copy.
-            if let target, !draft.interrupted {
+            if let target, !draft.interrupted, active(), let insertion = target.finalText(text) {
                 if draft.confirmed.isEmpty {
-                    _ = await target.insert(text, sessionActive: active)
+                    _ = await target.insert(insertion, sessionActive: active)
                 } else {
-                    _ = await target.updateDraft(from: draft.confirmed, to: text, sessionActive: active)
+                    _ = await target.updateDraft(from: draft.confirmed, to: insertion, sessionActive: active)
                 }
             }
             guard !Task.isCancelled, checkSession() else { return }
