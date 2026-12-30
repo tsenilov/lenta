@@ -472,6 +472,42 @@ extension DictationDestination {
         return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor, context: context)
     }
 
+    // Chromium can expose the old caret for several frames, then the
+    // requested range before its text. Poll reads only, never reselect.
+    struct DraftSelection {
+        let range: CFRange
+        let fragment: String?
+    }
+
+    @MainActor static func replaceWebDraftOnce(
+        expected: CFRange, draft: String,
+        now: () -> ContinuousClock.Instant = { .now },
+        sleep: @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
+        sessionActive: @MainActor () -> Bool, observe: () -> DraftSelection?, insert: @MainActor () async -> Bool
+    ) async -> Bool {
+        guard expected.location >= 0, expected.length > 0, expected.length == draft.utf16.count,
+              expected.length <= Int.max - expected.location else { return false }
+        let start = now()
+        let deadline = start.advanced(by: .milliseconds(500))
+        var sawRange = false
+        for offset in [0, 20, 65, 145, 265, 465] {
+            if offset > 0 {
+                do { try await sleep(start.advanced(by: .milliseconds(offset))) }
+                catch { return false }
+            }
+            guard !Task.isCancelled, sessionActive(), now() < deadline,
+                  let sample = observe(), !Task.isCancelled, sessionActive(), now() < deadline else { return false }
+            if !sawRange, sample.range.length == 0,
+               sample.range.location == expected.location + expected.length { continue }
+            guard sample.range.location == expected.location, sample.range.length == expected.length else { return false }
+            sawRange = true
+            guard let fragment = sample.fragment else { continue }
+            guard sameSelection(expected, sample.range, before: draft, after: fragment) else { return false }
+            return await insert()
+        }
+        return false
+    }
+
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
         guard let context, !text.isEmpty,
@@ -489,11 +525,26 @@ extension DictationDestination {
             guard sessionActive(), let selected = selectDraft(previous, sessionActive: sessionActive) else { return false }
             target = selected
         }
+        if webEditor, !previous.isEmpty {
+            return await Self.replaceWebDraftOnce(expected: target.initialSelection, draft: previous,
+                                                 sessionActive: sessionActive, observe: {
+                guard target.stillFocused, context.matches(previous, value: draftValue()),
+                      let range = Self.selection(of: field) else { return nil }
+                let expected = target.initialSelection
+                let exact = range.location == expected.location && range.length == expected.length
+                let fragment = exact ? target.read(kAXSelectedTextAttribute) as? String : nil
+                return DraftSelection(range: range, fragment: fragment)
+            }, insert: {
+                // Only restore a selection confirmed as ours. A rejected
+                // observation may have been the user's own selection.
+                defer { target.restoreCaret(sessionActive: sessionActive) }
+                return await target.insert(text, inline: true, sessionActive: sessionActive)
+            })
+        }
         defer {
             if !previous.isEmpty { target.restoreCaret(sessionActive: sessionActive) }
         }
-        // Selection changes in browser editors are asynchronous. Verify the
-        // exact selected text before sending, not just the requested range.
+        // Verify the exact selected text before sending.
         for delay in [0, 20, 45, 80] {
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled, sessionActive(), target.stillFocused,

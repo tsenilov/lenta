@@ -128,6 +128,87 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(state.observe(range: caret, text: nil), .reject)
     }
 
+    @MainActor func testLateWebSelectionInsertsOnlyOnceEvenIfDeliveryIsUnconfirmed() async {
+        let expected = CFRange(location: 3, length: 3)
+        let start = ContinuousClock.now
+        for confirmed in [true, false] {
+            var instant = start
+            var reads = 0, writes = 0
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: expected, draft: "а🌙", now: { instant }, sleep: { instant = $0 },
+                sessionActive: { true }, observe: {
+                    reads += 1
+                    if reads <= 4 { return .init(range: CFRange(location: 6, length: 0), fragment: nil) }
+                    return .init(range: expected, fragment: reads == 5 ? nil : "а🌙")
+                }, insert: {
+                    writes += 1
+                    return confirmed
+                })
+            XCTAssertEqual(result, confirmed)
+            XCTAssertEqual(instant, start.advanced(by: .milliseconds(465)))
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
+    @MainActor func testWebSelectionRejectsInterveningChangesEvenIfExpectedTextReturns() async {
+        typealias Sample = DictationDestination.DraftSelection
+        let expected = CFRange(location: 2, length: 3)
+        let pending = Sample(range: expected, fragment: nil)
+        let caret = Sample(range: CFRange(location: 5, length: 0), fragment: nil)
+        let changes: [[Sample?]] = [
+            [caret, nil], // Lost focus or changed surrounding text.
+            [caret, .init(range: CFRange(location: 4, length: 0), fragment: nil)],
+            [caret, .init(range: CFRange(location: 7, length: 3), fragment: "кот")],
+            [pending, caret],
+            [pending, .init(range: expected, fragment: "дом")]
+        ]
+        for samples in changes {
+            var reads = 0
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: expected, draft: "кот", sleep: { _ in }, sessionActive: { true },
+                observe: {
+                    defer { reads += 1 }
+                    return reads < samples.count ? samples[reads] : Sample(range: expected, fragment: "кот")
+                }, insert: { XCTFail("Selection changed"); return true })
+            XCTAssertFalse(result)
+            XCTAssertEqual(reads, samples.count)
+        }
+    }
+
+    @MainActor func testWebSelectionStopsAtDeadlineOrSessionLossDuringRead() async {
+        let expected = CFRange(location: 0, length: 3)
+        for expired in [true, false] {
+            var instant = ContinuousClock.now
+            var active = true
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: expected, draft: "кот", now: { instant }, sleep: { instant = $0 },
+                sessionActive: { active }, observe: {
+                    if expired { instant = instant.advanced(by: .milliseconds(500)) }
+                    else { active = false }
+                    return .init(range: expected, fragment: "кот")
+                }, insert: { XCTFail("Stale selection"); return true })
+            XCTAssertFalse(result)
+        }
+    }
+
+    @MainActor func testPendingWebSelectionStopsPollingOnCancellationOrTimeout() async {
+        let expected = CFRange(location: 0, length: 3)
+        for cancel in [true, false] {
+            var instant = ContinuousClock.now
+            var reads = 0
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: expected, draft: "кот", now: { instant }, sleep: {
+                    if cancel { throw CancellationError() }
+                    instant = $0
+                }, sessionActive: { true }, observe: {
+                    reads += 1
+                    return .init(range: expected, fragment: nil)
+                }, insert: { XCTFail("Unconfirmed selection"); return true })
+            XCTAssertFalse(result)
+            XCTAssertEqual(reads, cancel ? 1 : 6)
+        }
+    }
+
     @MainActor func testDelayedConfirmationAndTimeoutNeverRepeatTheWrite() async {
         for accepts in [true, false] {
             var writes = 0, polls = 0
