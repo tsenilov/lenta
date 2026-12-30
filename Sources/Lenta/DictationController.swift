@@ -40,7 +40,6 @@ private actor SpeechDecoder {
     private var captureTask: Task<Void, Never>?
     private var draft = DictationDraft()
     private var supportsPreview = false
-    private var writingPreview = false
     private var pending: Task<Void, Never>?
     private var recipientPID: pid_t?
     private var recipientMonitor: AnyCancellable?
@@ -304,7 +303,6 @@ private actor SpeechDecoder {
         partialTask = nil
         draft = DictationDraft()
         supportsPreview = false
-        writingPreview = false
         recorder?.stop()
         recorder = nil
         destination = nil
@@ -432,7 +430,6 @@ private actor SpeechDecoder {
         captureTask?.cancel()
         captureTask = nil
         partialTask?.cancel()
-        writingPreview = false
         destination = nil
         if !status.isEmpty {
             hud.show(phase: recorder != nil ? .recording : .processing, field: nil, label: status)
@@ -456,16 +453,15 @@ private actor SpeechDecoder {
                     guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
                     guard self.recipientIsActive else { self.leaveRecipient(); return }
                     guard let target = self.destination else { continue }
-                    let preview = target.previewText(words)
-                    guard self.draft.observe(words, preview: preview,
-                                            modifiersHeld: DictationDestination.modifiersHeld) else { continue }
+                    let webPreview = target.webEditor ? target.previewText(words) : nil
+                    guard self.draft.observe(words, preview: webPreview,
+                                            modifiersHeld: DictationDestination.modifiersHeld),
+                          let preview = self.draft.pendingPreview else { continue }
                     let previous = self.draft.confirmed
-                    self.writingPreview = true
                     let result = await target.updatePreview(from: previous, to: preview) {
                         !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
                     }
                     guard !Task.isCancelled else { return }
-                    self.writingPreview = false
                     self.draft.completeWrite(result)
                     guard result != .interrupted else {
                         if !target.stillFocused { self.leaveRecipient() }
@@ -495,8 +491,8 @@ private actor SpeechDecoder {
         recordingLimit = nil
         // Let an already dispatched write settle before deciding what the
         // final recognition is allowed to replace. Never start a new one.
-        let preview = partialTask
-        if !writingPreview { preview?.cancel() }
+        let preview = draft.pendingPreview == nil ? nil : partialTask
+        if preview == nil { partialTask?.cancel() }
         recorder.stop()
         self.recorder = nil
         if !recipientIsActive { leaveRecipient() }
@@ -506,7 +502,7 @@ private actor SpeechDecoder {
             guard !Task.isCancelled else { return }
             await captureTask?.value
             guard !Task.isCancelled else { return }
-            if writingPreview { await preview?.value }
+            await preview?.value
             guard !Task.isCancelled, checkSession() else { return }
             partialTask = nil
             guard let text, !text.isEmpty else {
@@ -582,31 +578,86 @@ private actor SpeechDecoder {
 struct DictationDraft {
     private(set) var lastNonempty = ""
 
-    private var pendingPreview = ""
     private(set) var confirmed = ""
     private(set) var interrupted = false
+    // On the web, the decoder can revise an earlier word while the editor
+    // still contains its first spelling. Advance both only on acknowledgement.
+    private(set) var pendingPreview: String?
+    private var confirmedTranscript = ""
 
     mutating func observe(_ words: String, preview: String? = nil, modifiersHeld: Bool = false) -> Bool {
         let displayed = preview ?? words
-        guard !interrupted, !displayed.isEmpty else { return false }
+        guard !interrupted, pendingPreview == nil, !displayed.isEmpty else { return false }
         // A web preview flattens line breaks. Keep the original transcript
         // for history even when its visible form didn't change.
+        let previous = lastNonempty
         lastNonempty = words
         // No write has been attempted. Keep the final insertion eligible
         // while a keyboard shortcut temporarily prevents inline updates.
-        guard !modifiersHeld else { return false }
-        pendingPreview = displayed
-        return !confirmed.utf16.elementsEqual(displayed.utf16)
+        guard !modifiersHeld, !confirmed.utf16.elementsEqual(displayed.utf16) else { return false }
+        if let preview {
+            pendingPreview = extendingWebPreview(preview, previous: previous)
+        } else {
+            pendingPreview = displayed
+        }
+        return pendingPreview != nil
+    }
+
+    // While recording, Chromium would visibly select each corrected tail.
+    // Keep the actual prefix intact until finish() applies the final text.
+    private func extendingWebPreview(_ next: String, previous: String) -> String? {
+        guard !confirmed.isEmpty else { return next }
+        func suffix(after prefix: String) -> Substring? {
+            guard next.utf8.starts(with: prefix.utf8) else { return nil }
+            let end = next.utf8.index(next.startIndex, offsetBy: prefix.utf8.count)
+            guard end.samePosition(in: next) != nil else { return nil }
+            return next[end...]
+        }
+        if suffix(after: confirmed) != nil { return next }
+        let confirmedSource = DictationDestination.webPreview(confirmedTranscript)
+        if let growth = suffix(after: confirmedSource) {
+            return growth.isEmpty ? nil : confirmed + growth
+        }
+        // A spoken line command may collapse several speculative words
+        // into one LF. Resume with the first word of the new line.
+        if previous.last == "\n", !confirmedTranscript.utf8.starts(with: previous.utf8),
+           lastNonempty.utf8.starts(with: previous.utf8),
+           let growth = suffix(after: DictationDestination.webPreview(previous)), growth.first == " " {
+            return confirmed + growth
+        }
+
+        // After a revision, resume at a word boundary. Never splice the
+        // ending of a revised word onto a different spelling or replay a
+        // tail that was retracted and then moved by an earlier insertion.
+        let before = confirmedSource.split(whereSeparator: \.isWhitespace)
+        let after = next.split(whereSeparator: \.isWhitespace)
+        guard let last = before.last, after.count > before.count else { return nil }
+        var first = before.count
+        func key(_ word: Substring) -> String {
+            word.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        }
+        let anchor = key(last)
+        if !anchor.isEmpty, let shifted = after[first...].lastIndex(where: { key($0) == anchor }) {
+            first = shifted + 1
+        }
+        guard first < after.count else { return nil }
+        let start = confirmed.last?.isWhitespace == true ? after[first].startIndex : after[first - 1].endIndex
+        return confirmed + next[start...]
     }
 
     mutating func completeWrite(_ result: DictationDestination.PreviewResult) {
-        guard result != .skippedForModifiers else { return }
-        completeWrite(result == .confirmed)
+        guard let pendingPreview else { return }
+        self.pendingPreview = nil
+        switch result {
+        case .skippedForModifiers, .skippedForSelection: return
+        case .confirmed:
+            confirmed = pendingPreview
+            confirmedTranscript = lastNonempty
+        case .interrupted: interrupted = true
+        }
     }
 
     mutating func completeWrite(_ success: Bool) {
-        guard !interrupted else { return }
-        if success { confirmed = pendingPreview }
-        else { interrupted = true }
+        completeWrite(success ? .confirmed : .interrupted)
     }
 }

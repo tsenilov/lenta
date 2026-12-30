@@ -26,7 +26,7 @@ struct DictationDestination {
     let field: AXUIElement
     private let initialSelection: CFRange
     private let selectedText: String?
-    private let webEditor: Bool
+    let webEditor: Bool
     private let context: DraftContext?
 
     private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -360,16 +360,17 @@ struct DictationDestination {
             }
         }
         guard sessionActive(), unchanged(range) else { return false }
-        let wasPresent = inline ? nil : matches(text, start: range.location)
-        return await Self.deliverOnce(sessionActive: sessionActive, send: {
+        let multiline = webEditor && text.utf8.contains(10)
+        let wasPresent = inline || (multiline && context != nil) ? nil : matches(text, start: range.location)
+        return await Self.deliverOnce(multilineWebCommit: multiline, sessionActive: sessionActive, send: {
             return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
             // The final multiline commit will never be replaced. Chromium's
             // caret may exclude line breaks, so verify the entire field instead.
-            if inline && webEditor && text.utf8.contains(10) {
-                return context?.matches(text, value: draftValue())
+            if multiline, let context {
+                return context.confirmsWebCommit(text, value: draftValue())
             }
             if inline { return context?.owns(text, value: draftValue(), caret: Self.selection(of: field)) }
             let now = matches(text, start: range.location)
@@ -379,15 +380,26 @@ struct DictationDestination {
         })
     }
 
-    @MainActor static func deliverOnce(sessionActive: @MainActor () -> Bool,
-                                       send: () -> Bool, confirm: () -> Bool?) async -> Bool {
+    @MainActor static func deliverOnce(
+        multilineWebCommit: Bool = false,
+        now: () -> ContinuousClock.Instant = { .now },
+        sleep: @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
+        sessionActive: @MainActor () -> Bool, send: () -> Bool, confirm: () -> Bool?
+    ) async -> Bool {
         guard !Task.isCancelled, sessionActive(), send() else { return false }
         // Poll only for confirmation. A timeout is ambiguous, so never send twice.
         // A nil observation means the original field is no longer available.
-        for delay in [0, 35, 75, 135, 250] {
-            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
-            guard !Task.isCancelled, sessionActive(), let confirmed = confirm() else { return false }
-            if confirmed { return !Task.isCancelled && sessionActive() }
+        let start = now()
+        let deadline = start.advanced(by: .milliseconds(multilineWebCommit ? 1_000 : 600))
+        let offsets = multilineWebCommit ? [0, 35, 110, 245, 495, 700, 925] : [0, 35, 110, 245, 495]
+        for offset in offsets {
+            if offset > 0 {
+                do { try await sleep(start.advanced(by: .milliseconds(offset))) }
+                catch { return false }
+            }
+            guard !Task.isCancelled, sessionActive(), now() < deadline,
+                  let confirmed = confirm(), !Task.isCancelled, sessionActive(), now() < deadline else { return false }
+            if confirmed { return true }
         }
         return false
     }
@@ -419,6 +431,28 @@ extension DictationDestination {
                   let original = DictationDestination.replacing(range(for: draft), in: value,
                                                                with: "", expectedSelection: draft) else { return false }
             return SHA256.hash(data: Data(original.utf8)) == digest
+        }
+
+        // Only a final commit can tolerate AX reporting another line separator.
+        // Never normalize the surrounding document, a live draft or a selection.
+        func confirmsWebCommit(_ text: String, value: String?) -> Bool {
+            guard let value, DictationDestination.safeWebCommit(text) else { return false }
+            if matches(text, value: value) { return true }
+            let length = value.utf16.count - originalLength
+            let expected = text.utf16.count
+            guard length >= expected, length <= 2 * expected,
+                  let indices = Range(NSRange(location: start, length: length), in: value) else { return false }
+            var observed = ""
+            for character in value[indices] {
+                switch character {
+                case "\r", "\r\n", "\u{2028}", "\u{2029}": observed.append("\n")
+                default: observed.append(character)
+                }
+            }
+            guard observed.utf16.elementsEqual(text.utf16),
+                  let normalized = DictationDestination.replacing(CFRange(location: start, length: length),
+                                                                  in: value, with: text) else { return false }
+            return matches(text, value: normalized)
         }
 
         func canReplace(_ draft: String, with text: String, in value: String?) -> Bool {
@@ -516,8 +550,11 @@ extension DictationDestination {
         guard let context else { return nil }
         var range = context.range(for: draft)
         guard !draft.isEmpty, let selection = AXValueCreate(.cfRange, &range),
-              ownsDraft(draft), sessionActive(),
-              AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection) == .success else { return nil }
+              ownsDraft(draft), sessionActive() else { return nil }
+        let result = AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection)
+        // A timed-out selection request may still take effect. On the web
+        // path we can wait for the exact range and text without setting it again.
+        guard result == .success || (webEditor && result == .cannotComplete) else { return nil }
         return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor, context: context)
     }
 
@@ -529,7 +566,7 @@ extension DictationDestination {
     }
 
     @MainActor static func replaceWebDraftOnce(
-        expected: CFRange, draft: String,
+        expected: CFRange, draft: String, multilineWebCommit: Bool = false,
         now: () -> ContinuousClock.Instant = { .now },
         sleep: @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
         sessionActive: @MainActor () -> Bool, observe: () -> DraftSelection?, insert: @MainActor () async -> Bool
@@ -537,9 +574,10 @@ extension DictationDestination {
         guard expected.location >= 0, expected.length > 0, expected.length == draft.utf16.count,
               expected.length <= Int.max - expected.location else { return false }
         let start = now()
-        let deadline = start.advanced(by: .milliseconds(500))
+        let deadline = start.advanced(by: .milliseconds(multilineWebCommit ? 1_000 : 500))
+        let offsets = multilineWebCommit ? [0, 20, 65, 145, 265, 465, 670, 910] : [0, 20, 65, 145, 265, 465]
         var sawRange = false
-        for offset in [0, 20, 65, 145, 265, 465] {
+        for offset in offsets {
             if offset > 0 {
                 do { try await sleep(start.advanced(by: .milliseconds(offset))) }
                 catch { return false }
@@ -550,7 +588,9 @@ extension DictationDestination {
                sample.range.location == expected.location + expected.length { continue }
             guard sample.range.location == expected.location, sample.range.length == expected.length else { return false }
             sawRange = true
-            guard let fragment = sample.fragment else { continue }
+            // AXSelectedText can still be empty while AXSelectedTextRange
+            // already reports the requested nonempty selection.
+            guard let fragment = sample.fragment, !fragment.isEmpty else { continue }
             guard sameSelection(expected, sample.range, before: draft, after: fragment) else { return false }
             return await insert()
         }
@@ -558,13 +598,13 @@ extension DictationDestination {
     }
 
     enum PreviewResult: Equatable {
-        case confirmed, skippedForModifiers, interrupted
+        case confirmed, skippedForModifiers, skippedForSelection, interrupted
     }
 
     @MainActor static func attemptPreview(
         modifiersHeld: () -> Bool, sessionActive: @MainActor () -> Bool, ownsDraft: () -> Bool,
         sleep: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(30)) },
-        write: @MainActor () async -> Bool
+        write: @MainActor () async -> PreviewResult
     ) async -> PreviewResult {
         for _ in 0..<20 {
             guard modifiersHeld() else { break }
@@ -576,29 +616,33 @@ extension DictationDestination {
         guard !Task.isCancelled, sessionActive(), ownsDraft(),
               !Task.isCancelled, sessionActive() else { return .interrupted }
         guard !modifiersHeld() else { return .skippedForModifiers }
-        return await write() ? .confirmed : .interrupted
+        return await write()
     }
 
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
-        await updatePreview(from: previous, to: text, sessionActive: sessionActive) == .confirmed
+        await updatePreview(from: previous, to: text, allowWebSelection: true, sessionActive: sessionActive) == .confirmed
     }
 
-    @MainActor func updatePreview(from previous: String, to text: String,
+    @MainActor func updatePreview(from previous: String, to text: String, allowWebSelection: Bool = false,
                                   sessionActive: @MainActor () -> Bool) async -> PreviewResult {
         guard let context, !text.isEmpty,
               !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return .interrupted }
         return await Self.attemptPreview(modifiersHeld: { Self.modifiersHeld }, sessionActive: sessionActive,
                                          ownsDraft: { ownsDraft(previous) }) {
-            await writeDraft(from: previous, to: text, context: context, sessionActive: sessionActive)
+            if previous.utf16.elementsEqual(text.utf16) { return sessionActive() ? .confirmed : .interrupted }
+            guard let edit = DraftEdit(context: context, previous: previous, text: text,
+                                       value: draftValue(), web: webEditor) else { return .interrupted }
+            // Even an apparent append can require full replacement if the
+            // shifted context is too long or would split a grapheme.
+            if webEditor && !allowWebSelection && !edit.removed.isEmpty { return .skippedForSelection }
+            let confirmed = await writeDraft(edit, previous: previous, context: context, sessionActive: sessionActive)
+            return confirmed ? .confirmed : .interrupted
         }
     }
 
-    @MainActor private func writeDraft(from previous: String, to text: String, context: DraftContext,
+    @MainActor private func writeDraft(_ edit: DraftEdit, previous: String, context: DraftContext,
                                        sessionActive: @MainActor () -> Bool) async -> Bool {
-        if previous.utf16.elementsEqual(text.utf16) { return sessionActive() }
-        guard let edit = DraftEdit(context: context, previous: previous, text: text,
-                                   value: draftValue(), web: webEditor) else { return false }
         let range = edit.context.range(for: edit.removed)
         let anchor = Self(pid: pid, field: field, initialSelection: range, selectedText: edit.removed.isEmpty ? nil : edit.removed,
                           webEditor: webEditor, context: edit.context)
@@ -608,6 +652,7 @@ extension DictationDestination {
         guard sessionActive(), let target = anchor.selectDraft(edit.removed, sessionActive: sessionActive) else { return false }
         if webEditor {
             return await Self.replaceWebDraftOnce(expected: range, draft: edit.removed,
+                                                 multilineWebCommit: edit.inserted.utf8.contains(10),
                                                  sessionActive: sessionActive, observe: {
                 guard target.stillFocused, context.matches(previous, value: draftValue()),
                       let range = Self.selection(of: field) else { return nil }

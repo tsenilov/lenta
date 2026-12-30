@@ -11,12 +11,12 @@ final class DictationDestinationTests: XCTestCase {
                     if lostFocus { return false }
                     active = false // A session change during a blocking AX read.
                     return true
-                }, sleep: {}, write: { XCTFail("No selection or write"); return true })
+                }, sleep: {}, write: { XCTFail("No selection or write"); return .confirmed })
             XCTAssertEqual(result, .interrupted)
         }
         let cancelled = await DictationDestination.attemptPreview(
             modifiersHeld: { true }, sessionActive: { true }, ownsDraft: { true },
-            sleep: { throw CancellationError() }, write: { XCTFail("Cancelled"); return true })
+            sleep: { throw CancellationError() }, write: { XCTFail("Cancelled"); return .confirmed })
         XCTAssertEqual(cancelled, .interrupted)
     }
 
@@ -29,7 +29,7 @@ final class DictationDestinationTests: XCTestCase {
                 sleep: { held = false }, write: {
                     writes += 1
                     held = true
-                    return confirmed
+                    return confirmed ? .confirmed : .interrupted
                 })
             XCTAssertEqual(result, confirmed ? .confirmed : .interrupted)
             XCTAssertEqual(writes, 1)
@@ -98,6 +98,28 @@ final class DictationDestinationTests: XCTestCase {
         for value in [" ", "\t", "\r\n", "\n\n", "\u{a0}", "слово\n", "\nтекст"] {
             XCTAssertEqual(DictationDestination.draftValue(value, webEditor: true), value)
         }
+    }
+
+    func testFinalWebConfirmationAcceptsOnlyBreaksInsideTheCommittedText() throws {
+        let left = "До 🌊\r\n[", right = "] После\u{2028}"
+        let context = try XCTUnwrap(DictationDestination.DraftContext(
+            value: left + right, caret: CFRange(location: left.utf16.count, length: 0)))
+        let expected = "Привет, мир!\n\nЕщё 🌙\n"
+        for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+            let value = left + expected.replacingOccurrences(of: "\n", with: separator) + right
+            XCTAssertTrue(context.confirmsWebCommit(expected, value: value))
+            XCTAssertEqual(context.matches(expected, value: value), separator == "\n")
+        }
+        let mixed = "Привет, мир!\r\n\u{2029}Ещё 🌙\u{2028}"
+        XCTAssertTrue(context.confirmsWebCommit(expected, value: left + mixed + right))
+        for wrong in ["Привет, мир! Ещё 🌙 ", "Привет, мир!\nЕщё 🌙\n",
+                      "Привет, мир!\n\nЕщё 🌙", "Привет, мир!\n\nЕще\u{308} 🌙\n",
+                      "Привет, мир!\n\nЕщё 🌙\t", expected + expected] {
+            XCTAssertFalse(context.confirmsWebCommit(expected, value: left + wrong + right))
+        }
+        XCTAssertFalse(context.confirmsWebCommit(expected, value: "До 🌊\n[" + mixed + right))
+        XCTAssertFalse(context.confirmsWebCommit(expected, value: left + mixed + "] После\n"))
+        XCTAssertFalse(context.confirmsWebCommit(expected, value: nil))
     }
 
     func testInlineDraftRequiresExactTextAndCollapsedCaretAtItsUTF16End() {
@@ -238,6 +260,41 @@ final class DictationDestinationTests: XCTestCase {
         }
     }
 
+    @MainActor func testFinalWebCommitWaitsForSelectionAndLineBreakWithoutReplayingText() async throws {
+        typealias Destination = DictationDestination
+        let text = "Привет, мир!\nСегодня хорошая погода."
+        let flat = Destination.webPreview(text)
+        let context = try XCTUnwrap(Destination.DraftContext(value: "До [] После", caret: .init(location: 4, length: 0)))
+        let before = "До [" + flat + "] После"
+        let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: flat, text: text,
+                                                       value: before, web: true))
+        let range = edit.context.range(for: edit.removed)
+        let start = ContinuousClock.now
+        for accepts in [true, false] {
+            var instant = start
+            var writes = 0
+            let result = await Destination.replaceWebDraftOnce(
+                expected: range, draft: edit.removed, multilineWebCommit: true,
+                now: { instant }, sleep: { instant = $0 }, sessionActive: { true },
+                observe: {
+                    let ready = instant >= start.advanced(by: .milliseconds(600))
+                    return .init(range: range, fragment: ready ? edit.removed : "")
+                }, insert: {
+                    let selected = instant
+                    XCTAssertGreaterThan(selected, start.advanced(by: .milliseconds(500)))
+                    return await Destination.deliverOnce(
+                        multilineWebCommit: true, now: { instant }, sleep: { instant = $0 },
+                        sessionActive: { true }, send: { writes += 1; return true }, confirm: {
+                            let ready = accepts && instant >= selected.advanced(by: .milliseconds(800))
+                            let value = ready ? "До [Привет, мир!\r\nСегодня хорошая погода.] После" : before
+                            return edit.context.confirmsWebCommit(edit.inserted, value: value)
+                        })
+                })
+            XCTAssertEqual(result, accepts)
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
     @MainActor func testWebSelectionRejectsInterveningChangesEvenIfExpectedTextReturns() async {
         typealias Sample = DictationDestination.DraftSelection
         let expected = CFRange(location: 2, length: 3)
@@ -313,6 +370,24 @@ final class DictationDestinationTests: XCTestCase {
         }
     }
 
+    @MainActor func testWebCommitStopsAtLossOfFocusOrDeadlineEvenDuringAnAXRead() async {
+        for lostFocus in [true, false] {
+            var instant = ContinuousClock.now
+            var reads = 0, writes = 0
+            let result = await DictationDestination.deliverOnce(
+                multilineWebCommit: true, now: { instant }, sleep: { instant = $0 },
+                sessionActive: { true }, send: { writes += 1; return true }, confirm: {
+                    reads += 1
+                    if lostFocus { return nil }
+                    instant = instant.advanced(by: .milliseconds(1_000))
+                    return true
+                })
+            XCTAssertFalse(result)
+            XCTAssertEqual(reads, 1)
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
     @MainActor func testSwitchWhileCheckingTheFieldInvalidatesConfirmation() async {
         var active = true
         let inserted = await DictationDestination.deliverOnce(sessionActive: { active }, send: { true }, confirm: {
@@ -347,6 +422,10 @@ final class DictationDestinationTests: XCTestCase {
     }
 
     func testWebAndNativeControls() {
+        XCTAssertTrue(DictationDestination.permitsInsertion(role: kAXTextAreaRole, subrole: nil,
+            result: .attributeUnsupported, secureInput: false))
+        XCTAssertFalse(DictationDestination.permitsInsertion(role: kAXTextAreaRole, subrole: nil,
+            result: .attributeUnsupported, secureInput: true))
         for (role, subrole) in [(kAXTextFieldRole, "AXTextEntry"), (kAXTextAreaRole, "AXContentEditable")] {
             XCTAssertTrue(DictationDestination.permitsInsertion(role: role, subrole: subrole, result: .success, secureInput: false))
             XCTAssertFalse(DictationDestination.permitsInsertion(role: role, subrole: subrole, result: .success, secureInput: true))
