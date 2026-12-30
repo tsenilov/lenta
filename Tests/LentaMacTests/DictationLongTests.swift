@@ -154,6 +154,63 @@ final class DictationLongTests: XCTestCase {
         }
     }
 
+    func testCommandsAfterPronounsAndChainedBreaks() {
+        XCTAssertEqual(render("Проверь это точка новая строка открой отчёт", "ru"), "Проверь это.\nОткрой отчёт")
+        XCTAssertEqual(render("Проверь это новая строка дальше", "ru"), "Проверь это\nДальше")
+        XCTAssertEqual(render("Я здесь точка новый абзац дальше", "ru"), "Я здесь.\n\nДальше")
+        XCTAssertEqual(render("Привет запятая мир восклицательный знак новая строка сегодня хорошая погода точка", "ru"),
+                       "Привет, мир!\nСегодня хорошая погода.")
+        XCTAssertEqual(render("Я здесь запятая а ты где вопросительный знак", "ru"), "Я здесь, а ты где?")
+        XCTAssertEqual(render("Check this period new line open the report", "en"), "Check this.\nOpen the report")
+        XCTAssertEqual(render("Try that full stop new paragraph next", "en"), "Try that.\n\nNext")
+        XCTAssertEqual(render("Проверь это , точка . Новая , строка : дальше", "ru"), "Проверь это.\nДальше")
+        XCTAssertEqual(render("Really ... question , mark . new line now", "en"), "Really?\nNow")
+    }
+
+    func testCommandWordsInLiteralPhrasesStayIntact() {
+        for phrase in ["Это точка.", "Это точка доступа", "Вот это точка на карте", "Я знаю что это точка",
+                       "Здесь новая строка таблицы", "Добавленная здесь новая строка таблицы", "Появилась точка с запятой",
+                       "Добавлен знак. Это точка", "Да, это точка.", "Найдена точка пересечения",
+                       "Где вопросительный знак?", "А это точка?", "Нужна ли здесь запятая?", "Почему здесь новый абзац?",
+                       "Если это новая строка, пропусти её", "Появилась новая строка", "Зачем здесь запятая?",
+                       "Теперь это точка на карте", "Что это точка или запятая?", "А здесь новая строка?",
+                       "Привет, мировосклицательный знак."] {
+            XCTAssertEqual(render(phrase, "ru"), phrase)
+        }
+        for phrase in ["During this period we worked", "Read that new line of code", "A trial period",
+                       "This new line is short", "Is that a question mark"] {
+            XCTAssertEqual(render(phrase, "en"), phrase)
+        }
+        var formatter = DictationFormatting(language: "ru")
+        formatter.append(DictationWord(text: "Двумя", join: nil))
+        formatter.append(DictationWord(text: "точка", join: nil))
+        formatter.append(DictationWord(text: "ми", join: true))
+        XCTAssertEqual(formatter.rendered, "Двумя точками")
+    }
+
+    func testPreviewHoldsOnlyUnfinishedTwoWordCommands() {
+        for draft in ["План Новая", "План Новая ст", "План новый. Аб", "План восклицательный зн"] {
+            XCTAssertEqual(DictationFormatting.previewPrefix(draft, language: "ru"), "План")
+        }
+        for draft in ["План новая задача", "План новая строка таблицы", "План новая строка", "План точка"] {
+            XCTAssertEqual(DictationFormatting.previewPrefix(draft, language: "ru"), draft)
+        }
+        XCTAssertEqual(DictationFormatting.previewPrefix("one exclamation p", language: "en"), "one")
+        XCTAssertEqual(DictationFormatting.previewPrefix("one new line of", language: "en"), "one new line of")
+        XCTAssertEqual(DictationFormatting.previewPrefix("one new l", language: "de"), "one new l")
+    }
+
+    func testPartialCanUndoACommandChainAcrossCommits() throws {
+        var stream = DictationStreamText(language: "ru")
+        let start = #"[{"type":"commit","words":[{"text":"Проверь"},{"text":"это"},{"text":"точка"}]}]"#
+        XCTAssertEqual(try stream.update(Data(start.utf8)), "Проверь это.")
+        let chain = #"[{"type":"partial","open":[{"text":"новая"}],"tail":[{"text":"строка"},{"text":"дальше"}]}]"#
+        XCTAssertEqual(try stream.update(Data(chain.utf8)), "Проверь это.\nДальше")
+        let correction = #"[{"type":"partial","tail":[{"text":"доступа"}]}]"#
+        XCTAssertEqual(try stream.update(Data(correction.utf8)), "Проверь это точка доступа")
+        XCTAssertEqual(try stream.update(Data(chain.utf8)), "Проверь это.\nДальше")
+    }
+
     func testCommandSpanningCommitCanBeCorrectedByTail() throws {
         var stream = DictationStreamText(language: "ru")
         let initial = #"[{"type":"commit","words":[{"text":"Раз"},{"text":"новая"}]}]"#

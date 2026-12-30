@@ -57,8 +57,25 @@ import LentaCore
     // Keep only its identity until space is freed or the image changes.
     private var oversized = Set<UUID>()
     private var atCapacity: Bool { entries.count >= maxEntries || textBytes >= maxTextBytes }
+    // Keep an immediate retry for transient failures. Repeated failures must
+    // not rescan the library every minute or block a new image behind them.
+    private struct Failure {
+        let attempts: Int
+        let retryAt: ContinuousClock.Instant
+
+        init(previous: Failure?, now: ContinuousClock.Instant) {
+            attempts = min((previous?.attempts ?? 0) + 1, 4)
+            let delay = [0, 300, 900, 3600][attempts - 1]
+            retryAt = now.advanced(by: .seconds(delay))
+        }
+    }
+    private var failures: [UUID: Failure] = [:]
     var needsRetry: Bool {
-        enabled && task == nil && !atCapacity && unindexedImageIDs.count > oversized.count && !isLowPower()
+        guard enabled, task == nil, !atCapacity, unindexedImageIDs.count > oversized.count,
+              !isLowPower() else { return false }
+        if unindexedImageIDs.count > oversized.count + failures.count { return true }
+        let now = saveNow()
+        return failures.values.contains { $0.retryAt <= now }
     }
     private var store: any SecretStore
     private var task: Task<Void, Never>?
@@ -72,7 +89,7 @@ import LentaCore
     private var pendingCursor = 0
     private var liveFingerprints: [UUID: String] = [:]
     private(set) var generation = UUID() {
-        didSet { oversized.removeAll() }
+        didSet { oversized.removeAll(); failures.removeAll() }
     }
     private var textBytes = 0
     private let recognizeImages: @Sendable ([Data]) async throws -> LocalOCR.Recognition
@@ -200,6 +217,7 @@ import LentaCore
         liveFingerprints.removeValue(forKey: id)
         unindexedImageIDs.remove(id)
         oversized.remove(id)
+        failures.removeValue(forKey: id)
         guard let removed = entries.removeValue(forKey: id) else { return }
         textBytes -= removed.text.utf8.count
         invalidateSavedSnapshot()
@@ -237,8 +255,19 @@ import LentaCore
         if !oversized.isEmpty {
             oversized = oversized.filter { live[$0] != nil && live[$0] == liveFingerprints[$0] }
         }
+        let missing = images.filter { entries[$0.id] == nil }
+        if failures.isEmpty {
+            pending = missing
+        } else {
+            if live != liveFingerprints {
+                failures = failures.filter { live[$0.key] != nil && live[$0.key] == liveFingerprints[$0.key] }
+            }
+            // Even when a retry becomes due, process new images first.
+            pending = missing.filter { failures[$0.id] == nil }
+            pending.append(contentsOf: missing.lazy.filter { self.failures[$0.id] != nil })
+        }
         liveFingerprints = live
-        pending = images.filter { entries[$0.id] == nil }; pendingCursor = 0
+        pendingCursor = 0
         let unindexed = Set(pending.map(\.id))
         let coverageChanged = unindexed != unindexedImageIDs
         if coverageChanged { unindexedImageIDs = unindexed }
@@ -254,11 +283,14 @@ import LentaCore
             guard let self else { return }
             defer { if self.generation == token { self.task = nil } }
             while !Task.isCancelled && self.enabled && self.generation == token {
-                if self.isLowPower() { self.status = L10n.tr("Пауза: режим энергосбережения"); return }
-                guard let clip = self.nextPending(), let content = clip.content?.value else {
+                guard let clip = self.peekPending(), let content = clip.content?.value else {
                     if !self.oversized.isEmpty { self.pauseForTextLimit(); return }
                     self.status = L10n.tr("В индексе: {0} изображений", arguments: [String(describing: self.entries.count)]); return
                 }
+                // Peek first so an empty queue cannot leave a stale pause
+                // message. Keep the current image queued until power returns.
+                if self.isLowPower() { self.status = L10n.tr("Пауза: режим энергосбережения"); return }
+                self.pendingCursor += 1
                 guard self.entries.count < self.maxEntries else {
                     self.pending = []; self.pendingCursor = 0
                     self.status = L10n.tr("Индекс заполнен (20 000 карточек). Очистите его для перестроения."); return
@@ -270,6 +302,7 @@ import LentaCore
                     let recognized = try await self.recognizeImages(bytes)
                     guard !Task.isCancelled, self.enabled, self.generation == token,
                           self.liveFingerprints[clip.id] == content.fingerprint else { continue }
+                    self.failures.removeValue(forKey: clip.id)
                     let value = String(recognized.text.prefix(8192))
                     if self.textBytes + value.utf8.count > self.maxTextBytes {
                         self.oversized.insert(clip.id)
@@ -286,7 +319,7 @@ import LentaCore
                 catch {
                     guard !Task.isCancelled, self.enabled, self.generation == token,
                           self.liveFingerprints[clip.id] == content.fingerprint else { continue }
-                    // The next schedule can retry this clip. Only successful recognition is cached.
+                    self.failures[clip.id] = Failure(previous: self.failures[clip.id], now: self.saveNow())
                 }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
@@ -297,10 +330,17 @@ import LentaCore
         status = L10n.tr("Индекс заполнен (32 МБ текста). Уже распознанные карточки доступны для поиска.")
     }
 
-    private func nextPending() -> Clip? {
+    private func peekPending() -> Clip? {
+        let now = failures.isEmpty ? nil : saveNow()
         while pendingCursor < pending.count {
-            let clip = pending[pendingCursor]; pendingCursor += 1
-            if entries[clip.id] == nil, !oversized.contains(clip.id), liveFingerprints[clip.id] == clip.content?.value.fingerprint { return clip }
+            let clip = pending[pendingCursor]
+            if let now, let failure = failures[clip.id], now < failure.retryAt {
+                pendingCursor += 1
+                continue
+            }
+            if entries[clip.id] == nil, !oversized.contains(clip.id),
+               liveFingerprints[clip.id] == clip.content?.value.fingerprint { return clip }
+            pendingCursor += 1
         }
         pending = []; pendingCursor = 0
         return nil

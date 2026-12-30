@@ -18,9 +18,32 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         self.directory = directory
         clipboard = NSPasteboard(name: board)
     }
+    // Keep input source identifiers and typed characters out of CI artifacts.
+    private var layout: String {
+        guard let source = NSTextInputContext.current?.selectedKeyboardInputSource else { return "unknown" }
+        if source == "com.apple.keylayout.ABC" { return "ABC" }
+        if source.hasPrefix("com.apple.keylayout.Russian") { return "RU" }
+        return "other"
+    }
+    private var state: [String: Any] {
+        ["active": NSApp.isActive, "keyWindow": window.isKeyWindow,
+         "textFocused": editor != nil && window.firstResponder === editor, "layout": layout]
+    }
+    private func record(_ state: [String: Any], in name: String) {
+        if let data = try? JSONSerialization.data(withJSONObject: state) {
+            try? data.write(to: directory.appendingPathComponent(name), options: .atomic)
+        }
+    }
     @objc private func pasteFromFixture(_ sender: Any?) {
+        var action = state
         guard NSApp.isActive, window.isKeyWindow, let editor, window.firstResponder === editor,
-              editor.readSelection(from: clipboard), editor.string == "Lenta external paste smoke" else { return }
+              editor.readSelection(from: clipboard), editor.string == "Lenta external paste smoke" else {
+            action["fixtureAccepted"] = false
+            record(action, in: "receiver-action.json")
+            return
+        }
+        action["fixtureAccepted"] = true
+        record(action, in: "receiver-action.json")
         try? Data("received".utf8).write(to: directory.appendingPathComponent("receiver-ack"), options: .atomic)
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { NSApp.terminate(nil) }
     }
@@ -39,13 +62,18 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         paste.target = self
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             if let self, let cg = event.cgEvent, cg.getIntegerValueField(.eventSourceUserData) == 0x4C454E544150 {
-                let state: [String: Any] = ["keyWindow": self.window.isKeyWindow, "textFocused": self.window.firstResponder === text,
-                    "menuEnabled": paste.isEnabled, "keyCode": Int(event.keyCode), "command": event.modifierFlags.contains(.command),
-                    "matchesPasteKey": event.charactersIgnoringModifiers?.lowercased() == "v", "active": NSApp.isActive,
-                    "syntheticClipboardReady": self.clipboard.string(forType: .string) == "Lenta external paste smoke"]
-                if let data = try? JSONSerialization.data(withJSONObject: state) {
-                    try? data.write(to: self.directory.appendingPathComponent(event.type == .keyDown ? "sender-down.json" : "sender-up.json"), options: .atomic)
-                }
+                var state = self.state
+                state["menuEnabled"] = paste.isEnabled
+                state["keyCode"] = Int(event.keyCode)
+                state["command"] = event.modifierFlags.contains(.command)
+                state["extraModifiers"] = !event.modifierFlags.intersection([.shift, .control, .option]).isEmpty
+                // Command may translate the physical key differently from the bare layout.
+                let bare = event.charactersIgnoringModifiers?.lowercased()
+                state["matchesPasteKey"] = bare == "v"
+                state["matchesRussianKey"] = bare == "м"
+                state["matchesCommandV"] = event.characters?.lowercased() == "v"
+                state["syntheticClipboardReady"] = self.clipboard.string(forType: .string) == "Lenta external paste smoke"
+                self.record(state, in: event.type == .keyDown ? "sender-down.json" : "sender-up.json")
             }
             return event
         }
@@ -59,11 +87,7 @@ final class PasteReceiver: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self, weak text] timer in
             MainActor.assumeIsolated {
                 guard let self, let text else { timer.invalidate(); return }
-                let state = ["active": NSApp.isActive, "keyWindow": self.window.isKeyWindow,
-                             "textFocused": self.window.firstResponder === text]
-                if let data = try? JSONSerialization.data(withJSONObject: state) {
-                    try? data.write(to: self.directory.appendingPathComponent("receiver-state.json"), options: .atomic)
-                }
+                self.record(self.state, in: "receiver-state.json")
                 guard NSApp.isActive, self.window.isKeyWindow, self.window.firstResponder === text else {
                     // A launch under load can leave the editor focused in an inactive
                     // window. Retry only activation, never the sender or the paste.

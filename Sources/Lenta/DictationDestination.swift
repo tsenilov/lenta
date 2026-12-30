@@ -351,15 +351,19 @@ struct DictationDestination {
 
     @MainActor private func insert(_ text: String, inline: Bool, sessionActive: @MainActor () -> Bool) async -> Bool {
         let range = initialSelection
-        guard !text.isEmpty, sessionActive(),
-              text.utf16.count <= Int.max - range.location, unchanged(range) else { return false }
-        if webEditor {
-            for _ in 0..<20 where Self.modifiersHeld {
-                guard !Task.isCancelled else { return false }
-                try? await Task.sleep(for: .milliseconds(30))
+        guard !text.isEmpty, sessionActive(), text.utf16.count <= Int.max - range.location else { return false }
+        if webEditor && Self.modifiersHeld {
+            guard unchanged(range) else { return false }
+            for _ in 0..<20 {
+                guard !Task.isCancelled, sessionActive() else { return false }
+                if !Self.modifiersHeld { break }
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return false }
             }
         }
-        guard sessionActive(), unchanged(range) else { return false }
+        // Inline web edits have just verified ownership or the exact selected
+        // fragment. sendWebText checks the full context and focus immediately
+        // before posting. Avoid two more AX round trips with a visible selection.
+        guard sessionActive(), (webEditor && inline) || unchanged(range) else { return false }
         let multiline = webEditor && text.utf8.contains(10)
         let wasPresent = inline || (multiline && context != nil) ? nil : matches(text, start: range.location)
         return await Self.deliverOnce(multilineWebCommit: multiline, sessionActive: sessionActive, send: {
@@ -575,7 +579,9 @@ extension DictationDestination {
               expected.length <= Int.max - expected.location else { return false }
         let start = now()
         let deadline = start.advanced(by: .milliseconds(multilineWebCommit ? 1_000 : 500))
-        let offsets = multilineWebCommit ? [0, 20, 65, 145, 265, 465, 670, 910] : [0, 20, 65, 145, 265, 465]
+        // Check a prompt AX acknowledgement before the next display frame.
+        // Keep the slower checks for editors that update after a frame.
+        let offsets = multilineWebCommit ? [0, 3, 20, 65, 145, 265, 465, 670, 910] : [0, 3, 20, 65, 145, 265, 465]
         var sawRange = false
         for offset in offsets {
             if offset > 0 {
@@ -621,10 +627,10 @@ extension DictationDestination {
 
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
-        await updatePreview(from: previous, to: text, allowWebSelection: true, sessionActive: sessionActive) == .confirmed
+        await updatePreview(from: previous, to: text, allowSelection: true, sessionActive: sessionActive) == .confirmed
     }
 
-    @MainActor func updatePreview(from previous: String, to text: String, allowWebSelection: Bool = false,
+    @MainActor func updatePreview(from previous: String, to text: String, allowSelection: Bool = false,
                                   sessionActive: @MainActor () -> Bool) async -> PreviewResult {
         guard let context, !text.isEmpty,
               !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return .interrupted }
@@ -635,7 +641,7 @@ extension DictationDestination {
                                        value: draftValue(), web: webEditor) else { return .interrupted }
             // Even an apparent append can require full replacement if the
             // shifted context is too long or would split a grapheme.
-            if webEditor && !allowWebSelection && !edit.removed.isEmpty { return .skippedForSelection }
+            if !allowSelection && !edit.removed.isEmpty { return .skippedForSelection }
             let confirmed = await writeDraft(edit, previous: previous, context: context, sessionActive: sessionActive)
             return confirmed ? .confirmed : .interrupted
         }

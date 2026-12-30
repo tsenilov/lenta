@@ -33,6 +33,29 @@ final class PastePermissionTests: XCTestCase {
         XCTAssertEqual(openings, 1)
     }
 
+    @MainActor func testSelectedGrantQuietsSettingsWithoutAuthorizingAnotherTarget() throws {
+        var granted = true
+        let permission = PastePermission(scoped: true, authorize: { id, prompt in
+            XCTAssertFalse(prompt)
+            return granted && id == "test.editor"
+        }, allApplications: { false }, preflight: { false })
+        let editor = try XCTUnwrap(PastePermission.Target(bundleID: "test.editor", name: nil))
+        let other = try XCTUnwrap(PastePermission.Target(bundleID: "test.other", name: nil))
+        XCTAssertFalse(permission.settingsReady)
+        permission.select(editor)
+        XCTAssertTrue(permission.selectedAppGranted)
+        XCTAssertTrue(permission.settingsReady)
+        XCTAssertTrue(permission.needsApplicationChoice)
+        XCTAssertFalse(PasteEventPoster.canPostShortcut(permission.snapshot))
+        XCTAssertFalse(permission.canPaste(to: other))
+        granted = false
+        XCTAssertFalse(permission.canPaste(to: editor))
+        permission.refresh()
+        XCTAssertFalse(permission.settingsReady)
+        XCTAssertFalse(permission.selectedAppGranted)
+        XCTAssertTrue(permission.targetDenied)
+    }
+
     @MainActor func testApplicationChoiceFollowsGlobalAndSpecificPermissionChanges() throws {
         var global = true, posting = true, authorized = true
         let permission = PastePermission(scoped: true, authorize: { _, prompt in

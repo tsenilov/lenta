@@ -212,6 +212,80 @@ final class OCRLifecycleTests: XCTestCase {
         XCTAssertTrue(index.entries.isEmpty); XCTAssertNil(try store.get("ocr-index"))
     }
 
+    @MainActor func testRepeatedOCRFailureBacksOffWithoutBlockingNewOrReplacedImages() async throws {
+        let saved = UserDefaults.standard.object(forKey: "search.ocr.enabled")
+        let clock = OCRSaveClock()
+        let recorder = PowerOCRFixture()
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { bytes in
+            let value = await recorder.recognize(bytes)
+            if value == "1" { throw LentaError.message("Unavailable") }
+            return value
+        }, isLowPower: { false }, saveNow: { clock.now })
+        defer {
+            index.enabled = false
+            try? index.clear()
+            UserDefaults.standard.set(saved, forKey: "search.ocr.enabled")
+        }
+        let failed = imageClip(1), other = imageClip(2)
+        index.enabled = true
+        index.schedule([failed])
+        try await waitForIndexDrain(index)
+        XCTAssertTrue(index.needsRetry)
+        for (i, delay) in [300, 900, 3600, 3600].enumerated() {
+            index.schedule([failed])
+            for _ in 0..<150 {
+                if await recorder.calls.count == i + 2 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await waitForOCRSave("Retry finishes") {
+                index.status == L10n.tr("В индексе: {0} изображений", arguments: ["0"]) && !index.needsRetry
+            }
+            let calls = await recorder.calls
+            XCTAssertEqual(calls.count, i + 2)
+            clock.advance(by: .seconds(delay - 1))
+            XCTAssertFalse(index.needsRetry)
+            if i == 3 { break }
+            clock.advance(by: .seconds(1))
+            XCTAssertTrue(index.needsRetry)
+        }
+        index.schedule([failed, other])
+        try await waitForOCRSave("New image indexed") { index.entries[other.id] != nil }
+        XCTAssertEqual(index.unindexedImageIDs, [failed.id])
+        clock.advance(by: .seconds(1))
+        let newest = imageClip(4)
+        index.schedule([failed, other, newest])
+        for _ in 0..<150 {
+            if await recorder.calls.count == 8 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let order = await recorder.calls
+        XCTAssertEqual(order, [1, 1, 1, 1, 1, 2, 4, 1])
+        var replacement = failed
+        replacement.content?.value.fingerprint = "replacement"
+        replacement.content?.value.representations = ["public.png": Data([3])]
+        index.schedule([replacement, other])
+        try await waitForOCRSave("New fingerprint indexed") { index.entries[failed.id]?.text == "3" }
+        let calls = await recorder.calls
+        XCTAssertEqual(calls, [1, 1, 1, 1, 1, 2, 4, 1, 3])
+        XCTAssertTrue(index.unindexedImageIDs.isEmpty)
+    }
+
+    @MainActor func testEmptyQueueDoesNotShowPowerPause() async throws {
+        let saved = UserDefaults.standard.object(forKey: "search.ocr.enabled")
+        let index = LocalTextIndex(store: MemorySecretStore(), recognize: { _ in
+            XCTFail("No image was queued")
+            return ""
+        }, isLowPower: { true })
+        defer {
+            index.enabled = false
+            UserDefaults.standard.set(saved, forKey: "search.ocr.enabled")
+        }
+        index.enabled = true
+        index.schedule([])
+        try await waitForIndexDrain(index)
+        XCTAssertFalse(index.needsRetry)
+    }
+
     @MainActor func testTransientFailureRetriesOnNextScheduleAndKeepsSuccessfulEmptyEntry() async throws {
         let preference = "search.ocr.enabled"
         let saved = UserDefaults.standard.object(forKey: preference)

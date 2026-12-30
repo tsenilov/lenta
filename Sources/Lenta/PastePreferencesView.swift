@@ -44,16 +44,18 @@ struct PastePreferencesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             status
-            if PastePermission.usesScopedAccess, !permission.snapshot.accessibility {
-                Text(L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if permission.needsApplicationChoice, !permission.targetDenied, let target = permission.target {
-                Text(verbatim: L10n.tr("Доступ для {0} разрешён", arguments: [target.name]))
+            if permission.selectedAppGranted {
+                Text(verbatim: globalStatus)
                     .font(.caption).foregroundStyle(.secondary)
             }
             primaryAction
             PreferenceActions {
+                if permission.needsApplicationChoice {
+                    AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { app in
+                        permission.setTarget(app)
+                        permission.requestAccess()
+                    }.settingsRow(L10n.tr("Выбрать приложение…"))
+                }
                 checkButton.settingsRow(L10n.tr("Проверить доступ"))
                 if PastePermission.usesScopedAccess ? permission.snapshot.accessibility : !permission.allowed {
                     Button(L10n.tr("Открыть разрешения macOS")) { permission.openSettings() }.settingsRow(L10n.tr("Открыть разрешения macOS"))
@@ -80,64 +82,69 @@ struct PastePreferencesView: View {
                 resetButton.settingsRow(L10n.tr("Сбросить разрешение только Lenta"))
             }
         }
-        .onAppear { permission.refresh() }
         // The permissions page may remain open behind other windows for hours.
         // Update on reactivation and only refresh while this window is active.
         .task(id: activeState) {
             guard activeState != .inactive else { return }
             permission.refresh()
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(ready ? 10 : 2), tolerance: .milliseconds(400)) }
+                do { try await Task.sleep(for: .seconds(permission.settingsReady ? 10 : 2), tolerance: .milliseconds(400)) }
                 catch { return }
                 guard !Task.isCancelled else { return }
                 permission.refresh()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await permission.checkAgain() } }
-    }
-
-    private var ready: Bool {
-        PastePermission.usesScopedAccess ? !permission.needsApplicationChoice : permission.allowed
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // Scoped grants are refreshed by the active-window task above.
+            if !PastePermission.usesScopedAccess { Task { await permission.checkAgain() } }
+        }
     }
 
     private var status: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: ready ? "checkmark.circle.fill" : "info.circle")
-                .foregroundStyle(ready ? Color.green : Color.secondary)
+            Image(systemName: permission.settingsReady ? "checkmark.circle.fill" : "info.circle")
+                .foregroundStyle(permission.settingsReady ? Color.green : Color.secondary)
                 .accessibilityHidden(true)
             Text(verbatim: statusText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    private func displayName(_ target: PastePermission.Target) -> String {
+        L10n.language == .ru ? "«\(target.name)»" : target.name
+    }
+
     private var statusText: String {
         if PastePermission.usesScopedAccess {
             if permission.targetDenied, let target = permission.target {
-                return L10n.tr("Доступ для {0} не выдан", arguments: [target.name])
+                return L10n.tr("Доступ для {0} не выдан", arguments: [displayName(target)])
             }
-            guard permission.snapshot.accessibility else {
-                return L10n.tr("Общий доступ для автовставки и мыши не выдан.")
+            if permission.selectedAppGranted, let target = permission.target {
+                return L10n.tr("Доступ для {0} разрешён", arguments: [displayName(target)])
             }
-            return permission.snapshot.eventPosting
-                ? L10n.tr("Автовставка и мышь получили доступ ко всем приложениям.")
-                : L10n.tr("Доступ ко всем приложениям разрешён. Отправка событий недоступна.")
+            return globalStatus
         }
         if permission.allowed { return L10n.tr("Универсальный доступ разрешён") }
         return permission.restartNeeded ? L10n.tr("Доступ выдан — перезапустите Lenta") :
             L10n.tr("Сейчас вставляйте вручную через ⌘V.")
     }
 
+    private var globalStatus: String {
+        guard permission.snapshot.accessibility else {
+            return L10n.tr("Общий доступ для автовставки и мыши не выдан.")
+        }
+        return permission.snapshot.eventPosting
+            ? L10n.tr("Автовставка и мышь получили доступ ко всем приложениям.")
+            : L10n.tr("Доступ ко всем приложениям разрешён. Отправка событий недоступна.")
+    }
+
     @ViewBuilder private var primaryAction: some View {
         if PastePermission.usesScopedAccess {
             if !permission.snapshot.accessibility {
-                Button(L10n.tr("Разрешить для всех приложений…")) { permission.openSettings() }
-                    .buttonStyle(.borderedProminent).settingsRow(L10n.tr("Разрешить для всех приложений…"))
-            }
-            if permission.needsApplicationChoice {
-                AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { app in
-                    permission.setTarget(app)
-                    permission.requestAccess()
-                }.settingsRow(L10n.tr("Выбрать приложение…"))
+                let grant = Button(L10n.tr("Разрешить для всех приложений…")) { permission.openSettings() }
+                    .settingsRow(L10n.tr("Разрешить для всех приложений…"))
+                if permission.selectedAppGranted { grant.buttonStyle(.bordered) }
+                else { grant.buttonStyle(.borderedProminent) }
             }
         } else if permission.restartNeeded {
             Button(L10n.tr("Перезапустить Lenta")) { permission.restartApplication() }

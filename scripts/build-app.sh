@@ -99,6 +99,7 @@ fi
 # Keep the first test build; language is selected at launch.
 CFFIXED_USER_HOME="$qa_home" LENTA_LANGUAGE=en swift test --skip-build --filter LocalizedMediaTests
 python3 scripts/test-launch-report.py
+python3 -I -B scripts/test-verify-paste.py
 python3 scripts/check-localizations.py
 version="$(python3 -c 'import json; print(json.load(open("Config/Version.json"))["version"])')"
 build_number="$(python3 -c 'import json; print(json.load(open("Config/Version.json"))["build"])')"

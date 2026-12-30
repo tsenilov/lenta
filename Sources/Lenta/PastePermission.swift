@@ -56,6 +56,11 @@ import Combine
         scoped && (!PasteEventPoster.canPostShortcut(snapshot) || targetDenied)
     }
 
+    // A grant for this target is sufficient for its paste menu only.
+    // Keep global mouse and shortcut permissions independent.
+    var selectedAppGranted: Bool { needsApplicationChoice && target != nil && allowed }
+    var settingsReady: Bool { scoped ? (!needsApplicationChoice || selectedAppGranted) : allowed }
+
     var restartNeeded: Bool { !scoped && !allowed && freshSnapshot?.legacyAllowed == true }
     private let scoped: Bool
     private let authorize: (String, Bool) -> Bool

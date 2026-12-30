@@ -5,6 +5,7 @@ final class DictationStreamTests: XCTestCase {
     func testCanonicalEquivalenceCannotHideChangedUTF16InStream() throws {
         var stream = DictationStreamText()
         var draft = DictationDraft()
+        let context = try XCTUnwrap(DictationDestination.DraftContext(value: "", caret: .init(location: 0, length: 0)))
         for (event, expected) in [
             (#"[{"type":"partial","tail":[{"text":"ё"}]}]"#, "ё"),
             (#"[{"type":"replace","words":[{"text":"е\u0308"}]}]"#, "е\u{308}"),
@@ -12,9 +13,19 @@ final class DictationStreamTests: XCTestCase {
             (#"[{"type":"replace","words":[{"text":"Å"}]}]"#, "Å")
         ] {
             let words = try XCTUnwrap(stream.update(Data(event.utf8)))
-            XCTAssertTrue(draft.observe(words))
-            draft.completeWrite(true)
-            XCTAssertEqual(Array(draft.confirmed.utf16), Array(expected.utf16))
+            XCTAssertEqual(Array(words.utf16), Array(expected.utf16))
+            if draft.confirmed.isEmpty {
+                XCTAssertTrue(draft.observe(words))
+                draft.completeWrite(true)
+            } else {
+                XCTAssertFalse(draft.observe(words))
+                let edit = try XCTUnwrap(DictationDestination.DraftEdit(context: context, previous: draft.confirmed,
+                                                                       text: words, value: draft.confirmed, web: false))
+                XCTAssertEqual(Array(edit.removed.utf16), Array("ё".utf16))
+                XCTAssertEqual(Array(edit.inserted.utf16), Array(expected.utf16))
+            }
+            XCTAssertEqual(Array(draft.confirmed.utf16), Array("ё".utf16))
+            XCTAssertEqual(Array(draft.lastNonempty.utf16), Array(expected.utf16))
             XCTAssertNil(try stream.update(Data(event.utf8)))
         }
     }

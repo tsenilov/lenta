@@ -238,18 +238,40 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(state.observe(range: caret, text: nil), .reject)
     }
 
+    @MainActor func testPromptWebSelectionAndFrameDelayedAcknowledgement() async {
+        let expected = CFRange(location: 1, length: 3)
+        for multiline in [false, true] {
+            for (ready, deadline) in [(2, 3), (16, 20), (40, 65)] {
+                let start = ContinuousClock.now
+                var instant = start
+                var writes = 0
+                let result = await DictationDestination.replaceWebDraftOnce(
+                    expected: expected, draft: "кот", multilineWebCommit: multiline,
+                    now: { instant }, sleep: { instant = $0 }, sessionActive: { true },
+                    observe: {
+                        if instant < start.advanced(by: .milliseconds(ready)) {
+                            return .init(range: .init(location: 4, length: 0), fragment: nil)
+                        }
+                        return .init(range: expected, fragment: "кот")
+                    }, insert: { writes += 1; return true })
+                XCTAssertTrue(result)
+                XCTAssertEqual(writes, 1)
+                XCTAssertLessThanOrEqual(instant, start.advanced(by: .milliseconds(deadline)))
+            }
+        }
+    }
+
     @MainActor func testLateWebSelectionInsertsOnlyOnceEvenIfDeliveryIsUnconfirmed() async {
         let expected = CFRange(location: 3, length: 3)
         let start = ContinuousClock.now
         for confirmed in [true, false] {
             var instant = start
-            var reads = 0, writes = 0
+            var writes = 0
             let result = await DictationDestination.replaceWebDraftOnce(
                 expected: expected, draft: "а🌙", now: { instant }, sleep: { instant = $0 },
                 sessionActive: { true }, observe: {
-                    reads += 1
-                    if reads <= 4 { return .init(range: CFRange(location: 6, length: 0), fragment: nil) }
-                    return .init(range: expected, fragment: reads == 5 ? nil : "а🌙")
+                    if instant < start.advanced(by: .milliseconds(265)) { return .init(range: CFRange(location: 6, length: 0), fragment: nil) }
+                    return .init(range: expected, fragment: instant < start.advanced(by: .milliseconds(465)) ? nil : "а🌙")
                 }, insert: {
                     writes += 1
                     return confirmed
@@ -350,7 +372,7 @@ final class DictationDestinationTests: XCTestCase {
                     return .init(range: expected, fragment: nil)
                 }, insert: { XCTFail("Unconfirmed selection"); return true })
             XCTAssertFalse(result)
-            XCTAssertEqual(reads, cancel ? 1 : 6)
+            XCTAssertEqual(reads, cancel ? 1 : 7)
         }
     }
 

@@ -448,13 +448,17 @@ private actor SpeechDecoder {
                 while !Task.isCancelled, self?.recorder === audio {
                     try await Task.sleep(until: next, clock: .continuous)
                     next = .now.advanced(by: .milliseconds(100))
-                    guard let (samples, rate) = audio.takePreview(),
-                          let words = try await stream.push(samples, rate: rate) else { continue }
-                    guard !Task.isCancelled, let self, self.recorder === audio, self.checkSession() else { return }
+                    guard let (samples, rate) = audio.takePreview() else { continue }
+                    let words = try await stream.push(samples, rate: rate)
+                    guard !Task.isCancelled, let self, self.recorder === audio else { return }
+                    guard words != nil || self.draft.readyToSettle() else { continue }
+                    guard self.checkSession() else { return }
                     guard self.recipientIsActive else { self.leaveRecipient(); return }
                     guard let target = self.destination else { continue }
-                    let webPreview = target.webEditor ? target.previewText(words) : nil
-                    guard self.draft.observe(words, preview: webPreview,
+                    let displayed = words.map {
+                        target.previewText(DictationFormatting.previewPrefix($0, language: self.language))
+                    }
+                    guard self.draft.observe(words, preview: displayed,
                                             modifiersHeld: DictationDestination.modifiersHeld),
                           let preview = self.draft.pendingPreview else { continue }
                     let previous = self.draft.confirmed
@@ -505,10 +509,14 @@ private actor SpeechDecoder {
             await preview?.value
             guard !Task.isCancelled, checkSession() else { return }
             partialTask = nil
-            guard let text, !text.isEmpty else {
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 let draft = self.draft.lastNonempty
-                if draft.isEmpty { showError(L10n.tr("Не удалось распознать речь.")) }
-                else { complete(draft) }
+                if draft.isEmpty {
+                    stopForPrivacy()
+                    status = L10n.tr("Не удалось распознать речь.")
+                } else {
+                    complete(draft)
+                }
                 return
             }
             guard !recorder.failed else {
@@ -577,82 +585,127 @@ private actor SpeechDecoder {
 // if final decoding fails, but never auto-insert an unconfirmed partial.
 struct DictationDraft {
     private(set) var lastNonempty = ""
-
     private(set) var confirmed = ""
     private(set) var interrupted = false
-    // On the web, the decoder can revise an earlier word while the editor
-    // still contains its first spelling. Advance both only on acknowledgement.
-    private(set) var pendingPreview: String?
-    private var confirmedTranscript = ""
+    private var latest = ""
+    private var initialAgreement: String?
+    private var settleAt: ContinuousClock.Instant?
+    private var confirmedSource = ""
+    private var pending: (displayed: String, source: String)?
+    var pendingPreview: String? { pending?.displayed }
 
-    mutating func observe(_ words: String, preview: String? = nil, modifiersHeld: Bool = false) -> Bool {
-        let displayed = preview ?? words
-        guard !interrupted, pendingPreview == nil, !displayed.isEmpty else { return false }
-        // A web preview flattens line breaks. Keep the original transcript
-        // for history even when its visible form didn't change.
-        let previous = lastNonempty
-        lastNonempty = words
-        // No write has been attempted. Keep the final insertion eligible
-        // while a keyboard shortcut temporarily prevents inline updates.
-        guard !modifiersHeld, !confirmed.utf16.elementsEqual(displayed.utf16) else { return false }
-        if let preview {
-            pendingPreview = extendingWebPreview(preview, previous: previous)
-        } else {
-            pendingPreview = displayed
-        }
-        return pendingPreview != nil
+    func readyToSettle(at now: ContinuousClock.Instant = .now) -> Bool {
+        guard let settleAt else { return false }
+        return now >= settleAt
     }
 
-    // While recording, Chromium would visibly select each corrected tail.
-    // Keep the actual prefix intact until finish() applies the final text.
-    private func extendingWebPreview(_ next: String, previous: String) -> String? {
-        guard !confirmed.isEmpty else { return next }
-        func suffix(after prefix: String) -> Substring? {
-            guard next.utf8.starts(with: prefix.utf8) else { return nil }
-            let end = next.utf8.index(next.startIndex, offsetBy: prefix.utf8.count)
-            guard end.samePosition(in: next) != nil else { return nil }
-            return next[end...]
+    // The stream only emits changes. A nil tick can settle the last word
+    // during a pause, while an explicit empty event retracts it immediately.
+    mutating func observe(_ words: String?, preview: String? = nil, modifiersHeld: Bool = false,
+                          now: ContinuousClock.Instant = .now) -> Bool {
+        guard !interrupted, pending == nil else { return false }
+        let candidate: String
+        if let words {
+            let hasText = words.contains { !$0.isWhitespace }
+            if hasText { lastNonempty = words }
+            let previous = latest
+            latest = hasText ? (preview ?? words) : ""
+            settleAt = nil
+            guard !latest.isEmpty else { return false }
+            let hasMore = latest.contains(where: \.isWhitespace)
+            if confirmed.isEmpty {
+                // The first result can already contain an entire speculative
+                // sentence. Show its first word without automatic punctuation.
+                var word = latest.prefix { !$0.isWhitespace }
+                while let last = word.last, ".,!?;:…".contains(last) { word.removeLast() }
+                candidate = String(word)
+                initialAgreement = hasMore ? candidate : nil
+            } else {
+                let agreed = Self.agreedPrefix(previous, latest)
+                // A spurious first phrase can repeat once before the decoder
+                // corrects it. Require a third observation just for this tail.
+                if let initialAgreement {
+                    candidate = Self.agreedPrefix(initialAgreement, agreed)
+                    self.initialAgreement = agreed
+                } else {
+                    candidate = agreed
+                }
+            }
+            if !candidate.utf8.elementsEqual(latest.utf8) {
+                settleAt = now.advanced(by: .milliseconds(hasMore ? 700 : 350))
+            }
+        } else {
+            guard readyToSettle(at: now), !modifiersHeld else { return false }
+            settleAt = nil
+            candidate = latest
         }
-        if suffix(after: confirmed) != nil { return next }
-        let confirmedSource = DictationDestination.webPreview(confirmedTranscript)
-        if let growth = suffix(after: confirmedSource) {
+        if modifiersHeld {
+            if settleAt == nil { settleAt = now.advanced(by: .milliseconds(100)) }
+            return false
+        }
+        guard !candidate.isEmpty, let next = extendingPreview(candidate) else { return false }
+        pending = (next, candidate)
+        return true
+    }
+
+    private static func agreedPrefix(_ previous: String, _ current: String) -> String {
+        let common = current.commonPrefix(with: previous, options: .literal)
+        guard !common.isEmpty, let rest = suffix(of: current, after: common),
+              let prior = suffix(of: previous, after: common) else { return "" }
+        // Never send the shared letters of two different guesses for a
+        // word. Scripts without spaces can advance by complete graphemes.
+        func atBoundary(_ tail: Substring) -> Bool {
+            guard let first = tail.first else { return true }
+            return first.isWhitespace || first.isPunctuation
+        }
+        if atBoundary(rest) && atBoundary(prior) { return common }
+        if let boundary = common.lastIndex(where: \.isWhitespace) {
+            return String(common[..<boundary])
+        }
+        return prior.isEmpty ? common : ""
+    }
+
+    private static func suffix(of text: String, after prefix: String) -> Substring? {
+        guard text.utf8.starts(with: prefix.utf8) else { return nil }
+        let end = text.utf8.index(text.startIndex, offsetBy: prefix.utf8.count)
+        guard end.samePosition(in: text) != nil else { return nil }
+        return text[end...]
+    }
+
+    // A revision can shift earlier words. Only resume after a matching
+    // phrase, never at an estimated word count or inside a corrected word.
+    private func extendingPreview(_ next: String) -> String? {
+        if let growth = Self.suffix(of: next, after: confirmed) { return growth.isEmpty ? nil : next }
+        if let growth = Self.suffix(of: next, after: confirmedSource) {
             return growth.isEmpty ? nil : confirmed + growth
         }
-        // A spoken line command may collapse several speculative words
-        // into one LF. Resume with the first word of the new line.
-        if previous.last == "\n", !confirmedTranscript.utf8.starts(with: previous.utf8),
-           lastNonempty.utf8.starts(with: previous.utf8),
-           let growth = suffix(after: DictationDestination.webPreview(previous)), growth.first == " " {
-            return confirmed + growth
-        }
-
-        // After a revision, resume at a word boundary. Never splice the
-        // ending of a revised word onto a different spelling or replay a
-        // tail that was retracted and then moved by an earlier insertion.
-        let before = confirmedSource.split(whereSeparator: \.isWhitespace)
-        let after = next.split(whereSeparator: \.isWhitespace)
-        guard let last = before.last, after.count > before.count else { return nil }
-        var first = before.count
         func key(_ word: Substring) -> String {
             word.trimmingCharacters(in: .punctuationCharacters).lowercased()
         }
-        let anchor = key(last)
-        if !anchor.isEmpty, let shifted = after[first...].lastIndex(where: { key($0) == anchor }) {
-            first = shifted + 1
+        let anchor = confirmedSource.split(whereSeparator: \.isWhitespace).suffix(2).map(key)
+        let words = next.split(whereSeparator: \.isWhitespace)
+        guard !anchor.isEmpty, !anchor.contains(""), words.count > anchor.count else { return nil }
+        let matches = words.indices.filter { index in
+            index + 1 >= anchor.count && words[...index].suffix(anchor.count).map(key) == anchor
         }
-        guard first < after.count else { return nil }
-        let start = confirmed.last?.isWhitespace == true ? after[first].startIndex : after[first - 1].endIndex
+        guard matches.count == 1, let index = matches.first, index + 1 < words.count else { return nil }
+        let start = confirmed.last?.isWhitespace == true ? words[index + 1].startIndex : words[index].endIndex
         return confirmed + next[start...]
     }
 
     mutating func completeWrite(_ result: DictationDestination.PreviewResult) {
-        guard let pendingPreview else { return }
-        self.pendingPreview = nil
+        guard let pending else { return }
+        self.pending = nil
         switch result {
-        case .skippedForModifiers, .skippedForSelection: return
+        case .skippedForModifiers:
+            // No write was attempted. Wait for key release on the existing
+            // preview loop, including when the speaker is now silent.
+            if settleAt == nil { settleAt = .now.advanced(by: .milliseconds(100)) }
+        case .skippedForSelection: return
         case .confirmed:
-            confirmed = pendingPreview
-            confirmedTranscript = lastNonempty
+            confirmed = pending.displayed
+            confirmedSource = pending.source
+            if initialAgreement != nil, confirmed.contains(where: \.isWhitespace) { initialAgreement = nil }
         case .interrupted: interrupted = true
         }
     }

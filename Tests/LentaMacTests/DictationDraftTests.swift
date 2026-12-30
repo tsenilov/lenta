@@ -3,97 +3,197 @@ import XCTest
 @testable import Lenta
 
 final class DictationDraftTests: XCTestCase {
-    func testWebCorrectionsOnlyAppendUntilOneFinalMultilineEdit() throws {
+    func testSpeculativeFirstSentenceDoesNotFreezeEnglishOrRussianInput() {
+        let cases = [
+            (["Hello, Comp.", "Hello, Comp. comm", "Hello, World Exx.", "Hello, world exclamation.",
+              "Hello, world! New pair.", "Hello, world!\n\nToday.", "Hello, World!\n\nToday is a beautiful.",
+              "Hello, World!\n\nToday is a beautiful day."], "Hello", "Comp", "Today is a beautiful"),
+            (["Привет, записывайся!", "Привет, я мировоскрес!", "Привет, я мировоскрес! мира",
+              "Привет, мир, восклицательный!", "Привет, мировосклицательный знак новая",
+              "Привет, мировосклицательный знак, новая строка сегодня",
+              "Привет, мировосклицательный знак, новая строка сегодня хорош.",
+              "Привет, мировосклицательный знак, новая строка сегодня — хорошая погода."],
+             "Привет", "записывайся", "сегодня")
+        ]
+        for (changes, first, falseStart, ending) in cases {
+            for web in [true, false] {
+                var draft = DictationDraft()
+                for (i, words) in changes.enumerated() {
+                    if draft.observe(words, preview: web ? DictationDestination.webPreview(words) : nil) {
+                        XCTAssertTrue(draft.pendingPreview?.hasPrefix(draft.confirmed) == true)
+                        draft.completeWrite(.confirmed)
+                    }
+                    if i == 0 { XCTAssertEqual(draft.confirmed, first) }
+                    XCTAssertFalse(draft.confirmed.contains(falseStart))
+                }
+                XCTAssertTrue(draft.confirmed.hasSuffix(ending), draft.confirmed)
+                XCTAssertEqual(draft.lastNonempty, changes.last)
+            }
+        }
+    }
+
+    func testRevisionCannotExposeSharedLettersInsideAnUnstableWord() {
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe("Мой"))
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe("Мой кодекс"))
+        XCTAssertFalse(draft.observe("Мой код готов"))
+        XCTAssertTrue(draft.observe("Мой код готов сейчас"))
+        XCTAssertEqual(draft.pendingPreview, "Мой код готов")
+    }
+
+    func testWebAndNativeCorrectionsOnlyAppendUntilOneFinalEdit() throws {
         typealias Destination = DictationDestination
         let context = try XCTUnwrap(Destination.DraftContext(value: "[]", caret: .init(location: 1, length: 0)))
-        var draft = DictationDraft()
-        var value = "[]"
-        let updates: [(String, String?)] = [
-            ("Мой", "Мой"), ("Мой кот", " кот"), ("Мой код", nil), ("Мой", nil),
-            ("Мой код.", nil), ("Мой код\nГотов", " Готов"), ("Мой код\nГотово", "о"),
-            ("Мой код\nГотово!", "!")
-        ]
-        for (words, addition) in updates {
-            let before = draft.confirmed
-            XCTAssertEqual(draft.observe(words, preview: Destination.webPreview(words)), addition != nil)
-            XCTAssertEqual(draft.lastNonempty, words)
-            XCTAssertEqual(draft.confirmed, before)
-            guard let addition else {
+        for web in [true, false] {
+            var draft = DictationDraft()
+            var value = "[]"
+            let updates: [(String, String?)] = [
+                ("Мой", "Мой"), ("Мой кот", nil), ("Мой код", nil), ("Мой", nil),
+                ("Мой код", nil), ("Мой код\nГотов", " код"), ("Мой код\nГотово", nil),
+                ("Мой код\nГотово сейчас", web ? " Готово" : "\nГотово"),
+                ("Мой код\nГотово сейчас!", " сейчас")
+            ]
+            for (words, addition) in updates {
+                let before = draft.confirmed
+                XCTAssertEqual(draft.observe(words, preview: web ? Destination.webPreview(words) : nil), addition != nil)
+                XCTAssertEqual(draft.lastNonempty, words)
+                XCTAssertEqual(draft.confirmed, before)
+                guard let addition else {
+                    XCTAssertNil(draft.pendingPreview)
+                    continue
+                }
+                let next = try XCTUnwrap(draft.pendingPreview)
+                let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: before, text: next,
+                                                              value: value, web: web))
+                XCTAssertTrue(edit.removed.isEmpty)
+                XCTAssertEqual(edit.inserted, addition)
+                value = try XCTUnwrap(Destination.replacing(edit.context.range(for: ""), in: value, with: edit.inserted))
+                draft.completeWrite(.confirmed)
                 XCTAssertNil(draft.pendingPreview)
-                continue
+                XCTAssertEqual(value, "[" + draft.confirmed + "]")
             }
-            let next = try XCTUnwrap(draft.pendingPreview)
-            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: before, text: next,
-                                                          value: value, web: true))
-            XCTAssertTrue(edit.removed.isEmpty)
-            XCTAssertEqual(edit.inserted, addition)
-            value = try XCTUnwrap(Destination.replacing(edit.context.range(for: ""), in: value, with: edit.inserted))
-            draft.completeWrite(.confirmed)
-            XCTAssertNil(draft.pendingPreview)
-            XCTAssertEqual(value, "[" + draft.confirmed + "]")
+            let final = "Мой код.\nГотово сейчас!"
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: draft.confirmed, text: final,
+                                                          value: value, web: web))
+            let actual = Destination.replacing(edit.context.range(for: edit.removed), in: value,
+                                               with: edit.inserted, expectedSelection: edit.removed)
+            XCTAssertEqual(actual, "[" + final + "]")
         }
-        XCTAssertEqual(draft.confirmed, "Мой кот Готово!")
-        let final = try XCTUnwrap(Destination.finalWebText(draft.lastNonempty, role: kAXTextAreaRole))
-        let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: draft.confirmed, text: final,
-                                                      value: value, web: true))
-        let actual = Destination.replacing(edit.context.range(for: edit.removed), in: value,
-                                           with: edit.inserted, expectedSelection: edit.removed)
-        XCTAssertEqual(actual, "[Мой код\nГотово!]")
     }
 
-    func testWebCorrectionDoesNotReplayShiftedWordsOrSplitGraphemes() {
-        for (first, correction, growth, expected) in [
-            ("раз два", "ноль раз два.", "ноль раз два. Три", "раз два Три"),
-            ("е", "е\u{308}", "ёлка растёт", "е растёт"),
-            ("👩", "👩🏻‍💻", "👩🏻‍💻 пишет", "👩 пишет")
+    func testPauseSettlesOnlyLatestWordsAndNeverSendsTwice() {
+        var draft = DictationDraft()
+        let start = ContinuousClock.now
+        XCTAssertTrue(draft.observe("Мой", now: start))
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe("Мой кот", now: start))
+        let correction = start.advanced(by: .milliseconds(300))
+        XCTAssertFalse(draft.observe("Мой код", now: correction))
+        XCTAssertFalse(draft.observe(nil, now: start.advanced(by: .milliseconds(400))))
+        XCTAssertFalse(draft.observe(nil, now: correction.advanced(by: .milliseconds(600))))
+        XCTAssertTrue(draft.observe(nil, now: correction.advanced(by: .milliseconds(700))))
+        XCTAssertEqual(draft.pendingPreview, "Мой код")
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe(nil, now: start.advanced(by: .seconds(2))))
+        XCTAssertEqual(draft.confirmed, "Мой код")
+    }
+
+    func testResumeAfterAnUnambiguousShiftWithoutReplayingWords() {
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe("раз два"))
+        draft.completeWrite(.confirmed)
+        XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe("ноль раз два."))
+        XCTAssertFalse(draft.observe("ноль раз два. Три"))
+        XCTAssertTrue(draft.observe("ноль раз два. Три четыре"))
+        XCTAssertEqual(draft.pendingPreview, "раз два Три")
+        draft.completeWrite(.confirmed)
+        XCTAssertTrue(draft.observe("ноль раз два. Три четыре пять"))
+        XCTAssertEqual(draft.pendingPreview, "раз два Три четыре")
+        XCTAssertEqual(draft.lastNonempty, "ноль раз два. Три четыре пять")
+    }
+
+    func testUnrelatedOrAmbiguousReplacementNeverSplicesTailsOrGraphemes() {
+        for (first, correction, growth) in [
+            ("раз два", "всё изменилось", "всё изменилось и готово"),
+            ("раз два", "ноль раз два раз два", "ноль раз два раз два три"),
+            ("е", "е\u{308}", "ёлка растёт"),
+            ("👩", "👩🏻‍💻", "👩🏻‍💻 пишет")
         ] {
             var draft = DictationDraft()
-            XCTAssertTrue(draft.observe(first, preview: first))
+            XCTAssertTrue(draft.observe(first))
             draft.completeWrite(.confirmed)
-            XCTAssertFalse(draft.observe(correction, preview: correction))
-            XCTAssertTrue(draft.observe(growth, preview: growth))
-            XCTAssertEqual(draft.pendingPreview, expected)
-            draft.completeWrite(.confirmed)
-            XCTAssertEqual(draft.confirmed, expected)
+            if draft.confirmed != first {
+                XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+                draft.completeWrite(.confirmed)
+            }
+            XCTAssertFalse(draft.observe(correction))
+            XCTAssertFalse(draft.observe(growth))
+            XCTAssertFalse(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+            XCTAssertNil(draft.pendingPreview)
+            XCTAssertEqual(draft.confirmed, first)
             XCTAssertEqual(draft.lastNonempty, growth)
+            XCTAssertFalse(draft.interrupted)
         }
     }
 
-    func testSpokenCommandRetractionDoesNotHideTheNextLine() {
-        var draft = DictationDraft()
-        let partial = "Привет, мир! Новая ст"
-        XCTAssertTrue(draft.observe(partial, preview: partial))
-        draft.completeWrite(.confirmed)
-        let line = "Привет, мир!\n"
-        XCTAssertFalse(draft.observe(line, preview: DictationDestination.webPreview(line)))
-        for tail in ["Сегодня", "Сегодня хорошая погода."] {
-            let words = line + tail
-            XCTAssertTrue(draft.observe(words, preview: DictationDestination.webPreview(words)))
+    func testSpokenCommandHidesOnlySpeculativeWordsAndResumesOnNextLine() {
+        for web in [true, false] {
+            var draft = DictationDraft()
+            func update(_ words: String) -> Bool {
+                let prefix = DictationFormatting.previewPrefix(words, language: "ru")
+                return draft.observe(words, preview: web ? DictationDestination.webPreview(prefix) : prefix)
+            }
+            let first = "Привет, мир!"
+            XCTAssertTrue(update(first + " Новая"))
+            XCTAssertEqual(draft.pendingPreview, "Привет")
             draft.completeWrite(.confirmed)
-            XCTAssertEqual(draft.confirmed, partial + " " + tail)
-            XCTAssertEqual(draft.lastNonempty, words)
+            XCTAssertFalse(update(first + " Новая ст"))
+            XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+            draft.completeWrite(.confirmed)
+            XCTAssertEqual(draft.confirmed, first)
+            XCTAssertEqual(draft.lastNonempty, first + " Новая ст")
+            XCTAssertFalse(update(first + "\n"))
+            XCTAssertFalse(update(first + "\nСегодня"))
+            XCTAssertTrue(update(first + "\nСегодня хорошая погода."))
+            draft.completeWrite(.confirmed)
+            XCTAssertEqual(draft.confirmed, first + (web ? " " : "\n") + "Сегодня")
+            XCTAssertEqual(draft.lastNonempty, first + "\nСегодня хорошая погода.")
         }
+    }
+
+    func testUnspacedScriptAdvancesAcrossWholeGraphemes() {
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe("你"))
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe("你好"))
+        XCTAssertTrue(draft.observe("你好世界"))
+        XCTAssertEqual(draft.pendingPreview, "你好")
     }
 
     func testWebPreviewAdvancesOnlyAfterAcknowledgement() {
         for skip in [DictationDestination.PreviewResult.skippedForSelection, .skippedForModifiers] {
             var draft = DictationDraft()
-            XCTAssertTrue(draft.observe("Кот", preview: "Кот"))
+            XCTAssertTrue(draft.observe("Код", preview: "Код"))
             draft.completeWrite(.confirmed)
-            XCTAssertTrue(draft.observe("Код готов", preview: "Код готов"))
-            XCTAssertEqual(draft.pendingPreview, "Кот готов")
+            XCTAssertFalse(draft.observe("Код готов", preview: "Код готов"))
+            XCTAssertTrue(draft.observe("Код готов сейчас", preview: "Код готов сейчас"))
+            XCTAssertEqual(draft.pendingPreview, "Код готов")
             XCTAssertFalse(draft.observe("ещё", preview: "ещё"))
-            XCTAssertEqual(draft.confirmed, "Кот")
+            XCTAssertEqual(draft.confirmed, "Код")
             draft.completeWrite(skip)
             XCTAssertNil(draft.pendingPreview)
             XCTAssertFalse(draft.interrupted)
-            XCTAssertTrue(draft.observe("Код готов сейчас", preview: "Код готов сейчас"))
-            XCTAssertEqual(draft.pendingPreview, "Кот готов сейчас")
+            XCTAssertTrue(draft.observe("Код готов сейчас!", preview: "Код готов сейчас!"))
+            XCTAssertEqual(draft.pendingPreview, "Код готов сейчас")
             draft.completeWrite(.interrupted)
             XCTAssertTrue(draft.interrupted)
             XCTAssertNil(draft.pendingPreview)
-            XCTAssertEqual(draft.confirmed, "Кот")
-            XCTAssertFalse(draft.observe("Код готов сейчас!", preview: "Код готов сейчас!"))
+            XCTAssertEqual(draft.confirmed, "Код")
+            XCTAssertFalse(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+            XCTAssertFalse(draft.observe("Код готов сейчас!"))
         }
     }
 
@@ -103,13 +203,32 @@ final class DictationDraftTests: XCTestCase {
         let lines = "Первая строка\nВторая строка"
         XCTAssertTrue(draft.observe(flat))
         draft.completeWrite(true)
+        XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+        draft.completeWrite(true)
         XCTAssertFalse(draft.observe(lines, preview: DictationDestination.webPreview(lines)))
         XCTAssertEqual(draft.confirmed, flat)
         XCTAssertEqual(draft.lastNonempty, lines)
-        XCTAssertTrue(draft.observe(lines + "!", preview: flat + "!"))
+        XCTAssertFalse(draft.observe(lines + "!", preview: flat + "!"))
+        XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
         draft.completeWrite(true)
         XCTAssertEqual(draft.confirmed, flat + "!")
         XCTAssertEqual(draft.lastNonempty, lines + "!")
+    }
+
+    func testModifierReleaseResumesPendingWordWithoutMoreSpeech() {
+        let start = ContinuousClock.now
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe("Мой", now: start))
+        draft.completeWrite(.confirmed)
+        XCTAssertFalse(draft.observe("Мой код", now: start))
+        XCTAssertFalse(draft.observe(nil, modifiersHeld: true, now: start.advanced(by: .milliseconds(700))))
+        XCTAssertTrue(draft.observe(nil, now: start.advanced(by: .milliseconds(800))))
+        XCTAssertEqual(draft.pendingPreview, "Мой код")
+        draft.completeWrite(.skippedForModifiers)
+        XCTAssertTrue(draft.observe(nil, now: start.advanced(by: .seconds(2))))
+        draft.completeWrite(.confirmed)
+        XCTAssertEqual(draft.confirmed, "Мой код")
+        XCTAssertFalse(draft.observe(nil, now: start.advanced(by: .seconds(3))))
     }
 
     func testShortcutSkipsPreviewWithoutAbandoningFinalInsertion() {
@@ -117,12 +236,14 @@ final class DictationDraftTests: XCTestCase {
         XCTAssertTrue(draft.observe("Привет"))
         draft.completeWrite(true)
         XCTAssertFalse(draft.observe("Привет, мир", modifiersHeld: true))
+        XCTAssertFalse(draft.observe(nil, modifiersHeld: true, now: .now.advanced(by: .seconds(1))))
         XCTAssertEqual(draft.confirmed, "Привет")
         XCTAssertEqual(draft.lastNonempty, "Привет, мир")
         XCTAssertFalse(draft.interrupted)
         XCTAssertTrue(draft.observe("Привет, мир!"))
         draft.completeWrite(true)
-        XCTAssertEqual(draft.confirmed, "Привет, мир!")
+        XCTAssertEqual(draft.confirmed, "Привет, мир")
+        XCTAssertEqual(draft.lastNonempty, "Привет, мир!")
     }
 
     @MainActor func testShortcutAfterObservationPreservesFinalEligibilityOnlyBeforeWrite() async {
@@ -131,8 +252,11 @@ final class DictationDraftTests: XCTestCase {
             if !previous.isEmpty {
                 XCTAssertTrue(draft.observe(previous))
                 draft.completeWrite(.confirmed)
+                XCTAssertFalse(draft.observe("Привет, мир", modifiersHeld: false))
+                XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+            } else {
+                XCTAssertTrue(draft.observe("Привет, мир", modifiersHeld: false))
             }
-            XCTAssertTrue(draft.observe("Привет, мир", modifiersHeld: false))
             var waits = 0
             let result = await DictationDestination.attemptPreview(
                 modifiersHeld: { true }, sessionActive: { true }, ownsDraft: { true },
@@ -155,11 +279,14 @@ final class DictationDraftTests: XCTestCase {
         XCTAssertFalse(draft.observe(""))
         XCTAssertTrue(draft.observe("утро"))
         draft.completeWrite(true)
+        XCTAssertFalse(draft.observe("утро за городом"))
         XCTAssertFalse(draft.observe(""))
+        XCTAssertFalse(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
         XCTAssertEqual(draft.confirmed, "утро")
-        XCTAssertEqual(draft.lastNonempty, "утро")
+        XCTAssertEqual(draft.lastNonempty, "утро за городом")
         XCTAssertFalse(draft.observe("утро"))
-        XCTAssertTrue(draft.observe("утро в городе"))
+        XCTAssertFalse(draft.observe("утро в городе"))
+        XCTAssertTrue(draft.observe("утро в городе сегодня"))
         XCTAssertEqual(draft.confirmed, "утро")
         draft.completeWrite(true)
         XCTAssertEqual(draft.confirmed, "утро в городе")
@@ -171,13 +298,14 @@ final class DictationDraftTests: XCTestCase {
             if !firstWrite {
                 XCTAssertTrue(draft.observe("мир"))
                 draft.completeWrite(true)
+                XCTAssertFalse(draft.observe("мир встречает"))
             }
-            XCTAssertTrue(draft.observe("мир встречает"))
+            XCTAssertTrue(draft.observe("мир встречает утро"))
             draft.completeWrite(false)
             XCTAssertTrue(draft.interrupted)
-            XCTAssertFalse(draft.observe("мир встречает утро"))
+            XCTAssertFalse(draft.observe("мир встречает утро!"))
             XCTAssertEqual(draft.confirmed, firstWrite ? "" : "мир")
-            XCTAssertEqual(draft.lastNonempty, "мир встречает")
+            XCTAssertEqual(draft.lastNonempty, "мир встречает утро")
         }
     }
 
@@ -185,7 +313,7 @@ final class DictationDraftTests: XCTestCase {
         var draft = DictationDraft()
         XCTAssertTrue(draft.observe("ё"))
         draft.completeWrite(true)
-        XCTAssertTrue(draft.observe("е\u{308}"))
+        XCTAssertFalse(draft.observe("е\u{308}"))
         XCTAssertEqual(draft.confirmed.utf16.count, 1)
         XCTAssertEqual(draft.lastNonempty.utf16.count, 2)
     }
@@ -211,6 +339,8 @@ final class DictationDraftTests: XCTestCase {
                                      caret: CFRange(location: start, length: 0)))
         var draft = DictationDraft()
         XCTAssertTrue(draft.observe(final, preview: flat))
+        draft.completeWrite(true)
+        XCTAssertTrue(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
         draft.completeWrite(true)
         XCTAssertEqual(draft.lastNonempty, final)
         XCTAssertEqual(draft.confirmed, "Привет, мир! Сегодня хорошая погода.")

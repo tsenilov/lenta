@@ -15,34 +15,84 @@ struct DictationFormatting {
         "question mark": "?", "exclamation mark": "!", "exclamation point": "!"
     ]
     private static let literalBefore: Set<String> = [
-        "это", "эта", "та", "вот", "нужна", "нужен", "нужно", "здесь", "где", "стоит", "ставится",
+        "эта", "та", "вот", "нужна", "нужен", "нужно", "где", "стоит", "ставится",
         "слово", "слова", "знак", "символ", "команда", "моя", "наша", "его", "её", "есть",
-        "a", "an", "the", "this", "that", "my", "your", "each", "every", "word", "symbol", "called",
+        "или", "появилась", "появился",
+        "a", "an", "the", "my", "your", "each", "every", "word", "symbol", "called",
         "same", "during"
+    ]
+    // “Это точка” introduces a noun, but “проверь это” can end a clause.
+    private static let ambiguousBefore: Set<String> = ["это", "здесь", "this", "that"]
+    private static let literalIntroducers: Set<String> = [
+        "что", "вот", "где", "разве", "ведь", "не", "а", "и", "но", "ли", "почему", "зачем", "если", "теперь",
+        "is", "was", "during", "in", "for", "of",
+        "at", "over", "within", "from", "before", "after", "throughout"
     ]
     private static let periodModifiers: Set<String> = [
         "time", "trial", "grace", "long", "short", "first", "second", "last"
     ]
     private static let literalAfter: Set<String> = [
         "зрения", "доступа", "опоры", "отсчёта", "отсчета", "кипения", "назначения", "входа",
-        "выхода", "продаж", "сборки", "невозврата", "таблицы", "текста", "кода", "начинается",
+        "выхода", "продаж", "сборки", "невозврата", "пересечения", "таблицы", "текста", "кода", "начинается",
         "ставится", "нужна", "обозначает", "of", "in", "for", "is", "was", "between", "before"
     ]
     private static let punctuation = CharacterSet(charactersIn: ".,!?;:…")
     private let commands: [String: String]
-    private var pending = [DictationWord]()
+    private var pending: [(word: DictationWord, key: String)] = []
     private var output = ""
     private var previous = ""
+    private var literalContext = false
     private var capitalizeNext = false
 
     init(language: String) {
-        commands = language == "ru" ? Self.russian : language == "en" ? Self.english : [:]
+        commands = Self.commands(for: language)
+    }
+
+    private static func commands(for language: String) -> [String: String] {
+        language == "ru" ? russian : language == "en" ? english : [:]
+    }
+
+    private static func key(_ text: String) -> String {
+        text.trimmingCharacters(in: punctuation).lowercased()
+    }
+
+    /// Delay just the unfinished two-word command in the live draft. The
+    /// final transcript always uses rendered, including any literal words.
+    static func previewPrefix(_ text: String, language: String) -> String {
+        let commands = commands(for: language)
+        guard !commands.isEmpty else { return text }
+        var prefix = text[...]
+        func popWord() -> String {
+            while prefix.last?.isWhitespace == true { prefix.removeLast() }
+            let start = prefix.lastIndex(where: \.isWhitespace).map { prefix.index(after: $0) } ?? prefix.startIndex
+            let word = String(prefix[start...])
+            prefix = prefix[..<start]
+            return key(word)
+        }
+        let last = popWord()
+        guard !last.isEmpty else { return text }
+        let start = last + " "
+        if !commands.keys.contains(where: { $0.hasPrefix(start) }) {
+            let partial = popWord() + " " + last
+            guard commands[partial] == nil, commands.keys.contains(where: { $0.hasPrefix(partial) }) else {
+                return text
+            }
+        }
+        while prefix.last?.isWhitespace == true { prefix.removeLast() }
+        return String(prefix)
     }
 
     mutating func append(_ word: DictationWord) {
         guard !word.text.isEmpty else { return }
         guard !commands.isEmpty else { word.append(to: &output); return }
-        pending.append(word)
+        let key = Self.key(word.text)
+        // A separate punctuation token belongs to the preceding word. It
+        // must not use up the lookahead or split a two-word command.
+        if key.isEmpty, let last = pending.last?.word {
+            pending[pending.count - 1].word = DictationWord(text: last.text + word.text, join: last.join)
+            return
+        }
+        pending.append((word, key))
         if pending.count >= 3 { consume() }
     }
 
@@ -52,34 +102,40 @@ struct DictationFormatting {
         return copy.output
     }
 
-    private func key(_ offset: Int) -> String {
-        guard offset < pending.count else { return "" }
-        return pending[offset].text.trimmingCharacters(in: Self.punctuation).lowercased()
-    }
-
     private mutating func consume() {
-        let first = key(0)
-        let pair = first + " " + key(1)
+        let first = pending[0].key
+        let pair = first + " " + (pending.count > 1 ? pending[1].key : "")
         let count = commands[pair] == nil ? 1 : 2
-        let next = key(count)
+        let next = pending.count > count ? pending[count].key : ""
         // Do not turn the subject of a sentence or a common noun phrase into
         // punctuation. TinyASR can attach automatic punctuation to either word.
         if let command = commands[count == 2 ? pair : first],
-           pending[0].join != true, (count == 1 || pending[1].join != true),
+           pending[0].word.join != true, (count == 1 || pending[1].word.join != true),
+           (pending.count == count || pending[count].word.join != true),
            (!output.isEmpty || next.isEmpty),
            !(first == "period" && Self.periodModifiers.contains(previous)),
-           !Self.literalBefore.contains(previous), !Self.literalAfter.contains(next) {
+           !(first == "точка" && next == "с" && pending.count > 2 && pending[2].key == "запятой"),
+           !literalContext, !Self.literalAfter.contains(next) {
             if command.hasPrefix("\n") {
                 if output.last == "," { output.removeLast() }
-            } else if let last = output.last, ".,!?;:…".contains(last) {
-                output.removeLast()
+            } else {
+                while let last = output.last, ".,!?;:…".contains(last) {
+                    output.removeLast()
+                }
             }
             output += command
             capitalizeNext = [".", "!", "?", "\n", "\n\n"].contains(command)
             previous = ""
+            literalContext = false
             pending.removeFirst(count)
         } else {
-            var word = pending.removeFirst()
+            var word = pending.removeFirst().word
+            // “Где вопросительный знак” names it. “Ты где” ends a question.
+            let endsQuestion = first == "где" && (previous == "ты" || previous == "вы")
+            literalContext = (Self.literalBefore.contains(first) && !endsQuestion) ||
+                (Self.ambiguousBefore.contains(first) &&
+                 (previous.isEmpty || Self.literalIntroducers.contains(previous) ||
+                  output.last.map { ".,!?;:…".contains($0) } == true))
             if capitalizeNext, let initial = word.text.first, initial.isLowercase,
                !word.text.dropFirst().contains(where: { $0.isUppercase }) {
                 word = DictationWord(text: initial.uppercased() + String(word.text.dropFirst()), join: word.join)
