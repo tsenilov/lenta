@@ -1,4 +1,5 @@
 import AppKit
+import os
 import XCTest
 import LentaCore
 @testable import Lenta
@@ -333,6 +334,48 @@ final class SearchLayoutTests: XCTestCase {
             XCTAssertFalse(model.searching)
             XCTAssertEqual(model.clips.map(\.id), favoritesOnly ? [ids[0]] : Array(ids.reversed()))
         }
+    }
+
+    @MainActor func testDomainRuleExpiringDuringScanRetriesBeforeCompletion() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: home) }
+        let model = AppModel(testDirectory: home, pasteboard: board, deviceID: "expiry", updateChannelEnabled: false)
+        let start = Date()
+        let survivor = UUID()
+        // Reach the background search threshold with two matching links.
+        for index in 0..<256 {
+            let id = index == 1 ? survivor : UUID()
+            let host = index < 2 ? "example.org" : "other.example"
+            let content = ClipContent(kind: .link, text: "https://\(host)/\(index)", source: "Browser",
+                deviceName: "Mac", copiedAt: index == 0 ? start.addingTimeInterval(-86400 + 10) : start,
+                fingerprint: id.uuidString)
+            XCTAssertTrue(model.change(.insert(content), clip: id))
+        }
+
+        // Advance past the first link's deadline between the worker taking
+        // its snapshot and the main actor accepting the results.
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        model.searchNow = {
+            reads.withLock { count in
+                count += 1
+                return count == 1 ? start : start.addingTimeInterval(20)
+            }
+        }
+        var filter = ClipFilter()
+        filter.period = .day
+        var rule = SmartCollection(name: "Today", query: "", filter: filter)
+        rule.conditions.domains = "example.org"
+        try model.saveRule(rule)
+        XCTAssertTrue(model.searching)
+        let finished = expectation(description: "First completed result excludes the expired link")
+        let observation = model.$searching.sink { if !$0 { finished.fulfill() } }
+        await fulfillment(of: [finished], timeout: 5)
+        observation.cancel()
+        XCTAssertFalse(model.searching)
+        XCTAssertEqual(model.clips.map(\.id), [survivor])
+        XCTAssertEqual(reads.withLock { $0 }, 4) // Two scans, each checked again at completion.
+        await model.prepareForTermination()
     }
 
     func testRuleValidityTracksOnlyFutureExpirationsAndRejectsClockRollback() throws {

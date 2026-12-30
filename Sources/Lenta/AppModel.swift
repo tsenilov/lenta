@@ -524,6 +524,7 @@ import UniformTypeIdentifiers
     // afterwards so an identical query in a different collection stays correct.
     private var backgroundRule: SmartFilter?
     private var ruleValidity: ClosedRange<Date>?
+    var searchNow: @Sendable () -> Date = { Date() }
     private var imagesIndexedDuringSearch = Set<UUID>()
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
@@ -659,12 +660,12 @@ import UniformTypeIdentifiers
             return
         }
         if !searching { searching = true }
-        searchTask = Task.detached(priority: .userInitiated) { [weak self] in
+        searchTask = Task.detached(priority: .userInitiated) { [weak self, searchNow] in
             do { try await Task.sleep(nanoseconds: 75_000_000) } catch { return }
             guard let inputs = await self?.searchInputs(generation: generation) else { return }
             do {
                 var index = inputs.index
-                let now = Date()
+                let now = searchNow()
                 var validity: ClosedRange<Date>?
                 func collect(_ text: TextSearch) throws -> [Clip] {
                     if text.query.isEmpty, text.ruleQuery.isEmpty, let saved = inputs.saved {
@@ -752,7 +753,7 @@ import UniformTypeIdentifiers
         cachedSearch = nil
         // A wake or timer tick can arrive while a snapshot is still being
         // filtered. Do not mark an expired snapshot as the completed search.
-        let expired = !screenAsleep && validity?.contains(Date()) == false
+        let expired = !screenAsleep && validity?.contains(searchNow()) == false
         if expired || snapshotRevision != revision || ((temporary != filter || filter.period != .all) && alternative == nil &&
             currentTextSearch.alternate() != nil && !matches.contains(where: { filter.matches($0) })) {
             refreshTextSearch(historyChanged: true)
