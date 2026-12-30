@@ -106,6 +106,35 @@ final class DictationDraftTests: XCTestCase {
         }
     }
 
+    func testCompleteFlatPreviewStillNeedsItsParagraphBreakAtCommit() throws {
+        typealias Destination = DictationDestination
+        let final = "Привет, мир!\nСегодня хорошая погода."
+        let flat = Destination.webPreview(final)
+        let prefix = "До [", suffix = "] После"
+        let value = prefix + flat + suffix
+        let start = prefix.utf16.count
+        let context = try XCTUnwrap(Destination.DraftContext(value: prefix + suffix,
+                                     caret: CFRange(location: start, length: 0)))
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe(final, preview: flat))
+        draft.completeWrite(true)
+        XCTAssertEqual(draft.lastNonempty, final)
+        XCTAssertEqual(draft.confirmed, "Привет, мир! Сегодня хорошая погода.")
+        let caret = CFRange(location: start + flat.utf16.count, length: 0)
+        XCTAssertTrue(context.owns(draft.confirmed, value: value, caret: caret))
+        XCTAssertFalse(context.owns(draft.confirmed, value: value,
+                                    caret: CFRange(location: 0, length: value.utf16.count)))
+        let text = try XCTUnwrap(Destination.finalWebText(final, role: kAXTextAreaRole))
+        let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: draft.confirmed,
+                                                      text: text, value: value, web: true))
+        XCTAssertEqual(edit.removed, "! Сегодня хорошая погода.")
+        XCTAssertEqual(edit.inserted, "!\nСегодня хорошая погода.")
+        let updated = Destination.replacing(edit.context.range(for: edit.removed), in: value,
+                                            with: edit.inserted, expectedSelection: edit.removed)
+        XCTAssertEqual(updated, prefix + final + suffix)
+        XCTAssertTrue(edit.context.matches(edit.inserted, value: updated))
+    }
+
     func testSingleLineWebCommitKeepsWordsWithoutSendingLineBreaks() throws {
         let phrase = "Привет, мир!\n\nСегодня хорошая погода."
         let visible = try XCTUnwrap(DictationDestination.finalWebText(phrase, role: kAXTextFieldRole))
