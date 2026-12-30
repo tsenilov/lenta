@@ -8,32 +8,21 @@ final class ClipboardSourceGateTests: XCTestCase {
     private var gate = ClipboardSourceGate()
     private var lastChange = 0
 
-    @MainActor func testIdleSamplingRefreshesAtDeadlineAndAfterActivation() throws {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.isActive, let id = app.bundleIdentifier else {
-            throw XCTSkip("Needs an active foreground application")
-        }
-        let start = ContinuousClock.now
-        var reads = 0
-        func read() -> NSRunningApplication? { reads += 1; return app }
-        gate.sampleIdle(now: start, foreground: read)
-        gate.sampleIdle(now: start.advanced(by: .seconds(3)), foreground: read)
-        XCTAssertEqual(reads, 1)
-        gate.sampleIdle(now: start.advanced(by: .seconds(4)), foreground: read)
-        XCTAssertEqual(reads, 2)
+    func testEveryIdleSampleReplacesThePreviousSource() {
+        gate.sampleIdle(allowed)
+        gate.sampleIdle(excluded)
+        XCTAssertFalse(poll(1, allowed))
+        gate.sampleIdle(allowed)
         gate.applicationActivated()
-        XCTAssertFalse(poll(1, id))
-        gate.sampleIdle(now: start.advanced(by: .seconds(5)), foreground: read)
-        XCTAssertEqual(reads, 3)
-        XCTAssertFalse(poll(2, excluded))
-        gate.sampleIdle(now: start.advanced(by: .milliseconds(5100)), foreground: read)
-        XCTAssertEqual(reads, 4)
-        XCTAssertTrue(poll(3, id))
+        XCTAssertFalse(poll(2, allowed))
+        gate.sampleIdle(allowed)
+        XCTAssertTrue(poll(3, allowed))
+        XCTAssertEqual(gate.idleReads, 4)
     }
 
     func testMissingForegroundNeverEstablishesAnIdleBaseline() {
-        var reads = 0
-        for _ in 0..<4 { gate.sampleIdle { reads += 1; return nil } }
-        XCTAssertEqual(reads, 4)
+        gate.sampleIdle(allowed)
+        gate.sampleIdle(nil)
         XCTAssertFalse(poll(1, allowed))
         XCTAssertFalse(poll(1, allowed))
     }

@@ -1647,7 +1647,7 @@ import UniformTypeIdentifiers
             // Keep the foreground sample required by exclusions, without
             // creating a capture task or reading clipboard contents.
             if !paused, !excludedApps.isEmpty, !captureInProgress, !archiveBusy {
-                captureSource.sampleIdle { NSWorkspace.shared.frontmostApplication }
+                captureSource.sampleIdle(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
             }
             return
         }
@@ -4196,25 +4196,15 @@ struct ClipboardSourceGate {
 
     private var previousForeground: String?
 
-    // Only skip redundant lookups on an unchanged clipboard. A changed
-    // pasteboard always goes through captureAsync's live source check.
-    private var sampledApplication: NSRunningApplication?
+    // A window switch can precede its activation notification. Sample the
+    // current source directly, including nil, so stale identities cannot persist.
     private(set) var idleReads = 0
-    private var sampledAt: ContinuousClock.Instant?
-    mutating func sampleIdle(now: ContinuousClock.Instant = .now,
-                             foreground: () -> NSRunningApplication?) {
-        if let sampledAt, now - sampledAt < .seconds(4),
-           let app = sampledApplication, !app.isTerminated, app.isActive { return }
+    mutating func sampleIdle(_ foreground: String?) {
         idleReads &+= 1
-        let current = foreground()
-        previousForeground = current?.bundleIdentifier
-        sampledApplication = previousForeground?.isEmpty == false ? current : nil
-        sampledAt = now
+        previousForeground = foreground
     }
 
     mutating func applicationActivated() {
-        sampledApplication = nil
-        sampledAt = nil
         previousForeground = nil
     }
 
@@ -4227,11 +4217,7 @@ struct ClipboardSourceGate {
                                 foreground: String?, excludedApps: String) -> Bool {
         // A live read supersedes any idle sample, including when a source
         // switch was observed here before its workspace notification.
-        defer {
-            sampledApplication = nil
-            sampledAt = nil
-            previousForeground = foreground
-        }
+        defer { previousForeground = foreground }
         guard changeCount != lastChange else { return false }
         // Consume even rejected changes so a later focus switch cannot revive them.
         lastChange = changeCount

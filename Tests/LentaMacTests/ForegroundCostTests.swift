@@ -53,8 +53,8 @@ import XCTest
             ("frontmost", { counter in workspace.frontmostApplication != nil && Self.recordCall(&counter) }),
             ("frontmost_bundle", { counter in workspace.frontmostApplication?.bundleIdentifier != nil && Self.recordCall(&counter) }),
             ("cached_flags", { counter in !app.isTerminated && app.isActive && Self.recordCall(&counter) }),
-            ("cached_gate", { counter in
-                gate.sampleIdle { workspace.frontmostApplication }
+            ("source_gate", { counter in
+                gate.sampleIdle(workspace.frontmostApplication?.bundleIdentifier)
                 return Self.recordCall(&counter)
             })
         ]
@@ -68,10 +68,11 @@ import XCTest
             for offset in probes.indices {
                 let probe = probes[(round + offset) % probes.count]
                 gate = ClipboardSourceGate()
-                gate.sampleIdle { workspace.frontmostApplication }
+                gate.sampleIdle(workspace.frontmostApplication?.bundleIdentifier)
                 guard let before = batch(calls, control),
                       let raw = batch(calls, probe.run),
-                      let after = batch(calls, control), gate.idleReads == 1 else {
+                      let after = batch(calls, control),
+                      gate.idleReads == (probe.name == "source_gate" ? calls + 1 : 1) else {
                     XCTFail("Incomplete batch, unstable sample, unexpected read count or unavailable CPU clock. Discard this run.")
                     return
                 }
