@@ -523,6 +523,7 @@ import UniformTypeIdentifiers
     // A cached text index is independent of collection rules. Filter its results
     // afterwards so an identical query in a different collection stays correct.
     private var backgroundRule: SmartFilter?
+    private var ruleValidity: ClosedRange<Date>?
     private var imagesIndexedDuringSearch = Set<UUID>()
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
@@ -576,15 +577,28 @@ import UniformTypeIdentifiers
 
     // Domain-only rules can reject records before sorting a cold history.
     // These results must never populate the index keyed only by text.
-    nonisolated static func matchingRule(_ input: HistorySearchIndex.Input, rule: SmartFilter, now: Date) throws -> [Clip] {
+    nonisolated static func matchingRule(_ input: HistorySearchIndex.Input, rule: SmartFilter,
+                                         now: Date) throws -> (clips: [Clip], validity: ClosedRange<Date>) {
+        // With no text query, advancing time can only remove matches, even
+        // for "any" rules. An already expired match survives on another
+        // condition. Going back before the scan must invalidate the result.
+        let duration = Double(rule.period.rawValue) * 86400
+        var through = Date.distantFuture
         func matches(_ clip: Clip) throws -> Bool {
             try Task.checkCancellation()
-            return rule.matches(clip, now: now)
+            guard rule.matches(clip, now: now) else { return false }
+            if duration > 0, let copied = clip.content?.value.copiedAt {
+                let expiry = copied.addingTimeInterval(duration)
+                if expiry >= now { through = min(through, expiry) }
+            }
+            return true
         }
+        let clips: [Clip]
         switch input {
-        case .cold(let replica): return try replica.visible(matching: matches)
-        case .ordered(let records): return try records.filter(matches)
+        case .cold(let replica): clips = try replica.visible(matching: matches)
+        case .ordered(let records): clips = try records.filter(matches)
         }
+        return (clips, now...max(now, through))
     }
 
     private var currentTextSearch: TextSearch {
@@ -634,6 +648,7 @@ import UniformTypeIdentifiers
         let generation = UUID()
         searchGeneration = generation
         backgroundRule = background ? rule : nil
+        ruleValidity = nil
         if !historyChanged || !background {
             textMatches = nil
             alternateMatches = nil
@@ -650,9 +665,12 @@ import UniformTypeIdentifiers
             do {
                 var index = inputs.index
                 let now = Date()
+                var validity: ClosedRange<Date>?
                 func collect(_ text: TextSearch) throws -> [Clip] {
                     if text.query.isEmpty, text.ruleQuery.isEmpty, let saved = inputs.saved {
-                        return try AppModel.matchingRule(inputs.records, rule: saved, now: now)
+                        let result = try AppModel.matchingRule(inputs.records, rule: saved, now: now)
+                        validity = result.validity
+                        return result.clips
                     }
                     let scope: ((Clip) -> Bool)?
                     if let sectionScope = inputs.sectionScope {
@@ -675,7 +693,8 @@ import UniformTypeIdentifiers
                     alternative = try collect(alternate)
                 }
                 try Task.checkCancellation()
-                await self?.finishTextSearch(matches, alternative: alternative, generation: generation, temporary: inputs.temporary,
+                await self?.finishTextSearch(matches, alternative: alternative, validity: validity, generation: generation,
+                                             temporary: inputs.temporary,
                                              snapshotRevision: inputs.revision, index: index, indexScope: inputs.indexScope)
             } catch { return }
         }
@@ -712,9 +731,11 @@ import UniformTypeIdentifiers
                             saved: backgroundRule, temporary: filter, sectionScope: sectionSearch, indexScope: indexScope)
     }
 
-    private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, generation: UUID, temporary: ClipFilter,
+    private func finishTextSearch(_ matches: [Clip], alternative: [Clip]?, validity: ClosedRange<Date>?,
+                                  generation: UUID, temporary: ClipFilter,
                                   snapshotRevision: Int, index: HistorySearchIndex, indexScope: QuickSearch.Scope?) {
         guard searchGeneration == generation else { return }
+        ruleValidity = validity
         textMatches = matches
         alternateMatches = alternative
         // A touched card may have moved. Never insert into the old order
@@ -2159,8 +2180,10 @@ import UniformTypeIdentifiers
 
     func refreshTimedSearch() {
         guard !screenAsleep, hasTimeFilter else { return }
+        let ruleUnchanged = ruleValidity?.contains(Date()) == true
+        if ruleUnchanged, filter.period == .all { return }
         cachedSearch = nil
-        if backgroundRule != nil { refreshTextSearch(historyChanged: true) }
+        if backgroundRule != nil && !ruleUnchanged { refreshTextSearch(historyChanged: true) }
         else { refreshMissingAlternative() }
         // Expiration can remove an unselected row without changing focus or marks.
         if !searching { objectWillChange.send() }

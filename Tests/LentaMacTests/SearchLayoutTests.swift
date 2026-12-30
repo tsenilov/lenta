@@ -235,9 +235,14 @@ final class SearchLayoutTests: XCTestCase {
             XCTAssertFalse(model.searching)
         }
         model.setDisplaySleeping(false)
-        XCTAssertTrue(model.searching)
-        for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.searching)
+        model.refreshTimedSearch()
+        XCTAssertFalse(model.searching)
+        model.filter.period = .day
+        model.refreshTimedSearch()
+        XCTAssertFalse(model.searching)
+        XCTAssertTrue(model.clips.isEmpty)
+        model.filter.period = .all
         XCTAssertEqual(Set(model.clips.map(\.id)), expected[1])
         XCTAssertNil(model.layoutAlternative)
         XCTAssertEqual(model.effectiveSearchQuery, "")
@@ -248,6 +253,28 @@ final class SearchLayoutTests: XCTestCase {
         for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.searching)
         XCTAssertEqual(Set(model.clips.map(\.id)), expected[0])
+
+        // An insertion invalidates the previously distant expiry. If that
+        // new link expires during display sleep, wake must rebuild the rule.
+        let id = UUID()
+        let deadline = Date().addingTimeInterval(2)
+        let url = "https://first.example/short"
+        let content = ClipContent(kind: .link, text: url, source: "Browser", deviceName: "Mac",
+            copiedAt: deadline.addingTimeInterval(-7 * 86400), fingerprint: id.uuidString,
+            representations: ["public.url": Data(url.utf8)])
+        XCTAssertTrue(model.change(.insert(content), clip: id))
+        for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(Set(model.clips.map(\.id)), expected[0].union([id]))
+        model.setDisplaySleeping(true)
+        try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.05))
+        model.refreshTimedSearch()
+        XCTAssertFalse(model.searching)
+        model.setDisplaySleeping(false)
+        XCTAssertTrue(model.searching)
+        for _ in 0..<500 where model.searching { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(model.searching)
+        XCTAssertEqual(Set(model.clips.map(\.id)), expected[0])
+        await model.prepareForTermination()
     }
 
     @MainActor func testOutOfScopeLiteralDoesNotHideConvertedResults() async throws {
@@ -308,6 +335,40 @@ final class SearchLayoutTests: XCTestCase {
         }
     }
 
+    func testRuleValidityTracksOnlyFutureExpirationsAndRejectsClockRollback() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var filter = ClipFilter()
+        filter.period = .day
+        var rule = SmartCollection(name: "Recent", query: "", filter: filter)
+        rule.conditions.domains = "example.org"
+        var replica = Replica(device: "memory")
+        for (domain, seconds) in [("example.org", -70), ("other.example", 2),
+                                  ("example.org", 30), ("example.org", 20)] {
+            let url = "https://" + domain + "/" + String(seconds)
+            let content = ClipContent(kind: .link, text: url, source: "Browser", deviceName: "Mac",
+                copiedAt: now.addingTimeInterval(Double(seconds) - 86400), fingerprint: url,
+                representations: ["public.url": Data(url.utf8)])
+            replica.make(.insert(content), clipID: UUID())
+        }
+        for input in [HistorySearchIndex.Input.cold(replica), .ordered(replica.visible)] {
+            rule.conditions.any = false
+            let initial = try AppModel.matchingRule(input, rule: rule.smartFilter, now: now)
+            XCTAssertEqual(initial.clips.count, 2)
+            XCTAssertEqual(initial.validity, now...now.addingTimeInterval(20))
+            XCTAssertFalse(initial.validity.contains(now.addingTimeInterval(-1)))
+            let later = try AppModel.matchingRule(input, rule: rule.smartFilter, now: now.addingTimeInterval(21))
+            XCTAssertEqual(later.clips.count, 1)
+            XCTAssertEqual(later.validity.upperBound, now.addingTimeInterval(30))
+            rule.conditions.any = true
+            let union = try AppModel.matchingRule(input, rule: rule.smartFilter, now: now)
+            XCTAssertEqual(union.clips.count, 4)
+            XCTAssertEqual(union.validity.upperBound, now.addingTimeInterval(2))
+            let expired = try AppModel.matchingRule(input, rule: rule.smartFilter, now: now.addingTimeInterval(35))
+            XCTAssertEqual(expired.clips.count, 3)
+            XCTAssertEqual(expired.validity.upperBound, .distantFuture)
+        }
+    }
+
     func testDomainAndWeekPerformanceInMemory() throws {
         guard ProcessInfo.processInfo.environment["LENTA_MEASURE_DOMAIN_SEARCH"] == "1" else {
             throw XCTSkip("Set LENTA_MEASURE_DOMAIN_SEARCH=1 to measure large histories")
@@ -334,7 +395,7 @@ final class SearchLayoutTests: XCTestCase {
                 if recent && index.isMultiple(of: 2) { expected.insert(id) }
             }
             let start = clock.now
-            let results = try AppModel.matchingRule(.cold(replica), rule: compiled, now: now)
+            let results = try AppModel.matchingRule(.cold(replica), rule: compiled, now: now).clips
             print("Domain + week, \(count) clips, \(results.count) results in \(start.duration(to: clock.now))")
             XCTAssertEqual(Set(results.map(\.id)), expected)
         }
