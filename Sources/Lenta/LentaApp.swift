@@ -12,8 +12,7 @@ import ServiceManagement
     static func main() {
         #if LENTA_DICTATION
         if CommandLine.arguments == [CommandLine.arguments[0], "--dictation-key"] {
-            DictationKeyHelper.run()
-            return
+            exit(DictationKeyHelper.run())
         }
         #endif
         // An isolated recognizer. Never initialize application state in this process.

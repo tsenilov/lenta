@@ -50,7 +50,8 @@ private actor SpeechDecoder {
     private let hud = DictationHUD()
     private let microphone = DictationKeyLease()
     private var extraF5: HotKey?
-    @Published private(set) var keyUnavailable = false
+    @Published private(set) var keyFailure: DictationKeyFailure?
+    private var keyRetry: Task<Void, Never>?
     typealias HistoryWriter = @MainActor (String) -> Void
     var makeHistoryWriter: ((NSRunningApplication) -> HistoryWriter?)?
     private var historyWriter: HistoryWriter?
@@ -121,18 +122,41 @@ private actor SpeechDecoder {
         trigger = key
     }
 
-    private func enableMicrophoneKey() {
-        guard enabled, Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) else { return }
+    func retryMicrophoneKey() {
+        guard enabled, !busy, keyFailure != nil else { return }
+        status = ""
+        enableMicrophoneKey()
+    }
+
+    private func retryKeyIfNeeded(_ failure: DictationKeyFailure, attempt: Int) {
+        guard let delay = failure.retryDelay(attempt: attempt) else { return }
+        keyRetry?.cancel()
+        keyRetry = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.enableMicrophoneKey(attempt: attempt + 1)
+        }
+    }
+
+    private func enableMicrophoneKey(attempt: Int = 0) {
+        keyRetry?.cancel()
+        keyRetry = nil
+        guard enabled else { return }
+        guard Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) else {
+            retryKeyIfNeeded(.unavailable, attempt: attempt)
+            return
+        }
         if !useF5 && extraF5 == nil {
             let f5 = HotKey(id: 8)
             f5.action = { [weak self] in self?.toggle() }
-            do { try f5.register(Self.binding(true)) } catch { keyUnavailable = true; return }
+            do { try f5.register(Self.binding(true)) } catch { keyFailure = .shortcut; return }
             extraF5 = f5
         }
-        microphone.start { [weak self] success in
-            guard let self else { return }
-            self.keyUnavailable = !success
-            if !success {
+        microphone.start { [weak self] failure in
+            guard let self, self.enabled else { return }
+            self.keyFailure = failure
+            if let failure {
+                self.retryKeyIfNeeded(failure, attempt: attempt)
                 self.extraF5?.unregister()
                 self.extraF5 = nil
             }
@@ -192,6 +216,8 @@ private actor SpeechDecoder {
     }
 
     @objc private func privacy(_ notification: Notification) {
+        keyRetry?.cancel()
+        keyRetry = nil
         microphone.stop()
         stopForPrivacy()
     }
@@ -208,10 +234,12 @@ private actor SpeechDecoder {
     }
 
     func shutdown() {
+        keyRetry?.cancel()
+        keyRetry = nil
         microphone.stop()
         extraF5?.unregister()
         extraF5 = nil
-        keyUnavailable = false
+        keyFailure = nil
         restoringLanguage = nil
         stopForPrivacy()
         trigger?.unregister()

@@ -46,6 +46,16 @@ import SwiftUI
         .settingsRow(title)
     }
 
+    static func explanation(_ failure: DictationKeyFailure) -> String {
+        switch failure {
+        case .unavailable: return L10n.tr("Не найдена клавиатура с поддержкой клавиши микрофона.")
+        case .conflict: return L10n.tr("Клавиша микрофона или F5 уже переназначена.")
+        case .rejected: return L10n.tr("macOS не применила переназначение клавиши микрофона.")
+        case .helper: return L10n.tr("Не удалось запустить помощник клавиатуры.")
+        case .shortcut: return L10n.tr("{0} занято другим приложением. Выберите другое сочетание.", arguments: ["F5"])
+        }
+    }
+
     var body: some View {
         SettingsCard(L10n.tr("Диктовка"), icon: "mic", help: help) {
             SettingsSwitch(title: L10n.tr("Распознавать речь на этом Mac"),
@@ -69,9 +79,14 @@ import SwiftUI
             }
             if !speech.status.isEmpty {
                 Text(speech.status).font(.callout).fixedSize(horizontal: false, vertical: true)
-            } else if speech.keyUnavailable {
-                Text(L10n.tr("Клавиша микрофона недоступна. Используйте {0}.", arguments: [speech.useF5 ? "F5" : "⌃⌥D"]))
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else if let failure = speech.keyFailure {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(Self.explanation(failure)).font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(L10n.tr("Повторить")) { speech.retryMicrophoneKey() }
+                        .disabled(speech.busy)
+                }
             }
         }
     }

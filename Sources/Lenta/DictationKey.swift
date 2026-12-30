@@ -23,6 +23,27 @@ enum DictationKeyRules {
     }
 }
 
+// A successful helper holds the pipe open. An unsuccessful helper reports
+// only the reason, never a keyboard ID or another application's mapping.
+enum DictationKeyFailure: Int32 {
+    case unavailable = 10, conflict, rejected, helper, shortcut
+
+    static func reported(exitStatus: Int32, cleanExit: Bool, hadReceipt: Bool) -> Self {
+        guard cleanExit, !hadReceipt, let reason = Self(rawValue: exitStatus),
+              reason != .shortcut else { return .helper }
+        return reason
+    }
+
+    func retryDelay(attempt: Int) -> Duration? {
+        guard self == .unavailable || self == .helper else { return nil }
+        switch attempt {
+        case 0: return .seconds(1)
+        case 1: return .seconds(4)
+        default: return nil
+        }
+    }
+}
+
 private struct KeyboardService {
     typealias Rules = [DictationKeyRules.Rule]
     let service: IOHIDServiceClient
@@ -48,7 +69,7 @@ private struct KeyboardService {
         IOHIDServiceClientSetProperty(service, property, rules as CFArray) && current == rules
     }
 
-    func install() -> Bool {
+    func install() -> DictationKeyFailure? {
         // A previous instance can still be releasing the key during relaunch.
         // Wait only in this helper, without claiming or removing its mapping.
         for _ in 0..<8 {
@@ -56,10 +77,10 @@ private struct KeyboardService {
             Thread.sleep(forTimeInterval: 0.075)
         }
         guard let before = current, let after = DictationKeyRules.adding(to: before),
-              current == before else { return false }
-        if apply(after) { return true }
+              current == before else { return .conflict }
+        if apply(after) { return nil }
         if current == after { restore() }
-        return false
+        return .rejected
     }
 
     func restore() {
@@ -72,29 +93,36 @@ private struct KeyboardService {
 // The pipe is also closed by the kernel on parent failure. The helper owns
 // only the services it changed and blocks in read() without an idle timer.
 enum DictationKeyHelper {
-    static func run() {
+    static func run() -> Int32 {
         let input = FileHandle.standardInput
-        guard input.readData(ofLength: 1) == Data([1]) else { return }
+        guard input.readData(ofLength: 1) == Data([1]) else { return DictationKeyFailure.helper.rawValue }
         signal(SIGPIPE, SIG_IGN)
         let client = IOHIDEventSystemClientCreateSimpleClient(nil)
-        withExtendedLifetime(client) {
+        return withExtendedLifetime(client) { () -> Int32 in
+            var failure = DictationKeyFailure.unavailable
             let services = IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] ?? []
             let owned = services.compactMap { service -> KeyboardService? in
                 guard IOHIDServiceClientConformsTo(service, 1, 6) != 0,
                       IOHIDServiceClientConformsTo(service, 12, 1) != 0,
                       IOHIDServiceClientCopyProperty(service, "VendorID" as CFString) as? Int == 0x05ac else { return nil }
                 let keyboard = KeyboardService(service: service)
-                return keyboard.id != nil && keyboard.install() ? keyboard : nil
+                guard keyboard.id != nil else { return nil }
+                if let reason = keyboard.install() {
+                    if failure != .conflict { failure = reason }
+                    return nil
+                }
+                return keyboard
             }
             defer { owned.forEach { $0.restore() } }
-            guard !owned.isEmpty else { return }
+            guard !owned.isEmpty else { return failure.rawValue }
             do {
                 let receipt = try JSONEncoder().encode(owned.compactMap(\.id))
-                guard receipt.count <= PIPE_BUF else { return }
+                guard receipt.count <= PIPE_BUF else { return DictationKeyFailure.helper.rawValue }
                 try FileHandle.standardOutput.write(contentsOf: receipt)
                 try FileHandle.standardOutput.close()
-            } catch { return }
+            } catch { return DictationKeyFailure.helper.rawValue }
             _ = input.readData(ofLength: 1)
+            return 0
         }
     }
 }
@@ -102,14 +130,14 @@ enum DictationKeyHelper {
 @MainActor final class DictationKeyLease {
     private var child: Process?
     private var connection: FileHandle?
-    private var restart: ((Bool) -> Void)?
+    private var restart: ((DictationKeyFailure?) -> Void)?
 
-    func start(completion: @escaping (Bool) -> Void) {
+    func start(completion: @escaping (DictationKeyFailure?) -> Void) {
         if child != nil {
             if connection == nil { restart = completion }
             return
         }
-        guard let executable = Bundle.main.executableURL else { completion(false); return }
+        guard let executable = Bundle.main.executableURL else { completion(.helper); return }
         let process = Process(), control = Pipe(), reply = Pipe()
         process.executableURL = executable
         process.arguments = ["--dictation-key"]
@@ -125,7 +153,7 @@ enum DictationKeyHelper {
             try writer.write(contentsOf: Data([1]))
         } catch {
             try? writer.close()
-            completion(false)
+            completion(.helper)
             return
         }
         child = process
@@ -136,7 +164,7 @@ enum DictationKeyHelper {
                 guard let data = try? reader.read(upToCount: Int(PIPE_BUF)) else { return [] }
                 return (try? JSONDecoder().decode([UInt64].self, from: data)) ?? []
             }.value
-            if !ids.isEmpty, self?.connection != nil { completion(true) }
+            if !ids.isEmpty, self?.connection != nil { completion(nil) }
             for await _ in exit.stream {}
             // Recover only mappings confirmed by this helper if it crashed.
             if process.terminationReason != .exit || process.terminationStatus != 0 {
@@ -147,7 +175,10 @@ enum DictationKeyHelper {
             let queued = self.restart
             self.child = nil
             self.stop()
-            if unexpected { completion(false) }
+            if unexpected {
+                completion(.reported(exitStatus: process.terminationStatus, cleanExit: process.terminationReason == .exit,
+                                     hadReceipt: !ids.isEmpty))
+            }
             if let queued { self.start(completion: queued) }
         }
     }

@@ -22,4 +22,27 @@ final class DictationKeyTests: XCTestCase {
         XCTAssertEqual(Map.adding(to: []), [[Map.source: 0xC000000CF, Map.target: 0x70000003E]])
         XCTAssertEqual(Map.removing(from: [Map.route]), [])
     }
+
+    func testHelperReportsOnlyKnownStartupFailures() {
+        for failure in [DictationKeyFailure.unavailable, .conflict, .rejected] {
+            XCTAssertEqual(DictationKeyFailure.reported(exitStatus: failure.rawValue,
+                                                        cleanExit: true, hadReceipt: false), failure)
+            XCTAssertEqual(DictationKeyFailure.reported(exitStatus: failure.rawValue,
+                                                        cleanExit: false, hadReceipt: false), .helper)
+            XCTAssertEqual(DictationKeyFailure.reported(exitStatus: failure.rawValue,
+                                                        cleanExit: true, hadReceipt: true), .helper)
+        }
+        XCTAssertEqual(DictationKeyFailure.reported(exitStatus: 0, cleanExit: true, hadReceipt: false), .helper)
+    }
+
+    func testTransientKeyFailuresRetryTwiceAndNeverOverrideConflicts() {
+        for failure in [DictationKeyFailure.unavailable, .helper] {
+            XCTAssertEqual(failure.retryDelay(attempt: 0), .seconds(1))
+            XCTAssertEqual(failure.retryDelay(attempt: 1), .seconds(4))
+            XCTAssertNil(failure.retryDelay(attempt: 2))
+        }
+        for failure in [DictationKeyFailure.shortcut, .conflict, .rejected] {
+            XCTAssertNil(failure.retryDelay(attempt: 0))
+        }
+    }
 }
