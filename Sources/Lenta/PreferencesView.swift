@@ -197,6 +197,10 @@ struct PreferencesView: View {
     }
 
     func resolveSearchResult(_ item: SettingsDestination) -> SettingsDestination? {
+        if item.row == L10n.tr("Выбрать приложение…") {
+            if item.page == .general && !model.pastePermission.needsApplicationChoice { return nil }
+            if item.page == .mouse && (!model.mouse.enabled || PasteEventPoster.canPostShortcut(model.pastePermission.snapshot)) { return nil }
+        }
         // A signed-out account has no remote backup controls to reveal.
         // Keep local exports, restore and the two schedules reachable.
         if item.page == .data, model.needsBackupConnection,

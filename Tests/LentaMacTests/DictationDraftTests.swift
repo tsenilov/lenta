@@ -18,6 +18,19 @@ final class DictationDraftTests: XCTestCase {
         XCTAssertEqual(draft.lastNonempty, lines + "!")
     }
 
+    func testShortcutSkipsPreviewWithoutAbandoningFinalInsertion() {
+        var draft = DictationDraft()
+        XCTAssertTrue(draft.observe("Привет"))
+        draft.completeWrite(true)
+        XCTAssertFalse(draft.observe("Привет, мир", modifiersHeld: true))
+        XCTAssertEqual(draft.confirmed, "Привет")
+        XCTAssertEqual(draft.lastNonempty, "Привет, мир")
+        XCTAssertFalse(draft.interrupted)
+        XCTAssertTrue(draft.observe("Привет, мир!"))
+        draft.completeWrite(true)
+        XCTAssertEqual(draft.confirmed, "Привет, мир!")
+    }
+
     func testRetractedTailKeepsConfirmedWordsWithoutReplayingThem() {
         var draft = DictationDraft()
         XCTAssertFalse(draft.observe(""))

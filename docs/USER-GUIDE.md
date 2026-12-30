@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.60 · build 80**
+**Lenta 0.5.61 · build 81**
 
 [Shortcuts](#2-open-select-and-paste) · [Dictation](#dictation) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 

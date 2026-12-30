@@ -750,7 +750,10 @@ import UniformTypeIdentifiers
         imagesIndexedDuringSearch.removeAll()
         searchTask = nil
         cachedSearch = nil
-        if snapshotRevision != revision || ((temporary != filter || filter.period != .all) && alternative == nil &&
+        // A wake or timer tick can arrive while a snapshot is still being
+        // filtered. Do not mark an expired snapshot as the completed search.
+        let expired = !screenAsleep && validity?.contains(Date()) == false
+        if expired || snapshotRevision != revision || ((temporary != filter || filter.period != .all) && alternative == nil &&
             currentTextSearch.alternate() != nil && !matches.contains(where: { filter.matches($0) })) {
             refreshTextSearch(historyChanged: true)
             objectWillChange.send()

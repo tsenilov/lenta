@@ -48,10 +48,8 @@ struct PastePreferencesView: View {
                 Text(L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if permission.needsApplicationChoice, let target = permission.target {
-                Text(verbatim: permission.allowed
-                    ? L10n.tr("Доступ для {0} разрешён", arguments: [target.name])
-                    : L10n.tr("Доступ для {0} не выдан", arguments: [target.name]))
+            if permission.needsApplicationChoice, !permission.targetDenied, let target = permission.target {
+                Text(verbatim: L10n.tr("Доступ для {0} разрешён", arguments: [target.name]))
                     .font(.caption).foregroundStyle(.secondary)
             }
             primaryAction
@@ -99,7 +97,7 @@ struct PastePreferencesView: View {
     }
 
     private var ready: Bool {
-        PastePermission.usesScopedAccess ? PasteEventPoster.canPostShortcut(permission.snapshot) : permission.allowed
+        PastePermission.usesScopedAccess ? !permission.needsApplicationChoice : permission.allowed
     }
 
     private var status: some View {
@@ -114,6 +112,9 @@ struct PastePreferencesView: View {
 
     private var statusText: String {
         if PastePermission.usesScopedAccess {
+            if permission.targetDenied, let target = permission.target {
+                return L10n.tr("Доступ для {0} не выдан", arguments: [target.name])
+            }
             guard permission.snapshot.accessibility else {
                 return L10n.tr("Общий доступ для автовставки и мыши не выдан.")
             }

@@ -1,7 +1,7 @@
-Lenta 0.5.60 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.61 · macOS 14+ · Apple Silicon and Intel
 
-• Dictate for up to 10 minutes. The microphone starts while Lenta locates the text field. English and Russian dictation support spoken punctuation and line breaks. Lenta inserts the final text directly when possible. If focus moves or insertion can’t be confirmed, check Lenta history. Recording and privacy settings apply. The system clipboard stays unchanged.
-• All-words search checks the alternate keyboard layout. Smart collections that require both a date and a domain skip older entries before parsing links.
-• Lenta skips rebuilding unchanged Spotlight entries on relaunch.
-• Set the hot corner delay before enabling the corner. Cloud backup actions appear after you connect Google Drive.
-• After a lost connection, Lenta reconciles changes with Drive when the network returns. Mouse wheel health checks pause while the display sleeps.
+• Dictation keeps line breaks in history and uses spaces in single-line web fields. Holding a modifier key temporarily skips inline draft updates.
+• Pausing history during dictation keeps that phrase out of history. Secure input stops dictation.
+• Quick Search narrows down rare matches faster in large histories. When the last literal match expires, search checks the alternate keyboard layout again.
+• Smart collections with domain filters and no text query skip unnecessary refreshes. Dictation models loaded in Low Power Mode use a single worker.
+• Find hot corner settings, delays and Google Drive setup more easily. When global paste access is working, there is no need to select an app again.

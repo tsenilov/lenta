@@ -43,8 +43,10 @@ final class PastePermissionTests: XCTestCase {
         XCTAssertFalse(permission.needsApplicationChoice)
         permission.select(try XCTUnwrap(PastePermission.Target(bundleID: "test.editor", name: nil)))
         XCTAssertFalse(permission.needsApplicationChoice)
+        XCTAssertFalse(permission.targetDenied)
         authorized = false
         permission.refresh()
+        XCTAssertTrue(permission.targetDenied)
         XCTAssertTrue(permission.needsApplicationChoice)
         authorized = true
         posting = false

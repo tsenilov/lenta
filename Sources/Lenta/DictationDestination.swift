@@ -237,7 +237,7 @@ struct DictationDestination {
         return safeWebInput(text.replacingOccurrences(of: "\n", with: " "))
     }
 
-    private static var modifiersHeld: Bool {
+    static var modifiersHeld: Bool {
         !CGEventSource.flagsState(.combinedSessionState)
             .intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty
     }
