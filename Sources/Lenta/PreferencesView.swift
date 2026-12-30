@@ -281,7 +281,7 @@ struct PreferencesView: View {
                 Text("Lenta").font(model.theme.typeface(17, weight: .semibold))
             }.padding(.horizontal, 8).padding(.bottom, 8)
             SettingsFindField(query: $settingsQuery, focused: $finding, manualOrder: !model.historyOrder.isEmpty,
-                              resolve: resolveSearchResult, icon: pageIcon, reveal: reveal)
+                              permission: model.pastePermission, resolve: resolveSearchResult, icon: pageIcon, reveal: reveal)
             if settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ScrollViewReader { reader in
                     ScrollView { pages }

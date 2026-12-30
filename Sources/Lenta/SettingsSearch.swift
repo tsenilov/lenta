@@ -284,6 +284,7 @@ struct SettingsFindField: View {
     @Binding var query: String
     var focused: FocusState<Bool>.Binding
     let manualOrder: Bool
+    @ObservedObject var permission: PastePermission
     let resolve: (SettingsDestination) -> SettingsDestination?
     let icon: (PreferencesView.Page) -> String
     let reveal: (SettingsDestination) -> Void
@@ -312,6 +313,13 @@ struct SettingsFindField: View {
                 .accessibilityLabel(L10n.tr("Поиск по настройкам"))
                 .accessibilityIdentifier("lenta.settings.search")
                 .onChange(of: query) { selectedID = nil }
+                // Refresh on entry and return from System Settings, never per keystroke.
+                .onChange(of: query.isEmpty, initial: true) {
+                    if !query.isEmpty { permission.refresh() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    if !query.isEmpty { permission.refresh() }
+                }
                 .onSubmit {
                     // AppKit may keep the submit handler from before the last arrow event.
                     // Read the live selection instead of its render-time offset.

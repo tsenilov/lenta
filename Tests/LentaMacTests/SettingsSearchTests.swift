@@ -318,14 +318,46 @@ final class SettingsSearchTests: XCTestCase {
     private struct FindFixture: View {
         @State var query: String
         @FocusState private var focused: Bool
+        let permission: PastePermission
+        var resolve: (SettingsDestination) -> SettingsDestination? = { $0 }
         let reveal: (SettingsDestination) -> Void
 
         var body: some View {
             VStack {
                 SettingsFindField(query: $query, focused: $focused, manualOrder: true,
-                                  resolve: { $0 }, icon: { _ in "keyboard" }, reveal: reveal)
+                                  permission: permission, resolve: resolve, icon: { _ in "keyboard" }, reveal: reveal)
             }.onAppear { focused = true }
         }
+    }
+
+    @MainActor func testOpenSearchTracksPermissionChangesWithoutTyping() async throws {
+        _ = NSApplication.shared
+        var trusted = true
+        let permission = PastePermission(scoped: false, accessibility: { trusted }, preflight: { false })
+        trusted = false // The snapshot predates opening the search.
+        let query = L10n.tr("Разрешить автовставку…")
+        var visible: Bool?
+        let fixture = FindFixture(query: query, permission: permission, resolve: { item in
+            guard item.page == .general, item.row == query else { return item }
+            let show = PreferencesView.isPermissionActionVisible(item, permission: permission,
+                                                                 mouseEnabled: false, scoped: false)
+            visible = show
+            return show ? item : nil
+        }, reveal: { _ in })
+        let host = NSHostingView(rootView: fixture)
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.display()
+        defer { window.orderOut(nil) }
+        try await waitForSettingsLayout(in: host) { visible == true }
+        trusted = true
+        permission.refresh()
+        try await waitForSettingsLayout(in: host) { visible == false }
+        trusted = false
+        permission.refresh()
+        try await waitForSettingsLayout(in: host) { visible == true }
     }
 
     @MainActor func testReturnRevealsSelectedRowEvenWhenBothResultsFit() async throws {
@@ -335,7 +367,8 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(results.count, 2)
         let expected = try XCTUnwrap(results.dropFirst().first?.rowID)
         var revealed: SettingsDestination.Row?
-        let host = NSHostingView(rootView: FindFixture(query: query) { revealed = $0.rowID })
+        let permission = PastePermission(scoped: false, accessibility: { false }, preflight: { false })
+        let host = NSHostingView(rootView: FindFixture(query: query, permission: permission, reveal: { revealed = $0.rowID }))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 480),
                               styleMask: [.titled], backing: .buffered, defer: false)
