@@ -50,8 +50,12 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(Array(edit.inserted.utf16), Array("e\u{301}!".utf16))
         let lines = try XCTUnwrap(Destination.DraftEdit(context: context, previous: "Да.", text: "Да.\nОн здесь.",
                                                         value: "[Да.]", web: true))
-        XCTAssertEqual(lines.removed, "Да.")
-        XCTAssertEqual(lines.inserted, "Да.\nОн здесь.")
+        XCTAssertEqual(lines.removed, ".")
+        XCTAssertEqual(lines.inserted, ".\nОн здесь.")
+        XCTAssertTrue(Destination.safeWebCommit(lines.inserted))
+        XCTAssertTrue(lines.context.matches(lines.inserted, value: "[Да.\nОн здесь.]"))
+        XCTAssertNil(Destination.DraftEdit(context: context, previous: "Да.", text: "\n",
+                                           value: "[Да.]", web: true))
     }
 
     func testOnlyTheSingleWebParagraphMarkerCountsAsEmpty() {

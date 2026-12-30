@@ -443,15 +443,8 @@ extension DictationDestination {
         // Appending words then needs no visible selection at all.
         init?(context: DraftContext, previous: String, text: String, value: String?, web: Bool) {
             guard let value, !text.isEmpty, context.canReplace(previous, with: text, in: value) else { return nil }
-            // Chromium can change offsets across paragraph boundaries. Keep
-            // the final multiline commit as a single verified replacement.
-            if web && text.utf8.contains(10) {
-                guard safeWebCommit(text) else { return nil }
-                self.context = context
-                removed = previous
-                inserted = text
-                return
-            }
+            let multiline = web && text.utf8.contains(10)
+            guard !multiline || safeWebCommit(text) else { return nil }
             var old = previous.startIndex
             var new = text.startIndex
             while old < previous.endIndex, new < text.endIndex {
@@ -460,14 +453,15 @@ extension DictationDestination {
                 old = a
                 new = b
             }
-            // A shorter result must still deliver a nonempty replacement.
-            if new > text.startIndex && new == text.endIndex {
+            // Shortening needs a nonempty replacement. A web paragraph
+            // break also needs a leading printable character in the same event.
+            while new > text.startIndex && (new == text.endIndex || (multiline && text[new].isWhitespace)) {
                 previous.formIndex(before: &old)
                 text.formIndex(before: &new)
             }
             let tail = String(previous[old...])
             let replacement = String(text[new...])
-            guard !web || safeWebInput(replacement) else { return nil }
+            guard !web || safeWebInput(replacement) || safeWebCommit(replacement) else { return nil }
             if old == previous.startIndex {
                 self.context = context
             } else {
