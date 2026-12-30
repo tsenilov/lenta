@@ -15,6 +15,92 @@ private final class WheelFrames: @unchecked Sendable {
 }
 
 final class WheelFramePumpTests: XCTestCase {
+    // Keep retired handlers callable to model a callback already dispatched
+    // when cancel returns. All ticks in this fixture are driven synchronously.
+    private final class ManualWatchdog {
+        var now = 0.0
+        var ticks: [@Sendable () -> Void] = []
+        var cancelled: [Int] = []
+
+        func schedule(_ tick: @escaping @Sendable () -> Void) -> () -> Void {
+            let index = ticks.count
+            ticks.append(tick)
+            return { self.cancelled.append(index) }
+        }
+    }
+
+    func testCancelledWatchdogCannotAdvanceANewBurstOrWakeAtRest() throws {
+        let timer = ManualWatchdog()
+        var recipients: [Int32] = []
+        let pump = WheelFramePump(post: { _, pid in recipients.append(pid); return true },
+                                  clock: { timer.now }, scheduleWatchdog: timer.schedule)
+        defer { pump.shutdown() }
+        let seed = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        func submit(_ pid: Int32) -> Bool {
+            pump.submit(ScrollVector(y: 90.72), template: seed, recipient: pid, response: WheelTuning.response)
+        }
+        XCTAssertTrue(timer.ticks.isEmpty)
+        XCTAssertTrue(submit(1111))
+        let stale = try XCTUnwrap(timer.ticks.first)
+        pump.cancel()
+        XCTAssertEqual(timer.cancelled, [0])
+        XCTAssertTrue(submit(2222))
+        XCTAssertTrue(submit(2222))
+        XCTAssertEqual(timer.ticks.count, 2, "Additional input reuses the active timer")
+        let current = try XCTUnwrap(timer.ticks.last)
+        timer.now = 0.019
+        stale()
+        XCTAssertTrue(recipients.isEmpty)
+        current()
+        XCTAssertEqual(recipients, [2222])
+
+        for _ in 0..<90 where pump.active {
+            timer.now += 1.0 / 60
+            current()
+        }
+        XCTAssertFalse(pump.active)
+        XCTAssertEqual(timer.cancelled, [0, 1], "Natural completion must retire the source")
+        let delivered = recipients
+        timer.now += 0.019
+        current()
+        XCTAssertEqual(recipients, delivered)
+        XCTAssertTrue(submit(3333))
+        let closing = try XCTUnwrap(timer.ticks.last)
+        pump.shutdown()
+        timer.now += 0.019
+        closing()
+        XCTAssertEqual(recipients, delivered)
+        XCTAssertEqual(timer.cancelled, [0, 1, 2])
+    }
+
+    @MainActor func testZeroDisplayDeltaDoesNotPostponeFirstMovement() throws {
+        let timer = ManualWatchdog()
+        var deltas: [Int64] = []
+        let pump = WheelFramePump(post: { event, _ in
+            deltas.append(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1))
+            return true
+        }, clock: { timer.now }, scheduleWatchdog: timer.schedule)
+        defer { pump.shutdown() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        // The real link has an inert target. Only our explicit callback below
+        // reaches the pump, regardless of the screen's phase or refresh rate.
+        let link = screen.displayLink(target: FrameTarget(), selector: #selector(FrameTarget.tick(_:)))
+        pump.install(link)
+        let seed = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        XCTAssertTrue(pump.submit(ScrollVector(y: 90.72), template: seed, recipient: 1234, response: WheelTuning.response))
+        let tick = try XCTUnwrap(timer.ticks.first)
+        timer.now = 0.005
+        pump.displayFrame(link)
+        XCTAssertTrue(deltas.isEmpty)
+        timer.now = 0.019
+        tick()
+        XCTAssertEqual(deltas.count, 1)
+        timer.now += 1.0 / 60
+        tick()
+        XCTAssertEqual(deltas.count, 2)
+        XCTAssertTrue(deltas.allSatisfy { $0 > 0 })
+    }
+
     func testMissingFirstDisplayFrameKeepsTheExistingLatencyBudget() {
         let interval = 1.0 / 60
         for phase in 0..<17 {
@@ -56,13 +142,13 @@ final class WheelFramePumpTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
         let template = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
         var first: [Double] = []
-        for _ in 0..<8 {
+        for attempt in 1...8 {
             frames.begin()
             XCTAssertTrue(pump.submit(ScrollVector(y: 90.72), template: template, recipient: 1234, response: WheelTuning.response))
             // Only this fixture's main thread is busy. No global input is installed.
             occupyUI(for: 0.060)
             let delivered = frames.snapshot()
-            XCTAssertGreaterThanOrEqual(delivered.count, 2, "Frame generation must not wait for the UI thread")
+            XCTAssertGreaterThanOrEqual(delivered.count, 2, "Frame generation must not wait for the UI thread. Attempt \(attempt), times in ms \(delivered.map { $0.0 })")
             if let time = delivered.first?.0 { first.append(time) }
             XCTAssertFalse(delivered.contains { $0.1.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 0 }, "No wasted zero event")
             pump.cancel()
@@ -72,6 +158,7 @@ final class WheelFramePumpTests: XCTestCase {
             XCTAssertFalse(pump.active)
         }
         XCTAssertEqual(first.count, 8)
+        guard !first.isEmpty else { return }
         let p50 = first.sorted()[first.count / 2]
         XCTAssertLessThan(p50, 45, "The first nonzero event must precede the 60 ms UI stall")
         print("WHEEL_WORKER_FIRST_NONZERO_P50_MS=\(p50); samples=\(first)")
