@@ -100,6 +100,102 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertFalse(allows(false, nil, 0))
     }
 
+    func testWebDraftOnlyProbesStorageAtFirstActualBreak() {
+        let first = "Привет, мир"
+        let lines = first + "!\nСегодня"
+        var reads = 0
+        func draft(_ text: String, _ previous: String, flat: Bool) -> String {
+            DictationDestination.webDraft(text, confirmed: previous) { reads += 1; return flat }
+        }
+        XCTAssertEqual(draft(first, "Привет", flat: false), first)
+        XCTAssertEqual(draft(first + "!", first, flat: true), first)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(draft(lines, first, flat: false), first + "! Сегодня")
+        XCTAssertEqual(draft(lines, first, flat: true), lines)
+        XCTAssertEqual(draft(lines + " ясно", lines, flat: true), lines + " ясно")
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testLiveWebBreakNeedsPrintableTextBeforeTheBreak() {
+        let preview = DictationDestination.multilineWebPreview
+        let first = "Привет, мир"
+        XCTAssertEqual(preview(first + "!", "Привет"), first)
+        XCTAssertEqual(preview(first + "!\n", first), first + "!\n")
+        XCTAssertEqual(preview(first + "!\nСегодня.", first), first + "!\nСегодня")
+        XCTAssertEqual(preview(first + "!\nСегодня.", "Привет мир"), first + "!\nСегодня")
+        for breaks in ["\n", "\n\n"] {
+            XCTAssertEqual(preview(breaks, ""), "")
+            XCTAssertEqual(preview(first + breaks + "Сегодня", first), first + " Сегодня")
+        }
+        XCTAssertEqual(preview(first + "!\n\nСегодня", first), first + "! Сегодня")
+        XCTAssertEqual(preview(first + "!\nСегодня", first + "!"), first + "! Сегодня")
+        XCTAssertEqual(preview(first + "!\nСегодня", "Привет,"), first + "!\nСегодня")
+        XCTAssertEqual(preview(first + "\n", first), first)
+        XCTAssertEqual(preview(first + "\n\n", first), first)
+        let two = first + "!\nСегодня"
+        XCTAssertEqual(preview(two + " ясно.", two), two + " ясно")
+        XCTAssertEqual(preview(two + ".\n\nЗавтра", two), two + ". Завтра")
+        XCTAssertEqual(preview(two + ".\nЗавтра", two), two + ".\nЗавтра")
+    }
+
+    func testLiveWebBreakAndFollowingWordsAppendAtTheExactUTF16Caret() throws {
+        typealias Destination = DictationDestination
+        let left = "До 👩🏽‍💻 [", right = "] После 🌙"
+        let context = try XCTUnwrap(Destination.DraftContext(
+            value: left + right, caret: .init(location: left.utf16.count, length: 0)))
+        var previous = "Привет, мир"
+        for tail in ["!\nСегодня", " хорошая", " погода", ".\nДальше", " ещё"] {
+            let before = left + previous + right
+            let next = previous + tail
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                           text: next, value: before, web: true))
+            XCTAssertEqual(edit.removed, "")
+            XCTAssertEqual(edit.inserted, tail)
+            let caret = edit.context.range(for: "")
+            XCTAssertEqual(caret.location, left.utf16.count + previous.utf16.count)
+            XCTAssertEqual(edit.liveWebRefusal(snapshot: nil), .skippedForSelection)
+            XCTAssertNil(edit.liveWebRefusal(snapshot: (before, caret)))
+            XCTAssertEqual(edit.liveWebRefusal(snapshot: (before + "!", caret)), .interrupted)
+            XCTAssertEqual(edit.liveWebRefusal(snapshot: (before, .init(location: 0, length: 0))), .interrupted)
+            XCTAssertEqual(edit.context.confirmsWebAppend(tail, value: before, caret: caret), false)
+            let after = try XCTUnwrap(Destination.replacing(caret, in: before, with: edit.inserted))
+            XCTAssertEqual(after, left + next + right)
+            let end = CFRange(location: caret.location + tail.utf16.count, length: 0)
+            XCTAssertEqual(edit.context.confirmsWebAppend(tail, value: after, caret: end), true)
+            XCTAssertTrue(context.owns(next, value: after, caret: end))
+            previous = next
+        }
+    }
+
+    @MainActor func testLiveWebBreakStopsOnFirstAmbiguousAXResultEvenIfExactTextReturns() async throws {
+        typealias Destination = DictationDestination
+        let context = try XCTUnwrap(Destination.DraftContext(value: "[Да]", caret: .init(location: 3, length: 0)))
+        let tail = ".\nЕщё"
+        let after = "[Да" + tail + "]"
+        let end = CFRange(location: 3 + tail.utf16.count, length: 0)
+        let changes: [(String?, CFRange?)] = [
+            (nil, end), (after, nil), (after, .init(location: end.location - 1, length: 0)),
+            (after, .init(location: end.location, length: 1)), ("[Да]", end),
+            ("[Да.\rЕщё]", end), ("[Да.\u{2028}Ещё]", end), ("[Да. Ещё]", end),
+            ("{Да.\nЕщё]", end), ("[Да.\nЕщё}", end), ("[Да.\nЕщёЕщё]", end)
+        ]
+        for (value, caret) in changes {
+            var writes = 0, polls = 0
+            let result = await Destination.deliverOnce(
+                multilineWebCommit: true, sleep: { _ in }, sessionActive: { true },
+                send: { writes += 1; return true }, confirm: {
+                    polls += 1
+                    if polls == 1 { return context.confirmsWebAppend(tail, value: "[Да]", caret: context.range(for: "")) }
+                    if polls == 2 { return context.confirmsWebAppend(tail, value: value, caret: caret) }
+                    return context.confirmsWebAppend(tail, value: after, caret: end)
+                })
+            XCTAssertFalse(result)
+            XCTAssertEqual(writes, 1)
+            XCTAssertEqual(polls, 2)
+        }
+        XCTAssertTrue(context.confirmsWebCommit(tail, value: "[Да.\rЕщё]"))
+    }
+
     func testOnlyTheSingleWebParagraphMarkerCountsAsEmpty() {
         XCTAssertNil(DictationDestination.draftValue(nil, webEditor: true))
         XCTAssertEqual(DictationDestination.draftValue("\n", webEditor: true), "")

@@ -27,10 +27,11 @@ struct DictationFormatting {
     ]
     // “Это точка” introduces a noun, but “проверь это” can end a clause.
     private static let commandPredecessors: [String: Set<String>] = [
-        "это": ["проверь", "проверьте", "сделай", "сделайте", "запиши", "запомни", "прочитай"],
-        "здесь": ["я", "мы", "они", "ты", "вы", "он", "она", "буду", "остановись"],
-        "this": ["check", "try", "do", "read", "save"],
-        "that": ["check", "try", "do", "read", "save"]
+        "это": ["проверь", "проверьте", "сделай", "сделайте", "запиши", "запомни", "прочитай",
+                "отправь", "отправьте", "оставь", "оставьте", "сохрани", "сохраните"],
+        "здесь": ["я", "мы", "они", "ты", "вы", "он", "она", "буду", "остановись", "меня", "нас"],
+        "this": ["check", "try", "do", "read", "save", "send", "leave"],
+        "that": ["check", "try", "do", "read", "save", "send", "leave"]
     ]
     private static let periodModifiers: Set<String> = [
         "time", "trial", "grace", "long", "short", "first", "second", "last"
@@ -58,6 +59,37 @@ struct DictationFormatting {
 
     private static func key(_ text: String) -> String {
         text.trimmingCharacters(in: punctuation).lowercased()
+    }
+
+    // An automatic punctuation mark can be followed by the name of the
+    // same mark, or by an unfinished line command. Only guard a short
+    // suffix of the current sentence. Never cross an actual line break.
+    static func commandBoundary(_ text: String, language: String) -> String? {
+        let commands = commands(for: language)
+        guard !commands.isEmpty else { return nil }
+        let window = text.suffix(96)
+        var prefix = window
+        for _ in 0..<4 {
+            guard let gap = prefix.lastIndex(where: \.isWhitespace), !prefix[gap].isNewline else { break }
+            prefix = prefix[..<gap]
+            guard let mark = prefix.last, ".,!?…".contains(mark) else { continue }
+            let tail = text[gap...].split { !$0.isLetter && !$0.isNumber }.map { $0.lowercased() }
+            guard let head = tail.first, head.count >= 2, tail.count <= 3 else { continue }
+            for (name, symbol) in commands {
+                let parts = name.split(separator: " ")
+                guard parts.count == 2 else { continue }
+                if symbol == String(mark), head.hasPrefix(parts[0].prefix(max(4, parts[0].count / 2))),
+                   tail.count == 1 || (tail.count == 2 && parts[1].hasPrefix(tail[1])) {
+                    return String(text[..<gap])
+                }
+                guard symbol.hasPrefix("\n"), parts[0].hasPrefix(head) else { continue }
+                if tail.count == 1 || parts[1].hasPrefix(tail[tail.count - 1])
+                    || (tail.count == 2 && parts[0] == head && parts[1].first == tail[1].first) {
+                    return String(text[..<gap])
+                }
+            }
+        }
+        return nil
     }
 
     /// Delay just the unfinished two-word command in the live draft. The

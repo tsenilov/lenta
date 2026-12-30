@@ -1,6 +1,5 @@
-Lenta 0.5.62 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.63 · macOS 14+ · Apple Silicon and Intel
 
-• In supported fields, the first words appear as soon as Lenta recognizes them. Lenta appends more words without repeatedly selecting the draft and applies corrections in place when you finish.
-• Dictation handles consecutive voice commands more reliably, including “period” followed by “new line”.
-• Lenta retries an image less often after repeated recognition errors. New images can still be indexed immediately.
-• Auto-paste settings show the selected app’s access first. Once granted, Lenta checks that permission less often while settings are open.
+• The second word appears sooner during dictation. In compatible multiline fields, Lenta can start a new line while you speak. Rich web editors receive line breaks when you finish.
+• Lenta distinguishes more voice commands from ordinary words. If recording stops unexpectedly, check the status in Dictation settings.
+• Lenta checks Google Drive less often after a check finds no changes. It still checks more frequently while connecting a device.

@@ -161,6 +161,15 @@ final class DictationLongTests: XCTestCase {
         XCTAssertEqual(render("new paragraph", "en"), "\n\n")
     }
 
+    func testCommandsAfterImperativesKeepLiteralCounterexamples() {
+        XCTAssertEqual(render("Отправь это точка дальше", "ru"), "Отправь это. Дальше")
+        XCTAssertEqual(render("Оставь это запятая пожалуйста", "ru"), "Оставь это, пожалуйста")
+        XCTAssertEqual(render("Жди меня здесь точка", "ru"), "Жди меня здесь.")
+        XCTAssertEqual(render("Send this period thank you", "en"), "Send this. Thank you")
+        XCTAssertEqual(render("На схеме это точка А", "ru"), "На схеме это точка А")
+        XCTAssertEqual(render("I remember that period well", "en"), "I remember that period well")
+    }
+
     func testCommandsAfterPronounsAndChainedBreaks() {
         XCTAssertEqual(render("Проверь это точка новая строка открой отчёт", "ru"), "Проверь это.\nОткрой отчёт")
         XCTAssertEqual(render("Проверь это новая строка дальше", "ru"), "Проверь это\nДальше")

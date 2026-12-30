@@ -6,6 +6,7 @@ import LentaCore
 @MainActor private final class RecoveryDrive: SyncProvider {
     let displayName = "Test drive"
     var offline = false
+    var listingError: URLError?
     var beforeOfflineError: (() -> Void)?
     var delayAcknowledgement = false
     var acknowledgementError: URLError?
@@ -20,6 +21,7 @@ import LentaCore
             beforeOfflineError?()
             throw URLError(.notConnectedToInternet)
         }
+        if let listingError { throw listingError }
         return objects.keys.map { RemoteObject(id: $0, name: $0) }
     }
 
@@ -76,6 +78,52 @@ import LentaCore
         XCTAssertTrue(model.change(.insert(content), clip: UUID()))
         await model.waitForPendingEdits()
         XCTAssertLessThanOrEqual(model.syncDelay, 20)
+    }
+
+    func testQuickExchangeReturnsToRegularPollingWhenIdleOrRetrying() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let name = "Lenta.QuickDrive." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.set(false, forKey: "mouse.enabled")
+        defaults.set(false, forKey: "settings.shared")
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "mac",
+                             settingsDefaults: defaults, updateChannelEnabled: false)
+        let drive = RecoveryDrive()
+        model.provider = drive
+        model.auth.connected = true
+        model.start()
+        defer { model.beginTermination() }
+        await model.waitForPendingEdits()
+
+        model.setSharesSettings(true)
+        XCTAssertEqual(model.syncDelay, 0.5)
+        await model.synchronize(automaticPoll: true, previousDelay: model.syncDelay)
+        XCTAssertFalse(model.syncFailed)
+        XCTAssertEqual(model.syncDelay, 20)
+        XCTAssertTrue(model.hasScheduledSync)
+
+        drive.listingError = URLError(.timedOut)
+        await model.synchronize(automaticPoll: true, previousDelay: 2)
+        XCTAssertTrue(model.syncFailed)
+        XCTAssertFalse(model.syncWaitingForNetwork)
+        XCTAssertEqual(model.syncDelay, 20)
+        await model.synchronize(automaticPoll: true, previousDelay: model.syncDelay)
+        XCTAssertEqual(model.syncDelay, 40)
+
+        drive.listingError = nil
+        drive.offline = true
+        await model.synchronize(automaticPoll: true, previousDelay: 4)
+        XCTAssertTrue(model.syncWaitingForNetwork)
+        XCTAssertFalse(model.syncFailed)
+        XCTAssertEqual(model.syncDelay, 20)
+        XCTAssertTrue(model.hasScheduledSync)
+        XCTAssertTrue(drive.uploads.isEmpty)
     }
 
     func testOfflineRetryCopyYieldsToWarningsAndClearsAfterManualRetry() async throws {

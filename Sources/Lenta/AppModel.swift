@@ -2304,6 +2304,12 @@ import UniformTypeIdentifiers
         }
     }
 
+    // A settings change or pairing request can schedule a quick exchange.
+    // Once idle or retrying, return to the normal 20 s to 5 min range.
+    private static func syncBackoff(after delay: TimeInterval) -> TimeInterval {
+        min(300, max(20, delay * 2))
+    }
+
     private func scheduleSync(after delay: TimeInterval, networkRetry: Bool = false) {
         // Local edits must not turn a disconnected Mac into a rapid poller.
         if syncWaitingForNetwork && !networkRetry && hasScheduledSync { return }
@@ -2331,7 +2337,7 @@ import UniformTypeIdentifiers
                     return
                 }
                 if self.syncWaitingForNetwork, self.networkAvailable == false, previousDelay < 300 {
-                    self.scheduleSync(after: min(300, previousDelay * 2))
+                    self.scheduleSync(after: Self.syncBackoff(after: previousDelay))
                     return
                 }
                 self.scheduleSync(after: self.syncWaitingForNetwork ? previousDelay : 20)
@@ -3547,7 +3553,7 @@ import UniformTypeIdentifiers
                     if report.pending > 0 && !controls.trusted.isEmpty { nextDelay = 2 }
                     else if protectedInvitation != nil { nextDelay = 4 }
                     else if automaticPoll, settingsSyncError == nil, report.downloaded == 0, report.uploaded == 0 {
-                        nextDelay = min(300, previousDelay * 2)
+                        nextDelay = Self.syncBackoff(after: previousDelay)
                     }
                     await saveProtectedSettingsBackupIfNeeded(connection, force: forceBackup)
                     if canUseGoogleDrive, automaticArchiveBackups,
@@ -3627,7 +3633,7 @@ import UniformTypeIdentifiers
             try Task.checkCancellation()
             synchronizedRevision = revision
             if automaticPoll, settingsSyncError == nil, report.downloaded == 0, report.uploaded == 0, report.pending == 0 {
-                nextDelay = min(300, previousDelay * 2)
+                nextDelay = Self.syncBackoff(after: previousDelay)
             }
             journalWarning = report.largeJournal
                 ? L10n.tr("Большой журнал Drive: {0} операций", arguments: [String(report.journalCount)]) : nil
@@ -3666,19 +3672,19 @@ import UniformTypeIdentifiers
                 if status == progressStatus { status = "Google Drive · " + syncSummary }
                 return
             }
-            if automaticPoll && settingsSyncError == nil { nextDelay = min(300, previousDelay * 2) }
             // A lost connection can follow a successful remote write. Resume with
             // a fresh listing, without replaying the interrupted upload directly.
             if let code = (error as? URLError)?.code,
                code == .notConnectedToInternet || code == .networkConnectionLost,
                googleRecoveryRequired == nil {
-                nextDelay = min(300, max(20, previousDelay * 2))
+                nextDelay = Self.syncBackoff(after: previousDelay)
                 syncWaitingForNetwork = true
                 syncSummary = L10n.tr("Ждём сеть")
                 status = "Google Drive · " + syncSummary
                 if showingSyncError { self.error = nil }
                 return
             }
+            if automaticPoll && settingsSyncError == nil { nextDelay = Self.syncBackoff(after: previousDelay) }
             status = L10n.tr("Google Drive · требуется внимание"); syncSummary = L10n.tr("Ошибка обмена"); syncFailed = true
             if googleRecoveryRequired != nil { recordGoogleRecoveryState() }
             else {

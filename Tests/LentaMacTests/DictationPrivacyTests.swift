@@ -57,6 +57,37 @@ import XCTest
         XCTAssertEqual(controller.keyState, .inactive)
     }
 
+    func testInterruptedRecordingOnlyLeavesANeutralSettingsStatus() throws {
+        _ = NSApplication.shared
+        let suite = "org.lenta.dictation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = DictationController(defaults: defaults)
+        defer { controller.shutdown() }
+        let source = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.dock").first)
+        var saved: [String] = []
+        controller.makeHistoryWriter = { _ in { saved.append($0) } }
+        let windows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        controller.beginHistory(source, secure: false)
+        controller.completeInterrupted("test-partial")
+        XCTAssertFalse(controller.status.isEmpty)
+        XCTAssertFalse(controller.status.contains("test-partial"))
+        XCTAssertEqual(saved, ["test-partial"])
+        let notice = controller.status
+        controller.stopForPrivacy()
+        XCTAssertTrue(controller.status.isEmpty)
+        controller.beginHistory(source, secure: false)
+        controller.completeInterrupted("")
+        XCTAssertFalse(controller.status.isEmpty)
+        XCTAssertNotEqual(notice, controller.status)
+        let emptyResult = controller.status
+        controller.completeInterrupted("not confirmed", failed: false)
+        XCTAssertEqual(controller.status, emptyResult)
+        XCTAssertEqual(saved, ["test-partial"])
+        XCTAssertTrue(NSApp.windows.allSatisfy { windows.contains(ObjectIdentifier($0)) })
+    }
+
     func testUnconfirmedInsertionSavesOnceWithoutPresentingOrReopeningText() throws {
         _ = NSApplication.shared
         let suite = "org.lenta.dictation." + UUID().uuidString

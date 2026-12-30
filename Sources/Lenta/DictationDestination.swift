@@ -27,6 +27,7 @@ struct DictationDestination {
     private let initialSelection: CFRange
     private let selectedText: String?
     let webEditor: Bool
+    private let multilineWebEditor: Bool
     private let context: DraftContext?
 
     private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -38,8 +39,11 @@ struct DictationDestination {
     private func read(_ name: String) -> CFTypeRef? { Self.read(field, name) }
 
     private static func selection(of element: AXUIElement) -> CFRange? {
-        guard let value = read(element, kAXSelectedTextRangeAttribute),
-              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        selectedRange(read(element, kAXSelectedTextRangeAttribute))
+    }
+
+    private static func selectedRange(_ value: CFTypeRef?) -> CFRange? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         let ax = value as! AXValue
         var range = CFRange()
         guard AXValueGetType(ax) == .cfRange, AXValueGetValue(ax, .cfRange, &range),
@@ -160,8 +164,9 @@ struct DictationDestination {
                         if let range, let web = isWebEditor(field), !Task.isCancelled {
                             let value = range.length == 0 ? read(field, kAXValueAttribute) as? String : nil
                             let context = DraftContext(value: draftValue(value, webEditor: web), caret: range)
-                            return Self(pid: pid, field: field, initialSelection: range,
-                                        selectedText: selected, webEditor: web, context: context)
+                            let multiline = web && context != nil && read(field, kAXRoleAttribute) as? String == kAXTextAreaRole
+                            return Self(pid: pid, field: field, initialSelection: range, selectedText: selected,
+                                        webEditor: web, multilineWebEditor: multiline, context: context)
                         }
                     }
                 } else if pinned != nil { return nil }
@@ -202,16 +207,70 @@ struct DictationDestination {
                 $0.value == 0x2028 || $0.value == 0x2029 || (0xf700...0xf8ff).contains($0.value) }
     }
 
-    // A web editor may split a paragraph into several DOM nodes, changing
-    // AX offsets. Keep only the live preview flat. Preserve LF in history
-    // and commit the complete text once, never a Return key or bare newline.
+    // Single-line inputs and breaks that cannot be appended safely stay flat.
     static func webPreview(_ text: String) -> String {
         guard text.utf8.contains(10) else { return text }
         return text.split(separator: "\n").joined(separator: " ")
     }
 
-    func previewText(_ text: String) -> String {
-        webEditor ? Self.webPreview(text) : text
+    // Hold sentence punctuation while it could still introduce a line break.
+    // A single event can then append "!\nToday" without selecting the "!".
+    // Chromium can collapse an empty paragraph in AXValue, so keep double
+    // breaks flat until the final edit. Never change an earlier live line.
+    static func multilineWebPreview(_ text: String, confirmed: String) -> String {
+        var prefix = text[...]
+        while let last = prefix.last, ".,!?;:…".contains(last) { prefix.removeLast() }
+        guard prefix.utf8.contains(10) else { return String(prefix) }
+        guard let first = prefix.first, !first.isWhitespace else { return webPreview(String(prefix)) }
+        guard prefix.utf8.starts(with: confirmed.utf8) else {
+            // A corrected opening may still have an unambiguous word
+            // anchor in DictationDraft. Preserve a safe punctuation + LF
+            // pair for it. DraftEdit checks the actual append separately.
+            if let line = prefix.firstIndex(of: "\n"), line > prefix.startIndex,
+               ".,!?;:…".contains(prefix[prefix.index(before: line)]), !prefix.contains("\n\n") {
+                return String(prefix)
+            }
+            return webPreview(String(prefix))
+        }
+        let boundary = prefix.utf8.index(prefix.startIndex, offsetBy: confirmed.utf8.count)
+        guard boundary.samePosition(in: text) != nil else { return webPreview(String(prefix)) }
+        let addition = prefix[boundary...]
+        guard addition.utf8.contains(10) else { return String(prefix) }
+        if addition.first?.isWhitespace == true || addition.contains("\n\n") {
+            // The draft can send the next word first, then append the
+            // punctuation and break together without a leading space.
+            if let line = addition.firstIndex(of: "\n"), line > addition.startIndex,
+               ".,!?;:…".contains(addition[addition.index(before: line)]), !addition.contains("\n\n") {
+                return String(prefix)
+            }
+            let flat = webPreview(String(addition))
+            let space = !confirmed.isEmpty && !flat.isEmpty && addition.first == "\n" ? " " : ""
+            return confirmed + space + flat
+        }
+        return String(prefix)
+    }
+
+    // Chromium exposes both textareas and editable HTML as AXTextArea.
+    // Once a word is visible, rich editors expose descendants. Their AX
+    // offsets may omit paragraph boundaries even when AXValue is exact.
+    private func hasFlatTextStorage(confirmed: String) -> Bool {
+        guard multilineWebEditor, !confirmed.isEmpty else { return false }
+        var count: CFIndex = 0
+        return AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &count) == .success && count == 0
+    }
+
+    static func webDraft(_ text: String, confirmed: String, flatStorage: () -> Bool) -> String {
+        let candidate = multilineWebPreview(text, confirmed: confirmed)
+        if candidate.utf8.contains(10), !confirmed.utf8.contains(10), !flatStorage() {
+            return webPreview(candidate)
+        }
+        return candidate
+    }
+
+    func previewText(_ text: String, confirmed: String = "") -> String {
+        guard webEditor else { return text }
+        guard multilineWebEditor else { return Self.webPreview(text) }
+        return Self.webDraft(text, confirmed: confirmed) { hasFlatTextStorage(confirmed: confirmed) }
     }
 
     // Single-line web inputs cannot accept LF. Resolve the visible form
@@ -359,9 +418,26 @@ struct DictationDestination {
         await insert(text, inline: false, sessionActive: sessionActive)
     }
 
-    @MainActor private func insert(_ text: String, inline: Bool, sessionActive: @MainActor () -> Bool) async -> Bool {
+    // Read value and caret together so an arriving event cannot normally
+    // put the old value and the new caret in two consecutive AX responses.
+    private func liveWebSnapshot() -> (value: String, caret: CFRange)? {
+        let attributes = [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute] as CFArray
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(field, attributes, [], &values) == .success,
+              let fields = values as? [Any], fields.count == 3,
+              fields[0] as? String == kAXTextAreaRole, let value = fields[1] as? String,
+              let caret = Self.selectedRange(fields[2] as AnyObject) else { return nil }
+        guard let normalized = Self.draftValue(value, webEditor: true) else { return nil }
+        return (normalized, caret)
+    }
+
+    @MainActor private func insert(_ text: String, inline: Bool, liveWebLine: Bool = false,
+                                   sessionActive: @MainActor () -> Bool) async -> Bool {
         let range = initialSelection
         guard !text.isEmpty, sessionActive(), text.utf16.count <= Int.max - range.location else { return false }
+        if liveWebLine {
+            guard inline, webEditor, multilineWebEditor, range.length == 0 else { return false }
+        }
         if webEditor && Self.modifiersHeld {
             guard unchanged(range) else { return false }
             for _ in 0..<20 {
@@ -381,6 +457,10 @@ struct DictationDestination {
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
+            if liveWebLine {
+                guard let snapshot = liveWebSnapshot() else { return nil }
+                return context?.confirmsWebAppend(text, value: snapshot.value, caret: snapshot.caret)
+            }
             // The final multiline commit will never be replaced. Chromium's
             // caret may exclude line breaks, so verify the entire field instead.
             if multiline, let context {
@@ -480,12 +560,32 @@ extension DictationDestination {
             guard let caret, caret.length == 0, caret.location == start + draft.utf16.count else { return false }
             return matches(draft, value: value)
         }
+
+        // The shifted context includes every previously confirmed word.
+        // Poll while the exact old value and caret remain visible. A changed
+        // offset, separator or neighbour permanently ends this preview.
+        func confirmsWebAppend(_ addition: String, value: String?, caret: CFRange?) -> Bool? {
+            if owns(addition, value: value, caret: caret) { return true }
+            if owns("", value: value, caret: caret) { return false }
+            return nil
+        }
     }
 
     struct DraftEdit {
         let context: DraftContext
         let removed: String
         let inserted: String
+
+        // Some editors support individual AX reads, but no batch reads.
+        // Before sending we can defer to final commit. After sending, an
+        // unknown response must still stop delivery to avoid duplicates.
+        func liveWebRefusal(snapshot: (value: String, caret: CFRange)?) -> PreviewResult? {
+            guard let snapshot else { return .skippedForSelection }
+            guard removed.isEmpty, context.owns("", value: snapshot.value, caret: snapshot.caret) else {
+                return .interrupted
+            }
+            return nil
+        }
 
         // Retain the exact shared prefix as part of the guarded surroundings.
         // Appending words then needs no visible selection at all.
@@ -503,7 +603,8 @@ extension DictationDestination {
             }
             // Shortening needs a nonempty replacement. A web paragraph
             // break also needs a leading printable character in the same event.
-            while new > text.startIndex && (new == text.endIndex || (multiline && text[new].isWhitespace)) {
+            let needsLeadingText = multiline && (new == text.endIndex || text[new...].utf8.contains(10))
+            while new > text.startIndex && (new == text.endIndex || (needsLeadingText && text[new].isWhitespace)) {
                 previous.formIndex(before: &old)
                 text.formIndex(before: &new)
             }
@@ -569,7 +670,8 @@ extension DictationDestination {
         // A timed-out selection request may still take effect. On the web
         // path we can wait for the exact range and text without setting it again.
         guard result == .success || (webEditor && result == .cannotComplete) else { return nil }
-        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft, webEditor: webEditor, context: context)
+        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft,
+                    webEditor: webEditor, multilineWebEditor: multilineWebEditor, context: context)
     }
 
     // Chromium can expose the old caret for several frames, then the
@@ -652,18 +754,27 @@ extension DictationDestination {
             // Even an apparent append can require full replacement if the
             // shifted context is too long or would split a grapheme.
             if !allowSelection && !edit.removed.isEmpty { return .skippedForSelection }
-            let confirmed = await writeDraft(edit, previous: previous, context: context, sessionActive: sessionActive)
+            let liveWebLine = webEditor && !allowSelection && text.utf8.contains(10)
+            if liveWebLine && edit.inserted.utf8.contains(10) &&
+                (edit.inserted.contains("\n\n") || !hasFlatTextStorage(confirmed: previous)) {
+                return .skippedForSelection
+            }
+            if liveWebLine, let refusal = edit.liveWebRefusal(snapshot: liveWebSnapshot()) {
+                return refusal
+            }
+            let confirmed = await writeDraft(edit, previous: previous, context: context,
+                                             liveWebLine: liveWebLine, sessionActive: sessionActive)
             return confirmed ? .confirmed : .interrupted
         }
     }
 
     @MainActor private func writeDraft(_ edit: DraftEdit, previous: String, context: DraftContext,
-                                       sessionActive: @MainActor () -> Bool) async -> Bool {
+                                       liveWebLine: Bool, sessionActive: @MainActor () -> Bool) async -> Bool {
         let range = edit.context.range(for: edit.removed)
         let anchor = Self(pid: pid, field: field, initialSelection: range, selectedText: edit.removed.isEmpty ? nil : edit.removed,
-                          webEditor: webEditor, context: edit.context)
+                          webEditor: webEditor, multilineWebEditor: multilineWebEditor, context: edit.context)
         if edit.removed.isEmpty {
-            return await anchor.insert(edit.inserted, inline: true, sessionActive: sessionActive)
+            return await anchor.insert(edit.inserted, inline: true, liveWebLine: liveWebLine, sessionActive: sessionActive)
         }
         guard sessionActive(), let target = anchor.selectDraft(edit.removed, sessionActive: sessionActive) else { return false }
         if webEditor {

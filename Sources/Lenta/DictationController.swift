@@ -456,10 +456,11 @@ private actor SpeechDecoder {
                     guard self.recipientIsActive else { self.leaveRecipient(); return }
                     guard let target = self.destination else { continue }
                     let displayed = words.map {
-                        target.previewText(DictationFormatting.previewPrefix($0, language: self.language))
+                        target.previewText(DictationFormatting.previewPrefix($0, language: self.language),
+                                           confirmed: self.draft.confirmed)
                     }
-                    guard self.draft.observe(words, preview: displayed,
-                                            modifiersHeld: DictationDestination.modifiersHeld),
+                    guard self.draft.observe(words, preview: displayed, web: target.webEditor,
+                                            language: self.language, modifiersHeld: DictationDestination.modifiersHeld),
                           let preview = self.draft.pendingPreview else { continue }
                     let previous = self.draft.confirmed
                     let result = await target.updatePreview(from: previous, to: preview) {
@@ -511,17 +512,11 @@ private actor SpeechDecoder {
             partialTask = nil
             guard let text, DictationFormatting.isStandaloneBreak(text) ||
                     text.contains(where: { !$0.isWhitespace }) else {
-                let draft = self.draft.lastNonempty
-                if draft.isEmpty {
-                    stopForPrivacy()
-                    status = L10n.tr("Не удалось распознать речь.")
-                } else {
-                    complete(draft)
-                }
+                completeInterrupted(self.draft.lastNonempty, failed: recorder.failed)
                 return
             }
             guard !recorder.failed else {
-                complete(text)
+                completeInterrupted(text)
                 return
             }
             let target = destination
@@ -548,6 +543,15 @@ private actor SpeechDecoder {
 
     func beginHistory(_ source: NSRunningApplication?, secure: Bool) {
         historyWriter = secure ? nil : source.flatMap { makeHistoryWriter?($0) }
+    }
+
+    // Only the settings status may outlive an interrupted recording.
+    // Do not reopen an editor, retry insertion or expose the transcript.
+    func completeInterrupted(_ partial: String, failed: Bool = true) {
+        complete(partial)
+        status = failed && partial.contains(where: { !$0.isWhitespace })
+            ? L10n.tr("Диктовка прервалась. Проверьте текст.")
+            : L10n.tr("Не удалось распознать речь.")
     }
 
     func complete(_ text: String) {
@@ -590,6 +594,8 @@ struct DictationDraft {
     private(set) var interrupted = false
     private var latest = ""
     private var initialAgreement: String?
+    private var opening = [String]()
+    private var beforeCommand: String?
     private var settleAt: ContinuousClock.Instant?
     private var confirmedSource = ""
     private var pending: (displayed: String, source: String)?
@@ -602,17 +608,24 @@ struct DictationDraft {
 
     // The stream only emits changes. A nil tick can settle the last word
     // during a pause, while an explicit empty event retracts it immediately.
-    mutating func observe(_ words: String?, preview: String? = nil, modifiersHeld: Bool = false,
+    mutating func observe(_ words: String?, preview: String? = nil, web: Bool = false,
+                          language: String = "", modifiersHeld: Bool = false,
                           now: ContinuousClock.Instant = .now) -> Bool {
         guard !interrupted, pending == nil else { return false }
-        let candidate: String
+        var candidate: String
         if let words {
+            let previousWords = lastNonempty
             let hasText = words.contains { !$0.isWhitespace }
             if hasText { lastNonempty = words }
             let previous = latest
             latest = hasText ? (preview ?? words) : ""
             settleAt = nil
-            guard !latest.isEmpty else { return false }
+            beforeCommand = nil
+            guard !latest.isEmpty else {
+                opening = []
+                initialAgreement = nil
+                return false
+            }
             let hasMore = latest.contains(where: \.isWhitespace)
             if confirmed.isEmpty {
                 // The first result can already contain an entire speculative
@@ -621,15 +634,40 @@ struct DictationDraft {
                 while let last = word.last, ".,!?;:…".contains(last) { word.removeLast() }
                 candidate = String(word)
                 initialAgreement = hasMore ? candidate : nil
+                opening = hasMore ? Self.firstWords(latest) : []
+            } else if latest.last == "\n", words.last == "\n",
+                      let tail = Self.suffix(of: latest, after: confirmed),
+                      tail == "\n" || (tail.count == 2 && tail.first.map { ".,!?;:…".contains($0) } == true) {
+                // A spoken break after visible words is explicit. No need to
+                // wait for another hypothesis about the following sentence.
+                candidate = latest
             } else {
                 let agreed = Self.agreedPrefix(previous, latest)
-                // A spurious first phrase can repeat once before the decoder
-                // corrects it. Require a third observation just for this tail.
+                // A speculative sentence can repeat before the decoder
+                // corrects it. Release the second word if the two guesses
+                // differ just beyond it. Compare the source because a web
+                // preview may hide both punctuation and a trailing newline.
                 if let initialAgreement {
-                    candidate = Self.agreedPrefix(initialAgreement, agreed)
+                    if hasMore, latest.utf8.starts(with: confirmed.utf8) {
+                        opening = Self.firstWords(latest)
+                    }
                     self.initialAgreement = agreed
+                    let revisedTail = agreed.last?.isLetter == true
+                        && agreed.split(maxSplits: 2, whereSeparator: \.isWhitespace).count == 2
+                        && !words.utf8.starts(with: previousWords.utf8)
+                    candidate = revisedTail || canResumeOpening(agreed)
+                        ? agreed : Self.agreedPrefix(initialAgreement, agreed)
                 } else {
                     candidate = agreed
+                }
+            }
+            // Preserve the full hypothesis for the next comparison. A new
+            // unrelated word should release its predecessor immediately.
+            if let stop = DictationFormatting.commandBoundary(words, language: language) {
+                let limit = web && !latest.utf8.starts(with: stop.utf8) ? DictationDestination.webPreview(stop) : stop
+                if latest.utf8.starts(with: limit.utf8), latest.utf8.count > limit.utf8.count {
+                    if candidate.utf8.starts(with: limit.utf8) { candidate = limit }
+                    beforeCommand = limit
                 }
             }
             if !candidate.utf8.elementsEqual(latest.utf8) {
@@ -637,15 +675,39 @@ struct DictationDraft {
             }
         } else {
             guard readyToSettle(at: now), !modifiersHeld else { return false }
-            settleAt = nil
-            candidate = latest
+            if let beforeCommand {
+                candidate = beforeCommand
+                self.beforeCommand = nil
+                settleAt = now.advanced(by: .milliseconds(350))
+            } else {
+                settleAt = nil
+                candidate = latest
+            }
         }
         if modifiersHeld {
             if settleAt == nil { settleAt = now.advanced(by: .milliseconds(100)) }
             return false
         }
-        guard !candidate.isEmpty, let next = extendingPreview(candidate) else { return false }
-        pending = (next, candidate)
+        // A shared prefix can end at "!" even if the two individual guesses
+        // both continue. Keep it until it can carry the next line in one edit.
+        var stable = candidate[...]
+        if web, !candidate.utf8.elementsEqual(latest.utf8) {
+            while let last = stable.last, ".,!?;:… ".contains(last) { stable.removeLast() }
+        }
+        // A multiline web event cannot start with a space. Append the
+        // words without selecting anything, then let the existing preview
+        // loop recheck focus and ownership for the punctuation plus break.
+        if web, stable.utf8.contains(10), let growth = Self.suffix(of: String(stable), after: confirmed),
+           growth.first == " ", let line = growth.firstIndex(of: "\n") {
+            let mark = growth.index(before: line)
+            if ".,!?;:…".contains(growth[mark]), growth[..<mark].contains(where: { !$0.isWhitespace }) {
+                stable = growth.base[..<mark]
+                if settleAt == nil { settleAt = now.advanced(by: .milliseconds(100)) }
+            }
+        }
+        let source = String(stable)
+        guard !source.isEmpty, let next = extendingPreview(source) else { return false }
+        pending = (next, source)
         return true
     }
 
@@ -673,6 +735,33 @@ struct DictationDraft {
         return text[end...]
     }
 
+    private static func key(_ word: Substring) -> String {
+        word.trimmingCharacters(in: .punctuationCharacters).lowercased()
+    }
+
+    private static func firstWords(_ text: String) -> [String] {
+        text.split(maxSplits: 3, whereSeparator: \.isWhitespace).prefix(3).map(key)
+    }
+
+    // Keep the first word on screen until the final edit. A changed
+    // inflection needs both a neighbour from the original phrase and
+    // agreement between two new observations. A pause alone isn't evidence.
+    private func canResumeOpening(_ text: String) -> Bool {
+        guard opening.count >= 2, let initialAgreement,
+              opening[0] == Self.key(confirmedSource[...]) else { return false }
+        func changedEnding(_ old: String, _ new: String) -> Bool {
+            old.count >= 3 && old != new && old.allSatisfy(\.isLetter) && new.last?.isLetter == true
+                && old.dropLast() == new.dropLast()
+        }
+        let current = Self.firstWords(text)
+        guard current.count >= 2, changedEnding(opening[0], current[0]) else { return false }
+        let required = opening[1] == current[1] ? 2 : 3
+        guard opening.count >= required, current.count >= required,
+              current[required - 1].count >= 3, current[required - 1].allSatisfy(\.isLetter),
+              Self.firstWords(initialAgreement).prefix(required) == current.prefix(required) else { return false }
+        return required == 2 || (changedEnding(opening[1], current[1]) && opening[2] == current[2])
+    }
+
     // A revision can shift earlier words. Only resume after a matching
     // phrase, never at an estimated word count or inside a corrected word.
     private func extendingPreview(_ next: String) -> String? {
@@ -680,17 +769,32 @@ struct DictationDraft {
         if let growth = Self.suffix(of: next, after: confirmedSource) {
             return growth.isEmpty ? nil : confirmed + growth
         }
-        func key(_ word: Substring) -> String {
-            word.trimmingCharacters(in: .punctuationCharacters).lowercased()
-        }
-        let anchor = confirmedSource.split(whereSeparator: \.isWhitespace).suffix(2).map(key)
+        let anchor = confirmedSource.split(whereSeparator: \.isWhitespace).suffix(2).map(Self.key)
         let words = next.split(whereSeparator: \.isWhitespace)
         guard !anchor.isEmpty, !anchor.contains(""), words.count > anchor.count else { return nil }
         let matches = words.indices.filter { index in
-            index + 1 >= anchor.count && words[...index].suffix(anchor.count).map(key) == anchor
+            index + 1 >= anchor.count && words[...index].suffix(anchor.count).map(Self.key) == anchor
         }
-        guard matches.count == 1, let index = matches.first, index + 1 < words.count else { return nil }
-        let start = confirmed.last?.isWhitespace == true ? words[index + 1].startIndex : words[index].endIndex
+        let index: Int
+        if matches.isEmpty, anchor.count == 1, canResumeOpening(next) {
+            let first = Self.key(words[0])
+            guard !words.dropFirst().contains(where: { Self.key($0) == first }) else { return nil }
+            index = 0
+        } else {
+            guard matches.count == 1, let match = matches.first,
+                  anchor.count > 1 || match == 0, match + 1 < words.count else { return nil }
+            index = match
+        }
+        var start = confirmed.last?.isWhitespace == true ? words[index + 1].startIndex : words[index].endIndex
+        // Keep the punctuation attached to a line break. A web editor can
+        // then receive the complete addition without selecting the draft.
+        if next[start] == "\n", confirmed.last?.isPunctuation == false {
+            while start > words[index].startIndex {
+                let before = next.index(before: start)
+                guard ".,!?;:…".contains(next[before]) else { break }
+                start = before
+            }
+        }
         return confirmed + next[start...]
     }
 
@@ -706,7 +810,10 @@ struct DictationDraft {
         case .confirmed:
             confirmed = pending.displayed
             confirmedSource = pending.source
-            if initialAgreement != nil, confirmed.contains(where: \.isWhitespace) { initialAgreement = nil }
+            if initialAgreement != nil, confirmed.contains(where: \.isWhitespace) {
+                initialAgreement = nil
+                opening = []
+            }
         case .interrupted: interrupted = true
         }
     }
