@@ -82,7 +82,9 @@ If Lenta detects that the target window changed before a paste, the card stays o
 
 If you pause history, edit app exclusions or switch the key and token filter on or off during recording or recognition, Lenta skips the entire phrase in history. If Lenta detects secure input, dictation stops. Words already inserted may remain in the field.
 
-**Alternative shortcut.** Under **Dictation shortcut**, choose **Microphone · ⌃⌥D**. On compatible keyboards Lenta temporarily maps the microphone key to F5. Custom mappings take priority. Turning off dictation or quitting Lenta releases the mapping.
+**Microphone key.** Press it without Fn. Under **Dictation shortcut**, choose **F5** or **⌃⌥D** as a second way to start and stop dictation. On compatible keyboards Lenta temporarily maps the microphone key to F5. Turning off dictation or quitting Lenta releases that mapping.
+
+If the key is unavailable, check the reason in Settings. Lenta retries after wake if the keyboard is still starting up. If there is a conflict, check your existing microphone and F5 mappings, then click **Retry**. Lenta preserves your mappings. Retrying does not start recording.
 
 ## 3. Adjust the shelf
 

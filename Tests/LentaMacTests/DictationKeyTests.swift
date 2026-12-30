@@ -45,4 +45,13 @@ final class DictationKeyTests: XCTestCase {
             XCTAssertNil(failure.retryDelay(attempt: 0))
         }
     }
+
+    @MainActor func testShortcutDoesNotAdvertiseAnUnavailableMicrophoneKey() async {
+        for key in ["F5", "⌃⌥D"] {
+            XCTAssertEqual(DictationSettings.keyLabel(key, available: false), key)
+            let both = DictationSettings.keyLabel(key, available: true)
+            XCTAssertTrue(both.contains(key))
+            XCTAssertNotEqual(both, key)
+        }
+    }
 }

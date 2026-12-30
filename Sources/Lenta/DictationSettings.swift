@@ -46,6 +46,11 @@ import SwiftUI
         .settingsRow(title)
     }
 
+    static func keyLabel(_ alternative: String, available: Bool) -> String {
+        guard available else { return alternative }
+        return [L10n.tr("Микрофон"), alternative].formatted(.list(type: .or).locale(L10n.locale))
+    }
+
     static func explanation(_ failure: DictationKeyFailure) -> String {
         switch failure {
         case .unavailable: return L10n.tr("Не найдена клавиатура с поддержкой клавиши микрофона.")
@@ -63,8 +68,8 @@ import SwiftUI
                 .disabled(speech.busy && !speech.enabled)
             Divider()
             let language = Self.name(speech.language)
-            let shortcut = L10n.tr("Микрофон") + " · ⌃⌥D"
-            let functionKey = L10n.tr("Микрофон") + " · F5"
+            let shortcut = Self.keyLabel("⌃⌥D", available: speech.keyFailure == nil)
+            let functionKey = Self.keyLabel("F5", available: speech.keyFailure == nil)
             let width = max(Self.menuWidth(shortcut), Self.menuWidth(functionKey))
             choice(L10n.tr("Язык диктовки"), value: language, width: max(width, Self.menuWidth(language))) {
                 Picker(L10n.tr("Язык диктовки"), selection: Binding(get: { speech.language }, set: speech.selectLanguage)) {
