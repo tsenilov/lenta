@@ -4,6 +4,10 @@ import Foundation
 /// Rendering a speculative tail copies this state, so corrections can undo a
 /// command without reinterpreting the entire recording on every update.
 struct DictationFormatting {
+    static func isStandaloneBreak(_ text: String) -> Bool {
+        text == "\n" || text == "\n\n"
+    }
+
     private static let russian = [
         "новая строка": "\n", "новый абзац": "\n\n",
         "точка": ".", "запятая": ",", "двоеточие": ":", "многоточие": "…",
@@ -22,11 +26,11 @@ struct DictationFormatting {
         "same", "during"
     ]
     // “Это точка” introduces a noun, but “проверь это” can end a clause.
-    private static let ambiguousBefore: Set<String> = ["это", "здесь", "this", "that"]
-    private static let literalIntroducers: Set<String> = [
-        "что", "вот", "где", "разве", "ведь", "не", "а", "и", "но", "ли", "почему", "зачем", "если", "теперь",
-        "is", "was", "during", "in", "for", "of",
-        "at", "over", "within", "from", "before", "after", "throughout"
+    private static let commandPredecessors: [String: Set<String>] = [
+        "это": ["проверь", "проверьте", "сделай", "сделайте", "запиши", "запомни", "прочитай"],
+        "здесь": ["я", "мы", "они", "ты", "вы", "он", "она", "буду", "остановись"],
+        "this": ["check", "try", "do", "read", "save"],
+        "that": ["check", "try", "do", "read", "save"]
     ]
     private static let periodModifiers: Set<String> = [
         "time", "trial", "grace", "long", "short", "first", "second", "last"
@@ -133,9 +137,9 @@ struct DictationFormatting {
             // “Где вопросительный знак” names it. “Ты где” ends a question.
             let endsQuestion = first == "где" && (previous == "ты" || previous == "вы")
             literalContext = (Self.literalBefore.contains(first) && !endsQuestion) ||
-                (Self.ambiguousBefore.contains(first) &&
-                 (previous.isEmpty || Self.literalIntroducers.contains(previous) ||
-                  output.last.map { ".,!?;:…".contains($0) } == true))
+                (Self.commandPredecessors[first].map { predecessors in
+                    !predecessors.contains(previous) || output.last.map { ".,!?;:…".contains($0) } == true
+                } ?? false)
             if capitalizeNext, let initial = word.text.first, initial.isLowercase,
                !word.text.dropFirst().contains(where: { $0.isUppercase }) {
                 word = DictationWord(text: initial.uppercased() + String(word.text.dropFirst()), join: word.join)

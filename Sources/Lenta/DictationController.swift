@@ -509,7 +509,8 @@ private actor SpeechDecoder {
             await preview?.value
             guard !Task.isCancelled, checkSession() else { return }
             partialTask = nil
-            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let text, DictationFormatting.isStandaloneBreak(text) ||
+                    text.contains(where: { !$0.isWhitespace }) else {
                 let draft = self.draft.lastNonempty
                 if draft.isEmpty {
                     stopForPrivacy()

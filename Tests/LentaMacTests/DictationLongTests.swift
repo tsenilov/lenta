@@ -154,6 +154,13 @@ final class DictationLongTests: XCTestCase {
         }
     }
 
+    func testStandaloneLineAndParagraphCommands() {
+        XCTAssertEqual(render("новая строка", "ru"), "\n")
+        XCTAssertEqual(render("новый абзац", "ru"), "\n\n")
+        XCTAssertEqual(render("new line", "en"), "\n")
+        XCTAssertEqual(render("new paragraph", "en"), "\n\n")
+    }
+
     func testCommandsAfterPronounsAndChainedBreaks() {
         XCTAssertEqual(render("Проверь это точка новая строка открой отчёт", "ru"), "Проверь это.\nОткрой отчёт")
         XCTAssertEqual(render("Проверь это новая строка дальше", "ru"), "Проверь это\nДальше")
@@ -168,7 +175,7 @@ final class DictationLongTests: XCTestCase {
     }
 
     func testCommandWordsInLiteralPhrasesStayIntact() {
-        for phrase in ["Это точка.", "Это точка доступа", "Вот это точка на карте", "Я знаю что это точка",
+        for phrase in ["На схеме это точка А", "Это точка.", "Это точка доступа", "Вот это точка на карте", "Я знаю что это точка",
                        "Здесь новая строка таблицы", "Добавленная здесь новая строка таблицы", "Появилась точка с запятой",
                        "Добавлен знак. Это точка", "Да, это точка.", "Найдена точка пересечения",
                        "Где вопросительный знак?", "А это точка?", "Нужна ли здесь запятая?", "Почему здесь новый абзац?",
@@ -177,7 +184,7 @@ final class DictationLongTests: XCTestCase {
                        "Привет, мировосклицательный знак."] {
             XCTAssertEqual(render(phrase, "ru"), phrase)
         }
-        for phrase in ["During this period we worked", "Read that new line of code", "A trial period",
+        for phrase in ["I remember that period well", "During this period we worked", "Read that new line of code", "A trial period",
                        "This new line is short", "Is that a question mark"] {
             XCTAssertEqual(render(phrase, "en"), phrase)
         }

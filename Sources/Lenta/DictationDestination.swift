@@ -226,7 +226,17 @@ struct DictationDestination {
         }
     }
 
+    static func permitsStandaloneBreak(web: Bool, role: String?, selectionLength: Int) -> Bool {
+        !web && role == kAXTextAreaRole && selectionLength == 0
+    }
+
     func finalText(_ text: String) -> String? {
+        // A spoken line break may update a native caret, never clear a selection
+        // or synthesize a Return in a web composer.
+        if DictationFormatting.isStandaloneBreak(text) {
+            return Self.permitsStandaloneBreak(web: webEditor, role: read(kAXRoleAttribute) as? String,
+                                               selectionLength: initialSelection.length) ? text : nil
+        }
         guard webEditor, text.utf8.contains(10) else { return text }
         return Self.finalWebText(text, role: read(kAXRoleAttribute) as? String)
     }

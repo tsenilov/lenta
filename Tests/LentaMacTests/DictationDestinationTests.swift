@@ -91,6 +91,15 @@ final class DictationDestinationTests: XCTestCase {
                                            value: "[Да.]", web: true))
     }
 
+    func testStandaloneBreakOnlyAtNativeMultilineCaret() {
+        let allows = DictationDestination.permitsStandaloneBreak
+        XCTAssertTrue(allows(false, kAXTextAreaRole, 0))
+        XCTAssertFalse(allows(true, kAXTextAreaRole, 0))
+        XCTAssertFalse(allows(false, kAXTextAreaRole, 1))
+        XCTAssertFalse(allows(false, kAXTextFieldRole, 0))
+        XCTAssertFalse(allows(false, nil, 0))
+    }
+
     func testOnlyTheSingleWebParagraphMarkerCountsAsEmpty() {
         XCTAssertNil(DictationDestination.draftValue(nil, webEditor: true))
         XCTAssertEqual(DictationDestination.draftValue("\n", webEditor: true), "")
