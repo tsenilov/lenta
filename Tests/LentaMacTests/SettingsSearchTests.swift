@@ -5,6 +5,67 @@ import LentaCore
 @testable import Lenta
 
 final class SettingsSearchTests: XCTestCase {
+    @MainActor func testScopedPermissionSearchTracksGlobalAccessAndDeniedDestination() throws {
+        var global = true
+        let permission = PastePermission(scoped: true, authorize: { _, prompt in
+            XCTAssertFalse(prompt)
+            return false
+        }, allApplications: { global }, preflight: { true })
+        func visible(_ page: PreferencesView.Page, _ key: String, mouseEnabled: Bool = true) -> Bool {
+            let row = L10n.tr(key)
+            let item = SettingsDestination(page: page, heading: "", label: row, row: row)
+            return PreferencesView.isPermissionActionVisible(item, permission: permission,
+                                                             mouseEnabled: mouseEnabled, scoped: true)
+        }
+
+        for page in [PreferencesView.Page.general, .mouse] {
+            XCTAssertFalse(visible(page, "Выбрать приложение…"))
+            XCTAssertFalse(visible(page, "Разрешить для всех приложений…"))
+        }
+        XCTAssertFalse(visible(.general, "Разрешить автовставку…"))
+        XCTAssertTrue(visible(.general, "Проверить доступ"))
+        XCTAssertTrue(visible(.general, "Открыть разрешения macOS"))
+
+        permission.select(try XCTUnwrap(PastePermission.Target(bundleID: "test.editor", name: nil)))
+        XCTAssertTrue(visible(.general, "Выбрать приложение…"))
+        XCTAssertFalse(visible(.general, "Разрешить для всех приложений…"))
+        XCTAssertFalse(visible(.mouse, "Выбрать приложение…"))
+
+        global = false
+        permission.refresh()
+        XCTAssertFalse(visible(.general, "Открыть разрешения macOS"))
+        for key in ["Выбрать приложение…", "Разрешить для всех приложений…"] {
+            XCTAssertTrue(visible(.general, key))
+            XCTAssertTrue(visible(.mouse, key))
+            XCTAssertFalse(visible(.mouse, key, mouseEnabled: false))
+        }
+    }
+
+    @MainActor func testLegacyPermissionSearchTracksAccessAndRestart() async {
+        var trusted = false
+        let permission = PastePermission(scoped: false, accessibility: { trusted }, preflight: { false },
+                                         freshProbe: { .init(accessibility: true, eventPosting: false) })
+        func visible(_ page: PreferencesView.Page, _ key: String, mouseEnabled: Bool = true) -> Bool {
+            let row = L10n.tr(key)
+            let item = SettingsDestination(page: page, heading: "", label: row, row: row)
+            return PreferencesView.isPermissionActionVisible(item, permission: permission,
+                                                             mouseEnabled: mouseEnabled, scoped: false)
+        }
+
+        XCTAssertTrue(visible(.general, "Разрешить автовставку…"))
+        XCTAssertTrue(visible(.mouse, "Открыть Универсальный доступ…"))
+        XCTAssertFalse(visible(.mouse, "Открыть Универсальный доступ…", mouseEnabled: false))
+        await permission.checkAgain(force: true)
+        XCTAssertTrue(permission.restartNeeded)
+        XCTAssertFalse(visible(.general, "Разрешить автовставку…"))
+
+        trusted = true
+        permission.refresh()
+        XCTAssertFalse(visible(.general, "Разрешить автовставку…"))
+        XCTAssertFalse(visible(.mouse, "Открыть Универсальный доступ…"))
+        XCTAssertTrue(visible(.general, "Открыть разрешения macOS"))
+    }
+
     @MainActor func testRepeatedSearchPreservesMatchesAndTracksManualOrder() {
         let search = SettingsDestination.Search()
         for (query, manual) in [("сортировку", true), ("сортировку", false), ("сортировку", true),

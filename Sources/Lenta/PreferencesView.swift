@@ -196,11 +196,32 @@ struct PreferencesView: View {
         storageSection = target.storageSection
     }
 
-    func resolveSearchResult(_ item: SettingsDestination) -> SettingsDestination? {
-        if item.row == L10n.tr("Выбрать приложение…") {
-            if item.page == .general && !model.pastePermission.needsApplicationChoice { return nil }
-            if item.page == .mouse && (!model.mouse.enabled || PasteEventPoster.canPostShortcut(model.pastePermission.snapshot)) { return nil }
+    // Match the controls rendered in PastePreferencesView and MousePreferencesView.
+    // A single denied destination affects paste even when global scrolling works.
+    static func isPermissionActionVisible(_ item: SettingsDestination, permission: PastePermission,
+                                          mouseEnabled: Bool, scoped: Bool = PastePermission.usesScopedAccess) -> Bool {
+        guard let row = item.row else { return true }
+        switch item.page {
+        case .general:
+            if row == L10n.tr("Выбрать приложение…") { return scoped && permission.needsApplicationChoice }
+            if row == L10n.tr("Разрешить для всех приложений…") { return scoped && !permission.snapshot.accessibility }
+            if row == L10n.tr("Разрешить автовставку…") { return !scoped && !permission.allowed && !permission.restartNeeded }
+            if row == L10n.tr("Открыть разрешения macOS") { return !scoped || permission.snapshot.accessibility }
+        case .mouse:
+            if row == L10n.tr("Выбрать приложение…") || row == L10n.tr("Разрешить для всех приложений…") {
+                return scoped && mouseEnabled && !PasteEventPoster.canPostShortcut(permission.snapshot)
+            }
+            if row == L10n.tr("Открыть Универсальный доступ…") {
+                return !scoped && mouseEnabled && !permission.snapshot.legacyAllowed
+            }
+        default: break
         }
+        return true
+    }
+
+    func resolveSearchResult(_ item: SettingsDestination) -> SettingsDestination? {
+        guard Self.isPermissionActionVisible(item, permission: model.pastePermission,
+                                             mouseEnabled: model.mouse.enabled) else { return nil }
         // A signed-out account has no remote backup controls to reveal.
         // Keep local exports, restore and the two schedules reachable.
         if item.page == .data, model.needsBackupConnection,
