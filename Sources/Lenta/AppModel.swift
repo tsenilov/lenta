@@ -2581,14 +2581,16 @@ import UniformTypeIdentifiers
         return { [weak self, weak session, captureGeneration] text in
             guard let self, let session, self.session === session,
                   self.captureGeneration == captureGeneration, !source.isTerminated else { return }
-            self.recordDictation(text, pid: source.processIdentifier)
+            self.recordDictation(text, source: source)
         }
     }
 
-    func recordDictation(_ text: String, pid: pid_t) {
+    // Keep the process identity captured at the start of dictation. A PID
+    // lookup at completion can fail transiently or identify a new process.
+    func recordDictation(_ text: String, source target: NSRunningApplication) {
         guard !paused, fatalError == nil, let session,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let target = NSRunningApplication(processIdentifier: pid), !target.isTerminated else { return }
+              !target.isTerminated else { return }
         let exclusions = ClipboardSourceGate.exclusions(excludedApps)
         if !exclusions.isEmpty {
             guard let bundle = target.bundleIdentifier, !bundle.isEmpty,
