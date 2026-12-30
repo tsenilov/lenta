@@ -33,6 +33,32 @@ final class PastePermissionTests: XCTestCase {
         XCTAssertEqual(openings, 1)
     }
 
+    @MainActor func testApplicationChoiceFollowsGlobalAndSpecificPermissionChanges() throws {
+        var global = true, posting = true, authorized = true
+        let permission = PastePermission(scoped: true, authorize: { _, prompt in
+            XCTAssertFalse(prompt)
+            return authorized
+        }, allApplications: { global }, preflight: { posting })
+        permission.refresh()
+        XCTAssertFalse(permission.needsApplicationChoice)
+        permission.select(try XCTUnwrap(PastePermission.Target(bundleID: "test.editor", name: nil)))
+        XCTAssertFalse(permission.needsApplicationChoice)
+        authorized = false
+        permission.refresh()
+        XCTAssertTrue(permission.needsApplicationChoice)
+        authorized = true
+        posting = false
+        permission.refresh()
+        XCTAssertTrue(permission.needsApplicationChoice)
+        global = false
+        posting = true
+        permission.refresh()
+        XCTAssertTrue(permission.needsApplicationChoice)
+        global = true
+        permission.refresh()
+        XCTAssertFalse(permission.needsApplicationChoice)
+    }
+
     @MainActor func testManualPasteNoticeDistinguishesDenialFocusTimeoutAndUnconfirmedAction() {
         let denial = ManualPasteNotice.message(for: .permissionRequired, destination: "Editor")
         let timeout = ManualPasteNotice.message(for: .timedOut, destination: "Editor")

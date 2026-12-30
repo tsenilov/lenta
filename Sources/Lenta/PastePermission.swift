@@ -48,6 +48,12 @@ import Combine
     @Published private(set) var freshSnapshot: Snapshot?
     @Published private(set) var checking = false
     @Published private(set) var recoveryStatus: String?
+    // A denied destination still needs a way to request access, even if
+    // the global checks succeeded. Otherwise avoid listing running apps.
+    var needsApplicationChoice: Bool {
+        scoped && (!PasteEventPoster.canPostShortcut(snapshot) || (target != nil && !allowed))
+    }
+
     var restartNeeded: Bool { !scoped && !allowed && freshSnapshot?.legacyAllowed == true }
     private let scoped: Bool
     private let authorize: (String, Bool) -> Bool

@@ -48,7 +48,7 @@ struct PastePreferencesView: View {
                 Text(L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if PastePermission.usesScopedAccess, let target = permission.target {
+            if permission.needsApplicationChoice, let target = permission.target {
                 Text(verbatim: permission.allowed
                     ? L10n.tr("Доступ для {0} разрешён", arguments: [target.name])
                     : L10n.tr("Доступ для {0} не выдан", arguments: [target.name]))
@@ -132,10 +132,12 @@ struct PastePreferencesView: View {
                 Button(L10n.tr("Разрешить для всех приложений…")) { permission.openSettings() }
                     .buttonStyle(.borderedProminent).settingsRow(L10n.tr("Разрешить для всех приложений…"))
             }
-            AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { app in
-                permission.setTarget(app)
-                permission.requestAccess()
-            }.settingsRow(L10n.tr("Выбрать приложение…"))
+            if permission.needsApplicationChoice {
+                AppPermissionPicker(title: L10n.tr("Выбрать приложение…")) { app in
+                    permission.setTarget(app)
+                    permission.requestAccess()
+                }.settingsRow(L10n.tr("Выбрать приложение…"))
+            }
         } else if permission.restartNeeded {
             Button(L10n.tr("Перезапустить Lenta")) { permission.restartApplication() }
                 .buttonStyle(.borderedProminent)
