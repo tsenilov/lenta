@@ -31,6 +31,31 @@ final class DictationDraftTests: XCTestCase {
         XCTAssertEqual(draft.confirmed, "Привет, мир!")
     }
 
+    @MainActor func testShortcutAfterObservationPreservesFinalEligibilityOnlyBeforeWrite() async {
+        for previous in ["", "Привет"] {
+            var draft = DictationDraft()
+            if !previous.isEmpty {
+                XCTAssertTrue(draft.observe(previous))
+                draft.completeWrite(.confirmed)
+            }
+            XCTAssertTrue(draft.observe("Привет, мир", modifiersHeld: false))
+            var waits = 0
+            let result = await DictationDestination.attemptPreview(
+                modifiersHeld: { true }, sessionActive: { true }, ownsDraft: { true },
+                sleep: { waits += 1 }, write: { XCTFail("Shortcut still held"); return true })
+            XCTAssertEqual(waits, 20)
+            XCTAssertEqual(result, .skippedForModifiers)
+            draft.completeWrite(result)
+            XCTAssertFalse(draft.interrupted)
+            XCTAssertEqual(draft.confirmed, previous)
+            XCTAssertEqual(draft.lastNonempty, "Привет, мир")
+            XCTAssertTrue(draft.observe("Привет, мир!"))
+            draft.completeWrite(.interrupted)
+            XCTAssertTrue(draft.interrupted)
+            XCTAssertEqual(draft.confirmed, previous)
+        }
+    }
+
     func testRetractedTailKeepsConfirmedWordsWithoutReplayingThem() {
         var draft = DictationDraft()
         XCTAssertFalse(draft.observe(""))

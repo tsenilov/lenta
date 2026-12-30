@@ -2,6 +2,23 @@ import XCTest
 @testable import Lenta
 
 final class DictationStreamTests: XCTestCase {
+    func testCanonicalEquivalenceCannotHideChangedUTF16InStream() throws {
+        var stream = DictationStreamText()
+        var draft = DictationDraft()
+        for (event, expected) in [
+            (#"[{"type":"partial","tail":[{"text":"ё"}]}]"#, "ё"),
+            (#"[{"type":"replace","words":[{"text":"е\u0308"}]}]"#, "е\u{308}"),
+            (#"[{"type":"replace","words":[{"text":"Å"}]}]"#, "Å"),
+            (#"[{"type":"replace","words":[{"text":"Å"}]}]"#, "Å")
+        ] {
+            let words = try XCTUnwrap(stream.update(Data(event.utf8)))
+            XCTAssertTrue(draft.observe(words))
+            draft.completeWrite(true)
+            XCTAssertEqual(Array(draft.confirmed.utf16), Array(expected.utf16))
+            XCTAssertNil(try stream.update(Data(event.utf8)))
+        }
+    }
+
     func testPartialCanCorrectOrClearItsTailWithoutRepeatingCommittedWords() throws {
         var stream = DictationStreamText()
         func update(_ events: String) throws -> String? {

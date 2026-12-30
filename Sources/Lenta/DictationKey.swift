@@ -44,18 +44,68 @@ enum DictationKeyFailure: Int32 {
     }
 }
 
+// A startup failure sends no bytes. Only a complete, validated receipt
+// authorizes keeping the lease open or recovering mappings after a crash.
+enum DictationKeyReply: Equatable {
+    case absent, invalid, installed([UInt64])
+
+    private static let limit = Int(PIPE_BUF)
+
+    private static func valid(_ ids: [UInt64]) -> Bool {
+        !ids.isEmpty && !ids.contains(0) && Set(ids).count == ids.count
+    }
+
+    static func encode(_ ids: [UInt64]) -> Data? {
+        guard valid(ids), let data = try? JSONEncoder().encode(ids), data.count <= limit else { return nil }
+        return data
+    }
+
+    static func read(from reader: FileHandle) -> Self {
+        defer { try? reader.close() }
+        var data = Data()
+        do {
+            while let chunk = try reader.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
+                data.append(chunk)
+                guard data.count <= limit else { return .invalid }
+            }
+            guard !data.isEmpty else { return .absent }
+            let ids = try JSONDecoder().decode([UInt64].self, from: data)
+            return valid(ids) ? .installed(ids) : .invalid
+        } catch { return .invalid }
+    }
+
+    func acknowledge(control: FileHandle, ready: () -> Void) {
+        if case .installed = self { ready() }
+        else { try? control.close() }
+    }
+
+    func recoveryIDs(status: Int32, cleanExit: Bool) -> [UInt64]? {
+        guard case .installed(let ids) = self, !cleanExit || status != 0 else { return nil }
+        return ids
+    }
+
+    func unexpectedExit(status: Int32, cleanExit: Bool) -> DictationKeyFailure {
+        .reported(exitStatus: status, cleanExit: cleanExit, hadReceipt: self != .absent)
+    }
+}
+
 private struct KeyboardService {
     typealias Rules = [DictationKeyRules.Rule]
     let service: IOHIDServiceClient
     private let property = "UserKeyMapping" as CFString
-    var id: UInt64? { IOHIDServiceClientGetRegistryID(service) as? UInt64 }
+    let id: UInt64
+
+    init?(service: IOHIDServiceClient) {
+        guard let id = IOHIDServiceClientGetRegistryID(service) as? UInt64, id != 0 else { return nil }
+        self.service = service
+        self.id = id
+    }
 
     static func restore(_ ids: [UInt64]) {
         let client = IOHIDEventSystemClientCreateSimpleClient(nil)
         withExtendedLifetime(client) {
             for service in IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] ?? [] {
-                let keyboard = KeyboardService(service: service)
-                if let id = keyboard.id, ids.contains(id) { keyboard.restore() }
+                if let keyboard = KeyboardService(service: service), ids.contains(keyboard.id) { keyboard.restore() }
             }
         }
     }
@@ -105,8 +155,7 @@ enum DictationKeyHelper {
                 guard IOHIDServiceClientConformsTo(service, 1, 6) != 0,
                       IOHIDServiceClientConformsTo(service, 12, 1) != 0,
                       IOHIDServiceClientCopyProperty(service, "VendorID" as CFString) as? Int == 0x05ac else { return nil }
-                let keyboard = KeyboardService(service: service)
-                guard keyboard.id != nil else { return nil }
+                guard let keyboard = KeyboardService(service: service) else { return nil }
                 if let reason = keyboard.install() {
                     if failure != .conflict { failure = reason }
                     return nil
@@ -115,9 +164,8 @@ enum DictationKeyHelper {
             }
             defer { owned.forEach { $0.restore() } }
             guard !owned.isEmpty else { return failure.rawValue }
+            guard let receipt = DictationKeyReply.encode(owned.map(\.id)) else { return DictationKeyFailure.helper.rawValue }
             do {
-                let receipt = try JSONEncoder().encode(owned.compactMap(\.id))
-                guard receipt.count <= PIPE_BUF else { return DictationKeyFailure.helper.rawValue }
                 try FileHandle.standardOutput.write(contentsOf: receipt)
                 try FileHandle.standardOutput.close()
             } catch { return DictationKeyFailure.helper.rawValue }
@@ -160,14 +208,17 @@ enum DictationKeyHelper {
         connection = writer
         let reader = reply.fileHandleForReading
         Task { [weak self] in
-            let ids: [UInt64] = await Task.detached {
-                guard let data = try? reader.read(upToCount: Int(PIPE_BUF)) else { return [] }
-                return (try? JSONDecoder().decode([UInt64].self, from: data)) ?? []
-            }.value
-            if !ids.isEmpty, self?.connection != nil { completion(nil) }
+            let response = await Task.detached { DictationKeyReply.read(from: reader) }.value
+            if let self, self.child === process, let connection = self.connection {
+                // Release a helper waiting on stdin before waiting for its exit.
+                // Keep the handle as a token until stop() or the failure callback.
+                response.acknowledge(control: connection) { completion(nil) }
+            }
             for await _ in exit.stream {}
             // Recover only mappings confirmed by this helper if it crashed.
-            if process.terminationReason != .exit || process.terminationStatus != 0 {
+            let cleanExit = process.terminationReason == .exit
+            let status = process.terminationStatus
+            if let ids = response.recoveryIDs(status: status, cleanExit: cleanExit) {
                 KeyboardService.restore(ids)
             }
             guard let self, self.child === process else { return }
@@ -175,10 +226,7 @@ enum DictationKeyHelper {
             let queued = self.restart
             self.child = nil
             self.stop()
-            if unexpected {
-                completion(.reported(exitStatus: process.terminationStatus, cleanExit: process.terminationReason == .exit,
-                                     hadReceipt: !ids.isEmpty))
-            }
+            if unexpected { completion(response.unexpectedExit(status: status, cleanExit: cleanExit)) }
             if let queued { self.start(completion: queued) }
         }
     }

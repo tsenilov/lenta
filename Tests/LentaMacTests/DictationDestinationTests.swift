@@ -3,6 +3,39 @@ import XCTest
 @testable import Lenta
 
 final class DictationDestinationTests: XCTestCase {
+    @MainActor func testModifierWaitNeverMasksLostOwnershipOrCancellation() async {
+        for lostFocus in [true, false] {
+            var active = true
+            let result = await DictationDestination.attemptPreview(
+                modifiersHeld: { true }, sessionActive: { active }, ownsDraft: {
+                    if lostFocus { return false }
+                    active = false // A session change during a blocking AX read.
+                    return true
+                }, sleep: {}, write: { XCTFail("No selection or write"); return true })
+            XCTAssertEqual(result, .interrupted)
+        }
+        let cancelled = await DictationDestination.attemptPreview(
+            modifiersHeld: { true }, sessionActive: { true }, ownsDraft: { true },
+            sleep: { throw CancellationError() }, write: { XCTFail("Cancelled"); return true })
+        XCTAssertEqual(cancelled, .interrupted)
+    }
+
+    @MainActor func testModifierReleaseAllowsOneWriteAndNeverExcusesMissingConfirmation() async {
+        for confirmed in [true, false] {
+            var held = true
+            var writes = 0
+            let result = await DictationDestination.attemptPreview(
+                modifiersHeld: { held }, sessionActive: { true }, ownsDraft: { true },
+                sleep: { held = false }, write: {
+                    writes += 1
+                    held = true
+                    return confirmed
+                })
+            XCTAssertEqual(result, confirmed ? .confirmed : .interrupted)
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
     func testDraftEditsPreservePrefixAndAppendWithoutSelecting() throws {
         typealias Destination = DictationDestination
         let left = "До 🪴[", right = "] После"

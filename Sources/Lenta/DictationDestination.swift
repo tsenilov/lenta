@@ -329,13 +329,13 @@ struct DictationDestination {
         var string: CFTypeRef?
         if AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute as CFString,
                                                        parameter, &string) == .success {
-            return (string as? String).map { $0 == text }
+            return (string as? String).map { $0.utf16.elementsEqual(text.utf16) }
         }
         guard let count = read(kAXNumberOfCharactersAttribute) as? Int, count >= 0 else { return nil }
         if count < start + length { return false }
         guard count <= 65_536, let value = read(kAXValueAttribute) as? String,
               let indices = Range(NSRange(location: start, length: length), in: value) else { return nil }
-        return value[indices] == text
+        return value[indices].utf16.elementsEqual(text.utf16)
     }
 
     static func confirmed(before: Bool?, after: Bool?, caret: CFRange?, expectedEnd: Int) -> Bool {
@@ -557,15 +557,45 @@ extension DictationDestination {
         return false
     }
 
+    enum PreviewResult: Equatable {
+        case confirmed, skippedForModifiers, interrupted
+    }
+
+    @MainActor static func attemptPreview(
+        modifiersHeld: () -> Bool, sessionActive: @MainActor () -> Bool, ownsDraft: () -> Bool,
+        sleep: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(30)) },
+        write: @MainActor () async -> Bool
+    ) async -> PreviewResult {
+        for _ in 0..<20 {
+            guard modifiersHeld() else { break }
+            guard !Task.isCancelled, sessionActive() else { return .interrupted }
+            do { try await sleep() } catch { return .interrupted }
+        }
+        // A shortcut can begin after the controller observed this preview.
+        // Only skip before selecting or sending, while we still own the draft.
+        guard !Task.isCancelled, sessionActive(), ownsDraft(),
+              !Task.isCancelled, sessionActive() else { return .interrupted }
+        guard !modifiersHeld() else { return .skippedForModifiers }
+        return await write() ? .confirmed : .interrupted
+    }
+
     @MainActor func updateDraft(from previous: String, to text: String,
                                 sessionActive: @MainActor () -> Bool) async -> Bool {
+        await updatePreview(from: previous, to: text, sessionActive: sessionActive) == .confirmed
+    }
+
+    @MainActor func updatePreview(from previous: String, to text: String,
+                                  sessionActive: @MainActor () -> Bool) async -> PreviewResult {
         guard let context, !text.isEmpty,
-              !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return false }
-        for _ in 0..<20 where Self.modifiersHeld {
-            guard !Task.isCancelled, sessionActive() else { return false }
-            try? await Task.sleep(for: .milliseconds(30))
+              !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return .interrupted }
+        return await Self.attemptPreview(modifiersHeld: { Self.modifiersHeld }, sessionActive: sessionActive,
+                                         ownsDraft: { ownsDraft(previous) }) {
+            await writeDraft(from: previous, to: text, context: context, sessionActive: sessionActive)
         }
-        guard !Self.modifiersHeld, sessionActive(), ownsDraft(previous) else { return false }
+    }
+
+    @MainActor private func writeDraft(from previous: String, to text: String, context: DraftContext,
+                                       sessionActive: @MainActor () -> Bool) async -> Bool {
         if previous.utf16.elementsEqual(text.utf16) { return sessionActive() }
         guard let edit = DraftEdit(context: context, previous: previous, text: text,
                                    value: draftValue(), web: webEditor) else { return false }

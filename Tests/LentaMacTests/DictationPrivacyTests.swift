@@ -34,6 +34,29 @@ import XCTest
         XCTAssertFalse(controller.busy, "Never restart a user-initiated download")
     }
 
+    func testWakeRetriesOnlyTheInterruptedLocalStartup() throws {
+        let suite = "org.lenta.dictation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "dictation.enabled")
+        let controller = DictationController(defaults: defaults)
+        defer { controller.shutdown() }
+        controller.stopForPrivacy()
+        controller.restoreKey(session: nil)
+        controller.restoreKey(session: nil, attempt: 1)
+        XCTAssertFalse(controller.busy)
+        controller.restoreKey(session: nil, attempt: 2)
+        XCTAssertEqual(controller.keyState, .waitingForSession)
+        XCTAssertTrue(controller.keyState.canRetry)
+        controller.restoreKey(session: unlocked)
+        XCTAssertTrue(controller.busy)
+        XCTAssertFalse(controller.keyState.canRetry)
+        controller.setEnabled(false)
+        controller.restoreKey(session: unlocked)
+        XCTAssertFalse(controller.busy)
+        XCTAssertEqual(controller.keyState, .inactive)
+    }
+
     func testUnconfirmedInsertionSavesOnceWithoutPresentingOrReopeningText() throws {
         _ = NSApplication.shared
         let suite = "org.lenta.dictation." + UUID().uuidString

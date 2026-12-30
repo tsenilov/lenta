@@ -50,7 +50,16 @@ private actor SpeechDecoder {
     private let hud = DictationHUD()
     private let microphone = DictationKeyLease()
     private var extraF5: HotKey?
-    @Published private(set) var keyFailure: DictationKeyFailure?
+    enum KeyState: Equatable {
+        case inactive, ready, waitingForSession, registrationFailed, failed(DictationKeyFailure)
+        var canRetry: Bool {
+            switch self {
+            case .inactive, .ready: return false
+            default: return true
+            }
+        }
+    }
+    @Published private(set) var keyState: KeyState = .inactive
     private var keyRetry: Task<Void, Never>?
     typealias HistoryWriter = @MainActor (String) -> Void
     var makeHistoryWriter: ((NSRunningApplication) -> HistoryWriter?)?
@@ -123,7 +132,7 @@ private actor SpeechDecoder {
     }
 
     func retryMicrophoneKey() {
-        guard enabled, !busy, keyFailure != nil else { return }
+        guard !busy, keyState.canRetry else { return }
         status = ""
         enableMicrophoneKey()
     }
@@ -139,26 +148,46 @@ private actor SpeechDecoder {
     }
 
     private func enableMicrophoneKey(attempt: Int = 0) {
+        restoreKey(session: CGSessionCopyCurrentDictionary() as? [String: Any], attempt: attempt)
+    }
+
+    func restoreKey(session: [String: Any]?, attempt: Int = 0) {
         keyRetry?.cancel()
         keyRetry = nil
-        guard enabled else { return }
-        guard Self.sessionAllowsDictation(CGSessionCopyCurrentDictionary() as? [String: Any]) else {
+        guard enabled || (restoringLanguage != nil && !busy && defaults.bool(forKey: "dictation.enabled")) else { return }
+        guard Self.sessionAllowsDictation(session) else {
+            if trigger != nil { suspendKeys() }
+            if attempt >= 2 { keyState = .waitingForSession }
             retryKeyIfNeeded(.unavailable, attempt: attempt)
             return
+        }
+        guard enabled else {
+            keyState = .inactive
+            resumeLocalPreparation(session: session)
+            return
+        }
+        if trigger == nil {
+            do { try register(useF5) } catch { keyState = .registrationFailed; return }
         }
         if !useF5 && extraF5 == nil {
             let f5 = HotKey(id: 8)
             f5.action = { [weak self] in self?.toggle() }
-            do { try f5.register(Self.binding(true)) } catch { keyFailure = .shortcut; return }
+            do { try f5.register(Self.binding(true)) } catch { keyState = .failed(.shortcut); return }
             extraF5 = f5
         }
+        var acknowledgedAt: ContinuousClock.Instant?
         microphone.start { [weak self] failure in
             guard let self, self.enabled else { return }
-            self.keyFailure = failure
             if let failure {
-                self.retryKeyIfNeeded(failure, attempt: attempt)
+                self.keyState = .failed(failure)
+                // Bound a crash loop, but give a long-running helper a fresh budget.
+                let stable = acknowledgedAt.map { $0.duration(to: .now) >= .seconds(30) } ?? false
+                self.retryKeyIfNeeded(failure, attempt: stable ? 0 : attempt)
                 self.extraF5?.unregister()
                 self.extraF5 = nil
+            } else {
+                acknowledgedAt = .now
+                self.keyState = .ready
             }
         }
     }
@@ -180,6 +209,11 @@ private actor SpeechDecoder {
     }
 
     private func prepare(_ code: String, download: Bool) {
+        if !enabled {
+            keyRetry?.cancel()
+            keyRetry = nil
+            keyState = .inactive
+        }
         stopForPrivacy()
         restoringLanguage = download ? nil : code
         busy = true
@@ -216,15 +250,25 @@ private actor SpeechDecoder {
     }
 
     @objc private func privacy(_ notification: Notification) {
+        suspendKeys()
+        stopForPrivacy()
+    }
+
+    // Drop the actual HotKey objects. An already queued Carbon handler
+    // must not become eligible again when the next session registers F5.
+    private func suspendKeys() {
         keyRetry?.cancel()
         keyRetry = nil
         microphone.stop()
-        stopForPrivacy()
+        extraF5?.unregister()
+        extraF5 = nil
+        trigger?.unregister()
+        trigger = nil
+        keyState = .inactive
     }
 
     @objc private func wake(_ notification: Notification) {
         enableMicrophoneKey()
-        resumeLocalPreparation(session: CGSessionCopyCurrentDictionary() as? [String: Any])
     }
 
     func resumeLocalPreparation(session: [String: Any]?) {
@@ -234,16 +278,9 @@ private actor SpeechDecoder {
     }
 
     func shutdown() {
-        keyRetry?.cancel()
-        keyRetry = nil
-        microphone.stop()
-        extraF5?.unregister()
-        extraF5 = nil
-        keyFailure = nil
+        suspendKeys()
         restoringLanguage = nil
         stopForPrivacy()
-        trigger?.unregister()
-        trigger = nil
         decoder = nil
         enabled = false
     }
@@ -424,17 +461,17 @@ private actor SpeechDecoder {
                                             modifiersHeld: DictationDestination.modifiersHeld) else { continue }
                     let previous = self.draft.confirmed
                     self.writingPreview = true
-                    let confirmed = await target.updateDraft(from: previous, to: preview) {
+                    let result = await target.updatePreview(from: previous, to: preview) {
                         !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
                     }
                     guard !Task.isCancelled else { return }
                     self.writingPreview = false
-                    self.draft.completeWrite(confirmed)
-                    guard confirmed else {
+                    self.draft.completeWrite(result)
+                    guard result != .interrupted else {
                         if !target.stillFocused { self.leaveRecipient() }
                         return
                     }
-                    if self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
+                    if result == .confirmed, self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
                 }
             } catch {
                 // A failed preview must not interrupt capture or final recognition.
@@ -560,6 +597,11 @@ struct DictationDraft {
         guard !modifiersHeld else { return false }
         pendingPreview = displayed
         return !confirmed.utf16.elementsEqual(displayed.utf16)
+    }
+
+    mutating func completeWrite(_ result: DictationDestination.PreviewResult) {
+        guard result != .skippedForModifiers else { return }
+        completeWrite(result == .confirmed)
     }
 
     mutating func completeWrite(_ success: Bool) {

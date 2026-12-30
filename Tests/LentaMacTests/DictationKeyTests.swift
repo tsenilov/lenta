@@ -1,3 +1,5 @@
+import Darwin
+import Foundation
 import XCTest
 @testable import Lenta
 
@@ -33,6 +35,59 @@ final class DictationKeyTests: XCTestCase {
                                                         cleanExit: true, hadReceipt: true), .helper)
         }
         XCTAssertEqual(DictationKeyFailure.reported(exitStatus: 0, cleanExit: true, hadReceipt: false), .helper)
+    }
+
+    private func readReply(_ data: Data) throws -> DictationKeyReply {
+        let output = Pipe()
+        try output.fileHandleForWriting.write(contentsOf: data)
+        try output.fileHandleForWriting.close()
+        return DictationKeyReply.read(from: output.fileHandleForReading)
+    }
+
+    func testConfirmedKeyLeaseKeepsControlOpenUntilStopped() throws {
+        let ids: [UInt64] = [1, 0x1_0000_0002]
+        let reply = try readReply(XCTUnwrap(DictationKeyReply.encode(ids)))
+        XCTAssertEqual(reply, .installed(ids))
+        let input = Pipe()
+        var ready = 0
+        reply.acknowledge(control: input.fileHandleForWriting) { ready += 1 }
+        XCTAssertEqual(ready, 1)
+        try input.fileHandleForWriting.write(contentsOf: Data([1]))
+        try input.fileHandleForWriting.close()
+        XCTAssertEqual(try input.fileHandleForReading.readToEnd(), Data([1]))
+        XCTAssertNil(reply.recoveryIDs(status: 0, cleanExit: true))
+        XCTAssertEqual(reply.recoveryIDs(status: 9, cleanExit: false), ids)
+        XCTAssertEqual(reply.recoveryIDs(status: 1, cleanExit: true), ids)
+        XCTAssertEqual(reply.unexpectedExit(status: DictationKeyFailure.conflict.rawValue, cleanExit: true), .helper)
+    }
+
+    func testMissingAndInvalidRepliesReleaseHelperBeforeWaitingForExit() throws {
+        let oversized = "[7]" + String(repeating: " ", count: Int(PIPE_BUF))
+        for text in ["", "[]", "[0]", "[7,7]", "[-1]", "[7", "[7][9]", oversized] {
+            let reply = try readReply(Data(text.utf8))
+            XCTAssertEqual(reply, text.isEmpty ? .absent : .invalid)
+            let input = Pipe()
+            reply.acknowledge(control: input.fileHandleForWriting) { XCTFail("Unconfirmed lease") }
+            // A regression should fail immediately instead of blocking the test on read.
+            withExtendedLifetime(input) {
+                let fd = input.fileHandleForReading.fileDescriptor
+                guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return XCTFail("Cannot set nonblocking input") }
+                var byte: UInt8 = 0
+                XCTAssertEqual(Darwin.read(fd, &byte, 1), 0)
+            }
+            let reason = reply.unexpectedExit(status: DictationKeyFailure.conflict.rawValue, cleanExit: true)
+            XCTAssertEqual(reason, text.isEmpty ? .conflict : .helper)
+            XCTAssertEqual(reply.unexpectedExit(status: 0, cleanExit: true), .helper)
+            XCTAssertNil(reply.recoveryIDs(status: DictationKeyFailure.conflict.rawValue, cleanExit: true))
+            XCTAssertNil(reply.recoveryIDs(status: 9, cleanExit: false))
+        }
+    }
+
+    func testHelperCannotSendEmptyDuplicateOrOversizedReceipts() {
+        XCTAssertNil(DictationKeyReply.encode([]))
+        XCTAssertNil(DictationKeyReply.encode([0]))
+        XCTAssertNil(DictationKeyReply.encode([1, 1]))
+        XCTAssertNil(DictationKeyReply.encode(Array(1...UInt64(PIPE_BUF))))
     }
 
     func testTransientKeyFailuresRetryTwiceAndNeverOverrideConflicts() {

@@ -51,7 +51,8 @@ struct DictationStreamText {
                 continue
             }
         }
-        guard let next = next?.rendered, next != shown else { return nil }
+        // Canonically equivalent strings can have different AX offsets.
+        guard let next = next?.rendered, !next.utf16.elementsEqual(shown.utf16) else { return nil }
         shown = next
         return next
     }

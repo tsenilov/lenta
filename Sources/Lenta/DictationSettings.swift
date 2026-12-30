@@ -61,6 +61,11 @@ import SwiftUI
         }
     }
 
+    private var keyIssue: String {
+        if case .failed(let reason) = speech.keyState { return Self.explanation(reason) }
+        return L10n.tr("Не удалось зарегистрировать горячую клавишу.")
+    }
+
     var body: some View {
         SettingsCard(L10n.tr("Диктовка"), icon: "mic", help: help) {
             SettingsSwitch(title: L10n.tr("Распознавать речь на этом Mac"),
@@ -68,8 +73,8 @@ import SwiftUI
                 .disabled(speech.busy && !speech.enabled)
             Divider()
             let language = Self.name(speech.language)
-            let shortcut = Self.keyLabel("⌃⌥D", available: speech.keyFailure == nil)
-            let functionKey = Self.keyLabel("F5", available: speech.keyFailure == nil)
+            let shortcut = Self.keyLabel("⌃⌥D", available: !speech.enabled || speech.keyState == .ready)
+            let functionKey = Self.keyLabel("F5", available: !speech.enabled || speech.keyState == .ready)
             let width = max(Self.menuWidth(shortcut), Self.menuWidth(functionKey))
             choice(L10n.tr("Язык диктовки"), value: language, width: max(width, Self.menuWidth(language))) {
                 Picker(L10n.tr("Язык диктовки"), selection: Binding(get: { speech.language }, set: speech.selectLanguage)) {
@@ -84,9 +89,10 @@ import SwiftUI
             }
             if !speech.status.isEmpty {
                 Text(speech.status).font(.callout).fixedSize(horizontal: false, vertical: true)
-            } else if let failure = speech.keyFailure {
+            }
+            if speech.keyState.canRetry {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(Self.explanation(failure)).font(.callout)
+                    Text(keyIssue).font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Button(L10n.tr("Повторить")) { speech.retryMicrophoneKey() }
