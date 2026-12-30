@@ -3,6 +3,57 @@ import XCTest
 @testable import Lenta
 
 final class DictationDestinationTests: XCTestCase {
+    func testDraftEditsPreservePrefixAndAppendWithoutSelecting() throws {
+        typealias Destination = DictationDestination
+        let left = "До 🪴[", right = "] После"
+        let context = try XCTUnwrap(Destination.DraftContext(value: left + right,
+                                    caret: CFRange(location: left.utf16.count, length: 0)))
+        for web in [true, false] {
+            var previous = ""
+            for (next, removed, inserted) in [
+                ("Привет", "", "Привет"),
+                ("Привет, мир", "", ", мир"),
+                ("Привет, март", "ир", "арт"),
+                ("Привет, май", "рт", "й"),
+                ("Привет", "т, май", "т"),
+                ("Привет 👩🏽‍💻", "", " 👩🏽‍💻"),
+                ("Привет 👩🏻‍💻", "👩🏽‍💻", "👩🏻‍💻"),
+                ("Привет 👩🏻‍💻!", "", "!")
+            ] {
+                let value = left + previous + right
+                let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                               text: next, value: value, web: web))
+                XCTAssertEqual(edit.removed, removed)
+                XCTAssertEqual(edit.inserted, inserted)
+                let range = edit.context.range(for: removed)
+                XCTAssertEqual(range.location + range.length, left.utf16.count + previous.utf16.count)
+                let updated = try XCTUnwrap(Destination.replacing(range, in: value, with: edit.inserted,
+                                                                  expectedSelection: edit.removed))
+                XCTAssertEqual(updated, left + next + right)
+                XCTAssertTrue(edit.context.matches(inserted, value: updated))
+                XCTAssertTrue(context.matches(next, value: updated))
+                previous = next
+            }
+        }
+    }
+
+    func testDraftEditRejectsOutsideChangesAndPreservesExactUnicode() throws {
+        typealias Destination = DictationDestination
+        let context = try XCTUnwrap(Destination.DraftContext(value: "[]", caret: .init(location: 1, length: 0)))
+        for changed in ["[кот!", "[кит]", "!кот]"] {
+            XCTAssertNil(Destination.DraftEdit(context: context, previous: "кот", text: "коты",
+                                               value: changed, web: true))
+        }
+        let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: "xé", text: "xe\u{301}!",
+                                                       value: "[xé]", web: true))
+        XCTAssertEqual(Array(edit.removed.utf16), Array("é".utf16))
+        XCTAssertEqual(Array(edit.inserted.utf16), Array("e\u{301}!".utf16))
+        let lines = try XCTUnwrap(Destination.DraftEdit(context: context, previous: "Да.", text: "Да.\nОн здесь.",
+                                                        value: "[Да.]", web: true))
+        XCTAssertEqual(lines.removed, "Да.")
+        XCTAssertEqual(lines.inserted, "Да.\nОн здесь.")
+    }
+
     func testOnlyTheSingleWebParagraphMarkerCountsAsEmpty() {
         XCTAssertNil(DictationDestination.draftValue(nil, webEditor: true))
         XCTAssertEqual(DictationDestination.draftValue("\n", webEditor: true), "")

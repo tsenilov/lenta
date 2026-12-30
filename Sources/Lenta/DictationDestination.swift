@@ -434,6 +434,61 @@ extension DictationDestination {
         }
     }
 
+    struct DraftEdit {
+        let context: DraftContext
+        let removed: String
+        let inserted: String
+
+        // Retain the exact shared prefix as part of the guarded surroundings.
+        // Appending words then needs no visible selection at all.
+        init?(context: DraftContext, previous: String, text: String, value: String?, web: Bool) {
+            guard let value, !text.isEmpty, context.canReplace(previous, with: text, in: value) else { return nil }
+            // Chromium can change offsets across paragraph boundaries. Keep
+            // the final multiline commit as a single verified replacement.
+            if web && text.utf8.contains(10) {
+                guard safeWebCommit(text) else { return nil }
+                self.context = context
+                removed = previous
+                inserted = text
+                return
+            }
+            var old = previous.startIndex
+            var new = text.startIndex
+            while old < previous.endIndex, new < text.endIndex {
+                let a = previous.index(after: old), b = text.index(after: new)
+                guard previous[old..<a].utf16.elementsEqual(text[new..<b].utf16) else { break }
+                old = a
+                new = b
+            }
+            // A shorter result must still deliver a nonempty replacement.
+            if new > text.startIndex && new == text.endIndex {
+                previous.formIndex(before: &old)
+                text.formIndex(before: &new)
+            }
+            let tail = String(previous[old...])
+            let replacement = String(text[new...])
+            guard !web || safeWebInput(replacement) else { return nil }
+            if old == previous.startIndex {
+                self.context = context
+            } else {
+                let offset = context.start + previous[..<old].utf16.count
+                let range = CFRange(location: offset, length: tail.utf16.count)
+                guard let base = replacing(range, in: value, with: "", expectedSelection: tail),
+                      let shifted = DraftContext(value: base, caret: CFRange(location: offset, length: 0)),
+                      shifted.canReplace(tail, with: replacement, in: value) else {
+                    // Removing the tail may join graphemes across the caret.
+                    self.context = context
+                    removed = previous
+                    inserted = text
+                    return
+                }
+                self.context = shifted
+            }
+            removed = tail
+            inserted = replacement
+        }
+    }
+
     static func ownsDraft(_ draft: String, value: String?, caret: CFRange?) -> Bool {
         DraftContext(value: "", caret: CFRange(location: 0, length: 0))?.owns(draft, value: value, caret: caret) == true
     }
@@ -518,15 +573,17 @@ extension DictationDestination {
         }
         guard !Self.modifiersHeld, sessionActive(), ownsDraft(previous) else { return false }
         if previous.utf16.elementsEqual(text.utf16) { return sessionActive() }
-        guard context.canReplace(previous, with: text, in: draftValue()) else { return false }
-        let target: Self
-        if previous.isEmpty { target = self }
-        else {
-            guard sessionActive(), let selected = selectDraft(previous, sessionActive: sessionActive) else { return false }
-            target = selected
+        guard let edit = DraftEdit(context: context, previous: previous, text: text,
+                                   value: draftValue(), web: webEditor) else { return false }
+        let range = edit.context.range(for: edit.removed)
+        let anchor = Self(pid: pid, field: field, initialSelection: range, selectedText: edit.removed.isEmpty ? nil : edit.removed,
+                          webEditor: webEditor, context: edit.context)
+        if edit.removed.isEmpty {
+            return await anchor.insert(edit.inserted, inline: true, sessionActive: sessionActive)
         }
-        if webEditor, !previous.isEmpty {
-            return await Self.replaceWebDraftOnce(expected: target.initialSelection, draft: previous,
+        guard sessionActive(), let target = anchor.selectDraft(edit.removed, sessionActive: sessionActive) else { return false }
+        if webEditor {
+            return await Self.replaceWebDraftOnce(expected: range, draft: edit.removed,
                                                  sessionActive: sessionActive, observe: {
                 guard target.stillFocused, context.matches(previous, value: draftValue()),
                       let range = Self.selection(of: field) else { return nil }
@@ -538,11 +595,11 @@ extension DictationDestination {
                 // Only restore a selection confirmed as ours. A rejected
                 // observation may have been the user's own selection.
                 defer { target.restoreCaret(sessionActive: sessionActive) }
-                return await target.insert(text, inline: true, sessionActive: sessionActive)
+                return await target.insert(edit.inserted, inline: true, sessionActive: sessionActive)
             })
         }
         defer {
-            if !previous.isEmpty { target.restoreCaret(sessionActive: sessionActive) }
+            target.restoreCaret(sessionActive: sessionActive)
         }
         // Verify the exact selected text before sending.
         for delay in [0, 20, 45, 80] {
@@ -550,7 +607,7 @@ extension DictationDestination {
             guard !Task.isCancelled, sessionActive(), target.stillFocused,
                   context.matches(previous, value: draftValue()) else { return false }
             if target.unchanged(target.initialSelection) {
-                return await target.insert(text, inline: true, sessionActive: sessionActive)
+                return await target.insert(edit.inserted, inline: true, sessionActive: sessionActive)
             }
         }
         return false
