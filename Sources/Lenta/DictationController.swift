@@ -595,6 +595,9 @@ struct DictationDraft {
     private var latest = ""
     private var initialAgreement: String?
     private var opening = [String]()
+    private var revisedOpening: String?
+    private var deferredOpening: String?
+    private var retractedOpening = false
     private var beforeCommand: String?
     private var settleAt: ContinuousClock.Instant?
     private var confirmedSource = ""
@@ -621,6 +624,9 @@ struct DictationDraft {
             latest = hasText ? (preview ?? words) : ""
             settleAt = nil
             beforeCommand = nil
+            let waitedForOpening = deferredOpening != nil
+            deferredOpening = nil
+            revisedOpening = nil
             guard !latest.isEmpty else {
                 opening = []
                 initialAgreement = nil
@@ -633,6 +639,13 @@ struct DictationDraft {
                 var word = latest.prefix { !$0.isWhitespace }
                 while let last = word.last, ".,!?;:…".contains(last) { word.removeLast() }
                 candidate = String(word)
+                // A long first guess can shrink before the next audio chunk.
+                // Give it one update before committing to append-only web input.
+                if web, !waitedForOpening, word.count >= 8, word.allSatisfy(\.isLetter) {
+                    deferredOpening = candidate
+                    settleAt = now.advanced(by: .milliseconds(600))
+                    return false
+                }
                 initialAgreement = hasMore ? candidate : nil
                 opening = hasMore ? Self.firstWords(latest) : []
             } else if latest.last == "\n", words.last == "\n",
@@ -643,6 +656,7 @@ struct DictationDraft {
                 candidate = latest
             } else {
                 let agreed = Self.agreedPrefix(previous, latest)
+                revisedOpening = shorterOpening(in: agreed)
                 // A speculative sentence can repeat before the decoder
                 // corrects it. Release the second word if the two guesses
                 // differ just beyond it. Compare the source because a web
@@ -655,7 +669,7 @@ struct DictationDraft {
                     let revisedTail = agreed.last?.isLetter == true
                         && agreed.split(maxSplits: 2, whereSeparator: \.isWhitespace).count == 2
                         && !words.utf8.starts(with: previousWords.utf8)
-                    candidate = revisedTail || canResumeOpening(agreed)
+                    candidate = revisedTail || revisedOpening != nil || canResumeOpening(agreed)
                         ? agreed : Self.agreedPrefix(initialAgreement, agreed)
                 } else {
                     candidate = agreed
@@ -675,7 +689,14 @@ struct DictationDraft {
             }
         } else {
             guard readyToSettle(at: now), !modifiersHeld else { return false }
-            if let beforeCommand {
+            if let deferredOpening {
+                candidate = deferredOpening
+                self.deferredOpening = nil
+                let hasMore = latest.contains(where: \.isWhitespace)
+                initialAgreement = hasMore ? candidate : nil
+                opening = hasMore ? Self.firstWords(latest) : []
+                settleAt = hasMore ? now.advanced(by: .milliseconds(700)) : nil
+            } else if let beforeCommand {
                 candidate = beforeCommand
                 self.beforeCommand = nil
                 settleAt = now.advanced(by: .milliseconds(350))
@@ -705,7 +726,11 @@ struct DictationDraft {
                 if settleAt == nil { settleAt = now.advanced(by: .milliseconds(100)) }
             }
         }
-        let source = String(stable)
+        // Chromium can leave a selection spanning two paragraphs when the
+        // final edit has to remove part of the very first word. In this rare
+        // case keep appending words and commit the break with that edit.
+        if web, revisedOpening != nil { retractedOpening = true }
+        let source = retractedOpening ? DictationDestination.webPreview(String(stable)) : String(stable)
         guard !source.isEmpty, let next = extendingPreview(source) else { return false }
         pending = (next, source)
         return true
@@ -762,6 +787,22 @@ struct DictationDraft {
         return required == 2 || (changedEnding(opening[1], current[1]) && opening[2] == current[2])
     }
 
+    // A recognizer can retract a whole suffix of its first guess. Keep
+    // the on-screen spelling until the final edit, but resume at the
+    // shorter word boundary after two hypotheses agree on its neighbour.
+    private func shorterOpening(in agreement: String) -> String? {
+        guard !confirmed.isEmpty, confirmed == confirmedSource,
+              confirmed.allSatisfy(\.isLetter) else { return nil }
+        let words = agreement.split(maxSplits: 2, whereSeparator: \.isWhitespace)
+        guard words.count >= 2 else { return nil }
+        let first = Self.key(words[0])
+        let second = Self.key(words[1])
+        guard first.count >= 4, first.allSatisfy(\.isLetter),
+              second.count >= 2, second.allSatisfy(\.isLetter),
+              confirmed.lowercased().hasPrefix(first), confirmed.lowercased() != first else { return nil }
+        return first
+    }
+
     // A revision can shift earlier words. Only resume after a matching
     // phrase, never at an estimated word count or inside a corrected word.
     private func extendingPreview(_ next: String) -> String? {
@@ -776,7 +817,13 @@ struct DictationDraft {
             index + 1 >= anchor.count && words[...index].suffix(anchor.count).map(Self.key) == anchor
         }
         let index: Int
-        if matches.isEmpty, anchor.count == 1, canResumeOpening(next) {
+        if matches.isEmpty, anchor.count == 1, let revisedOpening,
+           Self.key(words[0]) == revisedOpening {
+            guard !words.dropFirst().contains(where: { Self.key($0) == revisedOpening }),
+                  let boundary = words[0].lastIndex(where: \.isLetter) else { return nil }
+            // Keep punctuation after the new word (e.g. the spoken comma).
+            return confirmed + next[next.index(after: boundary)...]
+        } else if matches.isEmpty, anchor.count == 1, canResumeOpening(next) {
             let first = Self.key(words[0])
             guard !words.dropFirst().contains(where: { Self.key($0) == first }) else { return nil }
             index = 0

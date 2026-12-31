@@ -96,6 +96,59 @@ final class DictationDraftTests: XCTestCase {
         }
     }
 
+    func testSpeculativeWebOpeningCanShrinkBeforeFirstWrite() {
+        var draft = DictationDraft()
+        let start = ContinuousClock.now
+        XCTAssertFalse(draft.observe("Приветствую", web: true, now: start))
+        XCTAssertFalse(draft.observe(nil, web: true, now: start.advanced(by: .milliseconds(300))))
+        XCTAssertTrue(draft.observe("Привет,", web: true, now: start.advanced(by: .milliseconds(400))))
+        XCTAssertEqual(draft.pendingPreview, "Привет")
+        draft.completeWrite(true)
+        for text in ["Привет, мир!", "Привет, мир!\nСегодня", "Привет, мир!\nСегодня хорошая"] {
+            if draft.observe(text, web: true) { draft.completeWrite(true) }
+        }
+        XCTAssertEqual(draft.confirmed, "Привет, мир!\nСегодня")
+    }
+
+    func testRetractedOpeningSuffixResumesBeforeFinalCommit() throws {
+        for first in ["Приветствую", "Приветствую вас.", "ПРИВЕТСТВУЮ"] {
+            var draft = DictationDraft()
+            XCTAssertFalse(draft.observe(first, web: true))
+            XCTAssertTrue(draft.observe(nil, web: true, now: .now.advanced(by: .seconds(1))))
+            draft.completeWrite(true)
+            let initial = draft.confirmed
+            XCTAssertFalse(draft.observe("Привет, мир", web: true))
+            XCTAssertFalse(draft.observe(nil, web: true, now: .now.advanced(by: .seconds(1))))
+            XCTAssertTrue(draft.observe("Привет, мир! Следом", web: true))
+            XCTAssertEqual(draft.pendingPreview, initial + ", мир")
+            draft.completeWrite(true)
+            let secondLine = "Привет, мир!\nСегодня"
+            _ = draft.observe(secondLine, web: true)
+            if draft.pendingPreview != nil { draft.completeWrite(true) }
+            XCTAssertTrue(draft.observe(secondLine + " хорошая", web: true))
+            XCTAssertEqual(draft.pendingPreview, initial + ", мир! Сегодня")
+            draft.completeWrite(true)
+            let final = secondLine + " хорошая погода."
+            let context = try XCTUnwrap(DictationDestination.DraftContext(value: "[]", caret: .init(location: 1, length: 0)))
+            let value = "[" + draft.confirmed + "]"
+            let edit = try XCTUnwrap(DictationDestination.DraftEdit(context: context, previous: draft.confirmed,
+                                                                   text: final, value: value, web: true))
+            XCTAssertEqual(DictationDestination.replacing(edit.context.range(for: edit.removed), in: value,
+                with: edit.inserted, expectedSelection: edit.removed), "[" + final + "]")
+        }
+    }
+
+    func testRetractedOpeningRejectsUnrelatedAndAmbiguousRestarts() {
+        for phrase in ["Кот играет", "Привет, привет", "Привет, 42", "Совсем другой текст"] {
+            var draft = DictationDraft()
+            XCTAssertTrue(draft.observe("Приветствую"))
+            draft.completeWrite(true)
+            XCTAssertFalse(draft.observe(phrase))
+            XCTAssertFalse(draft.observe(phrase + " здесь"))
+            XCTAssertFalse(draft.observe(nil, now: .now.advanced(by: .seconds(1))))
+        }
+    }
+
     func testCorrectedOpeningKeepsAppendingUntilFinalEdit() throws {
         typealias Destination = DictationDestination
         let context = try XCTUnwrap(Destination.DraftContext(value: "[]", caret: .init(location: 1, length: 0)))
