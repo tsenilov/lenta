@@ -740,6 +740,23 @@ struct DictationDraft {
                     candidate = agreed
                 }
             }
+            // A rich editor hides a trailing break until we can append it
+            // with text. If both raw results agree on the entire line,
+            // a second word already delimits the first one on the new line.
+            if web, !confirmed.isEmpty, previousWords.last == "\n",
+               previous.utf8.elementsEqual(confirmed.utf8),
+               let mark = Self.suffix(of: previousWords, after: confirmed),
+               mark.count == 2, let first = mark.first, ".,!?;:…".contains(first),
+               words.utf8.starts(with: previousWords.utf8),
+               let continuation = Self.suffix(of: latest, after: previousWords),
+               let space = continuation.firstIndex(of: " "),
+               continuation[continuation.index(after: space)...].first?.isLetter == true {
+                let word = continuation[..<space]
+                if word.count >= 2, word.allSatisfy(\.isLetter),
+                   words.utf8.starts(with: latest[..<space].utf8) {
+                    candidate = String(latest[..<space])
+                }
+            }
             // Preserve the full hypothesis for the next comparison. A new
             // unrelated word should release its predecessor immediately.
             if let stop = DictationFormatting.commandBoundary(words, language: language) {

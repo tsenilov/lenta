@@ -406,6 +406,30 @@ final class DictationDraftTests: XCTestCase {
         }
     }
 
+    func testWebBreakWithACompleteFollowingWordAdvancesBeforeTheNextTick() {
+        for (next, expected) in [
+            ("Один.\nОткрой отчёт", true),
+            ("Один.\nОткрой", false),
+            ("Один.\nЯ здесь", false),
+            ("Один.\n\nОткрой отчёт", false),
+            ("Один!\nОткрой отчёт", false),
+            ("Один.\nОткр-ой отчёт", false)
+        ] {
+            var draft = DictationDraft()
+            func update(_ words: String) -> Bool {
+                let text = DictationDestination.multilineWebPreview(words, confirmed: draft.confirmed)
+                return draft.observe(words, preview: DictationDestination.richPreview(text),
+                                     web: true, language: "ru")
+            }
+            XCTAssertTrue(update("Один"))
+            draft.completeWrite(.confirmed)
+            XCTAssertFalse(update("Один.\n"))
+            XCTAssertEqual(update(next), expected, next)
+            XCTAssertEqual(draft.pendingPreview, expected ? "Один.\nОткрой" : nil, next)
+            XCTAssertEqual(draft.lastNonempty, next)
+        }
+    }
+
     func testSpokenCommandHidesOnlySpeculativeWordsAndResumesOnNextLine() {
         for web in [true, false] {
             var draft = DictationDraft()
