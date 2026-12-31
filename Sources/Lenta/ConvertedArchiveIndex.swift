@@ -27,15 +27,24 @@ struct ConvertedArchiveIndex: Sendable {
         return Self(key: key, clips: clips)
     }
 
-    func peerDeletions(in replica: Replica) -> Set<UUID> {
-        var deleted = Set<UUID>()
-        for op in replica.operations.values where op.stamp.device != replica.device && clips.contains(op.clipID) {
+    func missingDeletions(in replica: Replica, exporting operations: [HistoryOperation]) -> Set<UUID> {
+        guard !clips.isEmpty else { return [] }
+        // A restored peer deletion has this Mac's stamp but is excluded
+        // from export. Match individual markers because a later local
+        // purge may cover only the offline edits the peer missed.
+        var missing = [UUID: UUID]()
+        for op in replica.operations.values {
             switch op.change {
-            case .delete, .purge: deleted.insert(op.clipID)
+            case .delete, .purge:
+                if clips.contains(op.clipID) { missing[op.id] = op.clipID }
             default: break
             }
         }
-        return deleted
+        for op in operations {
+            if missing.isEmpty { break }
+            missing.removeValue(forKey: op.id)
+        }
+        return Set(missing.values)
     }
 
     /// Persist before any remote write whose outcome may be unknown.

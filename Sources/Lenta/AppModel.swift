@@ -4064,9 +4064,7 @@ import UniformTypeIdentifiers
             let eligible = try simpleHistoryFilter(session, conversion: simpleConversion, archivedClips: index.clips)
             let catalog = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
             operations = session.replica.operations.values.filter { eligible($0, []) && session.permitsPublication($0) }
-            // The archive is source-scoped. A peer can remove a card
-            // completely, leaving no local purge operation to export.
-            let removed = index.peerDeletions(in: session.replica)
+            let removed = index.missingDeletions(in: session.replica, exporting: operations)
             var snapshot = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
                                            settings: try SettingsSnapshot(model: self).data(),
                                            devices: try JSONEncoder().encode(knownDevices))

@@ -123,6 +123,13 @@ import LentaCore
             let old = root.appendingPathComponent("old.lentabackup")
             try await ArchiveCloud.download(first, to: old, from: reader)
 
+            let checkpoint = root.appendingPathComponent("BeforePeerDeletion")
+            if peerDeletes {
+                try FileManager.default.createDirectory(at: checkpoint, withIntermediateDirectories: false)
+                try FileManager.default.copyItem(at: root.appendingPathComponent("Source"),
+                                                 to: checkpoint.appendingPathComponent("Source"))
+            }
+
             // Both markers are newer than the cutoff. Only one belongs in
             // this ordinary backup. The old protected ID must stay private.
             if peerDeletes {
@@ -165,6 +172,39 @@ import LentaCore
             XCTAssertEqual(manifest.removedCards, peerDeletes ? [ordinary.clipID] : nil)
             if peerDeletes {
                 XCTAssertFalse(records.contains { $0.stamp.device == "test-Peer" })
+                // Roll the source profile back to its first backup. Restore
+                // the v2 copy and immediately back up, before journal sync
+                // can supply the original peer markers again.
+                do {
+                    let recovered = model("Source", in: checkpoint, board: isolatedPasteboard())
+                    defer { recovered.beginTermination() }
+                    XCTAssertNotNil(recovered.replica.operations[ordinary.id])
+                    try recovered.auth.completeAccountAuthorization(GoogleTokens(accessToken: "fixture",
+                        refreshToken: "fixture", expiresAt: Date().addingTimeInterval(3600)),
+                        accountID: "drive-deletion-fixture")
+                    recovered.provider = GoogleDriveProvider(auth: recovered.auth, session: session, tokenOverride: { "fixture" })
+                    try await recovered.restoreArchive(from: fresh, password: password)
+                    XCTAssertTrue(recovered.replica.purgedOperationIDs.contains(ordinary.id))
+                    try await recovered.saveArchiveToDrive(password: password)
+                    let copies = try await recovered.listCloudArchives()
+                    let repeated = try XCTUnwrap(copies.first { $0.id != first.id && $0.id != newest.id })
+                    let file = root.appendingPathComponent("repeated.lentabackup")
+                    try await ArchiveCloud.download(repeated, to: file, from: reader)
+                    let header = try StreamingArchive.header(at: file)
+                    let cipher = try PortableBackupFile.key(password: password, header: header)
+                    let manifest = try StreamingArchive.read(from: file, expectedHeader: header, cipher: cipher) {
+                        XCTAssertEqual($0.id, kept.id, "Imported markers must stay out of the source journal")
+                    }
+                    XCTAssertEqual(manifest.version, 2)
+                    XCTAssertEqual(manifest.operationCount, 1)
+                    XCTAssertEqual(manifest.removedCards, [ordinary.clipID])
+                    let target = model("Repeated", in: root, board: isolatedPasteboard())
+                    defer { target.beginTermination() }
+                    try await target.restoreArchive(from: old, password: password)
+                    try await target.restoreArchive(from: file, password: password)
+                    XCTAssertEqual(target.replica.visible.map(\.id), [kept.clipID])
+                    XCTAssertNil(target.replica.operations[ordinary.id])
+                }
                 let previousIDs: Set<UUID>
                 do {
                     let reverse = model("Reverse", in: root, board: isolatedPasteboard())
