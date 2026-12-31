@@ -381,6 +381,27 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(state.observe(range: caret, text: nil), .reject)
     }
 
+    @MainActor func testCrossParagraphFinalSelectionWaitsOneFrameAndRejectsChangedText() async {
+        let start = ContinuousClock.now
+        let range = CFRange(location: 4, length: 3)
+        for fragment in ["?\nЯ", "!\nЯ"] {
+            var instant = start
+            var checks = 0
+            var writes = 0
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: range, draft: "?\nЯ", multilineWebCommit: true,
+                now: { instant }, sleep: { instant = $0 }, sessionActive: { true },
+                observe: {
+                    checks += 1
+                    XCTAssertEqual(instant, start.advanced(by: .milliseconds(20)))
+                    return .init(range: range, fragment: fragment)
+                }, insert: { writes += 1; return true })
+            XCTAssertEqual(checks, 1)
+            XCTAssertEqual(result, fragment == "?\nЯ")
+            XCTAssertEqual(writes, result ? 1 : 0)
+        }
+    }
+
     @MainActor func testPromptWebSelectionAndFrameDelayedAcknowledgement() async {
         let expected = CFRange(location: 1, length: 3)
         for multiline in [false, true] {

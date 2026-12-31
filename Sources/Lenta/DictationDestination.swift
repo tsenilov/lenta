@@ -834,7 +834,11 @@ extension DictationDestination {
         // Keep the slower checks for editors that update after a frame.
         let offsets = multilineWebCommit ? [0, 3, 20, 65, 145, 265, 465, 670, 910] : [0, 3, 20, 65, 145, 265, 465]
         var sawRange = false
-        for offset in offsets {
+        // A selection across paragraphs updates the Chromium field and its
+        // children in separate AX transactions. Let the first frame settle
+        // before reading either. Never retry a rejected selection or write.
+        let firstCheck = draft.utf8.contains(10) ? 20 : 0
+        for offset in offsets where offset >= firstCheck {
             if offset > 0 {
                 do { try await sleep(start.advanced(by: .milliseconds(offset))) }
                 catch { return false }
