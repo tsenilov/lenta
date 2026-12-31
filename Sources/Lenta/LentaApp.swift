@@ -45,7 +45,7 @@ import ServiceManagement
     static func handle(_ event: NSEvent, editor: NSTextView, model: AppModel) -> Bool {
         guard QuickCommand.previewKey.matches(event), available(model.shortcuts),
               !editor.hasMarkedText() else { return false }
-        guard !event.isARepeat, editor.string == model.query, !model.searching,
+        guard !event.isARepeat, SearchEditor.isCurrent(editor, query: model.query), !model.searching,
               let selected = model.focusedClip, let current = model.replica.clips[selected.id],
               !current.deleted, current.content != nil, current.content?.stamp == selected.content?.stamp else { return true }
         model.previewRequested?(current, model.highlightQuery(for: current))
@@ -507,17 +507,17 @@ final class ClipboardPanel: NSPanel {
             if self.model.editingCollectionName { return event }
             if event.keyCode == 0 && event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command,
                !(self.panel.firstResponder is NSTextView) { self.model.markAll(); return nil }
-            if self.panel.searchFocused, let editor = self.panel.firstResponder as? NSTextView {
-                if editor.hasMarkedText() { return event }
-                if PanelSearchPreview.handle(event, editor: editor, model: self.model) { return nil }
-            }
-            let editingText = self.panel.firstResponder is NSTextView
+            let editor = self.panel.firstResponder as? NSTextView
+            if editor?.hasMarkedText() == true { return event }
+            // AppKit can install the field editor before SwiftUI reports focus.
+            let searchEditor = (self.panel.searchFocused || editor?.isFieldEditor == true) ? editor : nil
+            if let searchEditor, PanelSearchPreview.handle(event, editor: searchEditor, model: self.model) { return nil }
+            let editingText = editor != nil
             if !editingText, event.modifierFlags.intersection([.command,.shift,.control,.option]) == .command {
                 if event.keyCode == 9 { if !event.isARepeat { self.pasteSelected() }; return nil }
                 if event.keyCode == 8 { if !event.isARepeat { _ = self.model.copyRecords(self.model.clipsForSelectedPaste, background: true) }; return nil }
             }
             if event.keyCode == 53 {
-                if (self.panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
                 if !event.isARepeat, !self.model.cancelPanelSelectionOrSearch() { self.panel.orderOut(nil) }
                 return nil
             }
@@ -526,6 +526,7 @@ final class ClipboardPanel: NSPanel {
             if shortcuts.binding(.search).matches(event) { self.model.focusSearchRequest += 1; return nil }
             for plain in [false, true] {
                 if let index = shortcuts.slot(event, plain: plain) {
+                    guard SearchEditor.isCurrent(searchEditor, query: self.model.query) else { return nil }
                     if let clip = self.model.clipForShortcut(at: index) { self.paste(clip, plain: plain) }; return nil
                 }
             }
@@ -533,6 +534,7 @@ final class ClipboardPanel: NSPanel {
                 if let selected = self.model.focusedClip { self.model.previewRequested?(selected, self.model.highlightQuery(for: selected)) }; return nil
             }
             for action in [ShortcutAction.paste, .plainPaste] where shortcuts.binding(action).matches(event) {
+                guard SearchEditor.isCurrent(searchEditor, query: self.model.query) else { return nil }
                 if !event.isARepeat { self.pasteSelected(plain: action == .plainPaste) }; return nil
             }
             return event
@@ -763,6 +765,7 @@ final class ClipboardPanel: NSPanel {
         panel.setFrame(NSRect(x: area.midX - width / 2, y: area.minY + 16, width: width, height: height), display: true)
         model.resetResultSelection()
         panel.makeKeyAndOrderFront(nil)
+        model.refreshClipboardOnOpen()
     }
     private var quickTargetValid: Bool {
         guard let app = previousApp else { return true }
@@ -787,6 +790,7 @@ final class ClipboardPanel: NSPanel {
             self.paste(clip, plain: plain)
         }
         quickSearch.show(on: screen, model: model, paste: { deliver($0, false) }, plainPaste: { deliver($0, true) })
+        model.refreshClipboardOnOpen()
     }
 
     @objc private func schedulePause(_ sender: NSMenuItem) { model.pauseFor(minutes: sender.tag) }

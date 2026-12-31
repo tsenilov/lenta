@@ -40,6 +40,9 @@ struct GoogleTokens: Codable {
     }
     @Published private(set) var signInBlock: SignInBlock?
     @Published private(set) var needsFreshSignIn = false
+    // A voluntary sign-out keeps the account binding. It needs the same
+    // guidance as an expired grant, without changing token cleanup policy.
+    var showPreviousAccountHint: Bool { !connected && (needsFreshSignIn || originalBinding != nil) }
     @Published private(set) var accountRecoveryRequired = false
     @Published private(set) var folderRecoveryRequired = false
     var recoveryRequired: RecoveryScope? {

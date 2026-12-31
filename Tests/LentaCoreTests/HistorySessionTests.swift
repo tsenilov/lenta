@@ -317,13 +317,46 @@ private struct JournalRaceCipher: EnvelopeCipher {
         XCTAssertNil(reopened.replica.clips[staleID]?.content)
     }
 
+    func testLocalDeleteOfPeerCardResumesAfterFirstPurgeMarkerFails() async throws {
+        let journal = RetriableJournal(), remote = MemoryProvider(), clipID = UUID()
+        var peer = Replica(device: "peer")
+        let insert = peer.make(.insert(content()), clipID: clipID)
+        let title = peer.make(.title("original"), clipID: clipID)
+        let history = try HistorySession(device: "local", journal: journal, cipher: cipher)
+        try history.importOperations([insert, title])
+        journal.successfulPurgesBeforeFailure = 0
+        do {
+            try await history.purgeAsync(clipID)
+            XCTFail("Expected failure after committing the delete")
+        } catch HistoryError.corruptRecord {}
+
+        let retry = try HistorySession(device: "local", journal: journal, cipher: cipher)
+        XCTAssertEqual(retry.localClipIDsAwaitingPurge(), [clipID])
+        let report = try await retry.synchronize(with: remote)
+        XCTAssertEqual(report.uploaded, 1)
+        XCTAssertEqual(report.pending, 0)
+        XCTAssertNil(remote.values[OperationCodec.filename(insert.id)])
+        XCTAssertNil(remote.values[OperationCodec.filename(title.id)])
+
+        journal.successfulPurgesBeforeFailure = nil
+        try await retry.purgeAsync(clipID, preservingSaved: true)
+        XCTAssertTrue(retry.localClipIDsAwaitingPurge().isEmpty)
+        XCTAssertEqual(retry.replica.purgedOperationIDs, [insert.id, title.id])
+        XCTAssertNil(journal.values[insert.id])
+        XCTAssertNil(journal.values[title.id])
+        let next = try await retry.synchronize(with: remote)
+        XCTAssertEqual(next.uploaded, 1)
+        XCTAssertEqual(next.pending, 0)
+    }
+
     func testOversizedPurgeResumesAfterFailedSecondMarkerAndReload() async throws {
-        for asynchronous in [false, true] {
+        for (asynchronous, author) in [(false, "A"), (true, "A"), (true, "B")] {
             let journal = RetriableJournal()
             let clipID = UUID()
             let count = OperationCodec.maximumPurgeIDs + 1
             for counter in 1...count {
-                let operation = HistoryOperation(clipID: clipID, stamp: Stamp(counter: UInt64(counter), device: "A"), change: counter == 1 ? .insert(content()) : .touch(Date()))
+                let operation = HistoryOperation(clipID: clipID, stamp: Stamp(counter: UInt64(counter), device: author),
+                                                 change: counter == 1 ? .insert(content()) : .touch(Date()))
                 journal.values[operation.id] = operation
             }
             let originalIDs = Set(journal.values.keys)
@@ -996,6 +1029,46 @@ private struct JournalRaceCipher: EnvelopeCipher {
         XCTAssertEqual(remote.uploads, uploads + 1)
         XCTAssertNotNil(remote.values[OperationCodec.filename(inserted.id)])
         XCTAssertFalse(history.syncing)
+    }
+
+    func testPeerPurgeSuppressesOfflineTitleAndRetainsDeletionMarkers() async throws {
+        let a = try session("a"), b = try session("b"), remote = MemoryProvider(), id = UUID()
+        try a.change(.insert(content()), clipID: id)
+        _ = try await a.synchronize(with: remote)
+        _ = try await b.synchronize(with: remote)
+        let title = try b.change(.title("offline edit"), clipID: id)
+        try a.purge(id)
+        _ = try await a.synchronize(with: remote)
+        let markers = Set(remote.values.keys)
+
+        let report = try await b.synchronize(with: remote)
+        XCTAssertEqual(report.pending, 0)
+        XCTAssertEqual(report.uploaded, 0)
+        XCTAssertEqual(b.localClipIDsAwaitingPurge(), [id])
+        XCTAssertNil(remote.values[OperationCodec.filename(title.id)])
+        try await b.purgeAsync(id)
+        XCTAssertTrue(b.localClipIDsAwaitingPurge().isEmpty)
+        XCTAssertNil(b.replica.operations[title.id])
+        _ = try await b.synchronize(with: remote)
+        XCTAssertTrue(markers.isSubset(of: remote.values.keys))
+        _ = try await a.synchronize(with: remote)
+        XCTAssertTrue(a.localClipIDsAwaitingPurge().isEmpty)
+        XCTAssertNil(a.replica.operations[title.id])
+    }
+
+    func testDeleteDuringUploadSuppressesRemainingPayloadWithoutWaitingForPurge() async throws {
+        let history = try session("a"), remote = MemoryProvider(), id = UUID()
+        try history.change(.insert(content("First")), clipID: UUID())
+        let insert = try history.change(.insert(content("Removed")), clipID: id)
+        remote.onUpload = { try history.change(.delete, clipID: id) }
+        let report = try await history.synchronize(with: remote)
+        XCTAssertEqual(report.uploaded, 1)
+        XCTAssertEqual(report.pending, 1, "Only the deletion marker remains pending")
+        XCTAssertNil(remote.values[OperationCodec.filename(insert.id)])
+        let next = try await history.synchronize(with: remote)
+        XCTAssertEqual(next.uploaded, 1)
+        XCTAssertEqual(next.pending, 0)
+        XCTAssertNil(remote.values[OperationCodec.filename(insert.id)])
     }
 
     func testPurgeDuringUploadDoesNotReuploadPayloadFromOldSnapshot() async throws {

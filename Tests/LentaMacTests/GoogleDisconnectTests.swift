@@ -458,6 +458,21 @@ final class GoogleDisconnectTests: XCTestCase {
         assertPreservedSettings(store)
     }
 
+    @MainActor func testPreviousAccountHintOnlyWhileDisconnectedFromKnownAccount() throws {
+        let fresh = GoogleOAuth(secrets: GoogleDisconnectStore([:]), session: offlineSession())
+        XCTAssertFalse(fresh.showPreviousAccountHint)
+        let (store, auth) = try fixture()
+        XCTAssertFalse(auth.showPreviousAccountHint)
+        try auth.disconnect()
+        XCTAssertTrue(auth.showPreviousAccountHint)
+        let reopened = GoogleOAuth(secrets: store, session: offlineSession())
+        XCTAssertTrue(reopened.showPreviousAccountHint)
+        XCTAssertThrowsError(try reopened.completeAccountAuthorization(tokens("other"), accountID: "different"))
+        XCTAssertTrue(reopened.showPreviousAccountHint)
+        try reopened.completeAccountAuthorization(tokens("reconnected"), accountID: originalID)
+        XCTAssertFalse(reopened.showPreviousAccountHint)
+    }
+
     @MainActor func testVerifiedReconnectKeepsBindingAndOnlyRestoresTheNewAccountGrant() throws {
         let (store, oauth) = try fixture()
         let staleFolder = try XCTUnwrap(store.records[folder])

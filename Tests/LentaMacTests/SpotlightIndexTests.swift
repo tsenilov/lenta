@@ -105,6 +105,28 @@ final class SpotlightIndexTests: XCTestCase {
         }
     }
 
+    func testFileLabelIsNotSearchTextButExplicitTitlesAndOCRRemain() throws {
+        for kind in [ClipKind.image, .files] {
+            var replica = Replica(device: "fixture")
+            let id = UUID()
+            let label = kind == .image ? "confidential.png" : "confidential.pdf"
+            var content = ClipContent(kind: kind, text: label, source: "", deviceName: "",
+                                      fingerprint: "fixture", fileName: label)
+            replica.make(.insert(content), clipID: id)
+            let blank = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: nil))
+            XCTAssertTrue(blank.text.isEmpty)
+            XCTAssertFalse(blank.title.contains(label))
+            let hidden = SpotlightRecord.inputDigest(content: content, name: nil, recognized: nil)
+            content.fileName = nil
+            XCTAssertNotEqual(hidden, SpotlightRecord.inputDigest(content: content, name: nil, recognized: nil))
+            replica.make(.title("Example"), clipID: id)
+            let ocr = LocalTextIndex.Entry(fingerprint: "fixture", text: "Sample", formatVersion: 2)
+            let record = try XCTUnwrap(SpotlightRecord(replica.clips[id]!, recognized: ocr))
+            XCTAssertEqual(record.title, "Example")
+            XCTAssertEqual(record.text, "Sample")
+        }
+    }
+
     func testProjectionBoundsUTF8AndDoesNotIncludeFilesSourcesOrStaleOCR() throws {
         var replica = Replica(device: "fixture")
         let id = UUID()

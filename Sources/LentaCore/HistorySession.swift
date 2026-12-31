@@ -39,6 +39,15 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
     var revisionKeyScope: String { get }
 }
 
+private extension HistoryOperation {
+    var isDeletionMarker: Bool {
+        switch change {
+        case .delete, .purge: return true
+        default: return false
+        }
+    }
+}
+
 @MainActor public final class HistorySession {
     private struct VerifiedRevisions: Codable {
         let scope: String
@@ -213,14 +222,15 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
     // batch so normal retention can still identify the owner after a restart.
     private func purgePlan(for clipID: UUID) -> (ids: [UUID], needsDelete: Bool) {
         var ids: [UUID] = []
-        var retainedDelete: UUID?
+        var needsDelete = true
         var newestInsertion: HistoryOperation?
         for id in replica.operationIDs(for: clipID) {
             guard let operation = replica.operations[id] else { continue }
             switch operation.change {
             case .purge: continue
-            case .delete where operation.stamp.device == replica.device && retainedDelete == nil:
-                retainedDelete = operation.id
+            case .delete:
+                // A peer may need its own marker for a source-scoped journal.
+                if operation.stamp.device == replica.device { needsDelete = false }
             case .insert:
                 if let newest = newestInsertion, newest.stamp >= operation.stamp {
                     ids.append(operation.id)
@@ -232,22 +242,34 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
             }
         }
         if let newest = newestInsertion { ids.append(newest.id) }
-        return (ids, retainedDelete == nil)
+        return (ids, needsDelete)
     }
 
     public func localClipIDsAwaitingPurge() -> Set<UUID> {
-        var localPurges: Set<UUID> = []
-        var localInsertions: Set<UUID> = []
-        for operation in replica.operations.values {
-            guard operation.stamp.device == replica.device,
-                  replica.clips[operation.clipID]?.deleted == true else { continue }
-            switch operation.change {
-            case .purge: localPurges.insert(operation.clipID)
-            case .insert: localInsertions.insert(operation.clipID)
-            default: break
+        var pending = Set<UUID>()
+        for (clipID, clip) in replica.clips where clip.deleted {
+            // A local delete can precede even the first purge batch, and
+            // the remaining insertion may have originated on another Mac.
+            // Conversely a peer's purge may have missed local offline edits.
+            var local = false, hasData = false
+            for id in replica.operationIDs(for: clipID) {
+                guard let operation = replica.operations[id] else { continue }
+                local = local || operation.stamp.device == replica.device
+                hasData = hasData || !operation.isDeletionMarker
+                if local && hasData {
+                    pending.insert(clipID)
+                    break
+                }
             }
         }
-        return localPurges.intersection(localInsertions)
+        return pending
+    }
+
+    // A deletion wins over every edit, including those absent from its
+    // purge list. Check the full replica before filtering by author for
+    // sync or backup. A peer's marker may not be part of that projection.
+    package func permitsPublication(_ operation: HistoryOperation) -> Bool {
+        operation.isDeletionMarker || replica.clips[operation.clipID]?.deleted != true
     }
 
     public func purgeAsync(_ clipID: UUID, preservingSaved: Bool = false) async throws {
@@ -580,7 +602,8 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         var uploads: [HistoryOperation] = []
         for operation in replica.operations.values {
             if !remoteIDs.contains(operation.id) {
-                if uploadAllowed?(operation, remoteIDs) != false, !superseded(operation) { uploads.append(operation) }
+                if permitsPublication(operation), uploadAllowed?(operation, remoteIDs) != false,
+                   !superseded(operation) { uploads.append(operation) }
             } else if compactJournal, obsolete.count < 100, superseded(operation) {
                 // Bound maintenance requests per pass. Do not extend this set
                 // with changes arriving during the uploads below.
@@ -592,14 +615,15 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
             try Task.checkCancellation()
             // A user can purge an item while a previous upload is suspended.
             // Never resurrect its payload from this earlier snapshot.
-            guard replica.operations[operation.id] != nil, uploadAllowed?(operation, remoteIDs) != false else { continue }
+            guard replica.operations[operation.id] != nil, permitsPublication(operation),
+                  uploadAllowed?(operation, remoteIDs) != false else { continue }
             let encrypted: Data
             if case .insert(let content) = operation.change, content.payloadBytes > 262144 {
                 encrypted = try await Task.detached(priority: .utility) { try OperationCodec.encode(operation, cipher: transport) }.value
                 try Task.checkCancellation()
             } else { encrypted = try OperationCodec.encode(operation, cipher: transport) }
             try Task.checkCancellation()
-            guard replica.operations[operation.id] != nil else { continue }
+            guard replica.operations[operation.id] != nil, permitsPublication(operation) else { continue }
             try await provider.upload(name: OperationCodec.filename(operation.id), ciphertext: encrypted)
             try Task.checkCancellation()
             remoteIDs.insert(operation.id)
@@ -623,7 +647,7 @@ package protocol RevisionScopedCipher: EnvelopeCipher {
         // Count current operations after all transfers, including changes made during sync.
         var pending = 0
         for operation in replica.operations.values where !remoteIDs.contains(operation.id) && !superseded(operation) {
-            guard uploadAllowed?(operation, remoteIDs) != false else { continue }
+            guard permitsPublication(operation), uploadAllowed?(operation, remoteIDs) != false else { continue }
             pending += 1
         }
         if pending == 0, uploaded == 0, obsolete.isEmpty, journalCount == objects.count,

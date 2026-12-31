@@ -253,11 +253,17 @@ import LentaCore
 
         // Automatic termination may change an existing object's PID without
         // replacing the workspace array, including transitions to/from -1.
-        var hasStablePIDs: Bool {
+        func hasStablePIDs(excluding ownPID: Int32) -> Bool {
             guard applications.count == pids.count else { return false }
             for i in applications.indices {
                 let app = applications[i]
-                guard app.processIdentifier == pids[i], !app.isTerminated else { return false }
+                let pid = app.processIdentifier
+                guard pid == pids[i] else { return false }
+                // The builder omits our own PID and invalid process entries.
+                // Neither can be a wheel recipient. PID changes still invalidate
+                // the cache even when a dormant process becomes active again.
+                guard pid > 0, pid != ownPID else { continue }
+                guard app.isTerminated == !options.running.contains(pid) else { return false }
             }
             return true
         }
@@ -265,7 +271,7 @@ import LentaCore
         func matches(_ current: [NSRunningApplication], excluding ownPID: Int32) -> Bool {
             // Workspace often returns the same array. Even then, validate mutable
             // process state against the PID values captured when building options.
-            if current == applications { return hasStablePIDs }
+            if current == applications { return hasStablePIDs(excluding: ownPID) }
             // Reordering and transient invalid entries need a membership check.
             var remaining = options.running
             for app in current {
@@ -281,6 +287,7 @@ import LentaCore
     private var workspaceObservation: NSKeyValueObservation?
     private var lastWorkspaceRead: ContinuousClock.Instant?
     private(set) var workspaceReads = 0
+    private(set) var workspaceCacheHits = 0
     private(set) var inputSnapshotBuilds = 0
 
     func invalidateWorkspaceSnapshot() {
@@ -304,9 +311,20 @@ import LentaCore
         }
         let now = ContinuousClock.now
         if healthCheck, let lastWorkspaceRead, now - lastWorkspaceRead < .seconds(10),
-           let cachedInput, cachedInput.target == nil, cachedInput.options.frontPID == frontPID,
-           cachedInput.hasStablePIDs {
-            return cachedInput.options
+           let cachedInput, cachedInput.target == nil, cachedInput.options.frontPID == frontPID {
+            // A modern session tap verifies the actual process before each
+            // event and each posted frame. A stale PID falls back to native
+            // scrolling until workspace invalidation or the bounded rescan.
+            // Legacy taps don't have that guard and must check all PIDs.
+            if #available(macOS 27.3, *) {
+                workspaceCacheHits += 1
+                return cachedInput.options
+            } else if cachedInput.hasStablePIDs(excluding: ProcessInfo.processInfo.processIdentifier) {
+                workspaceCacheHits += 1
+                return cachedInput.options
+            }
+            // Never validate the same known-stale snapshot twice.
+            self.cachedInput = nil
         }
         workspaceReads += 1
         lastWorkspaceRead = now

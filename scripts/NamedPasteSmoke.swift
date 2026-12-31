@@ -49,20 +49,21 @@ private enum Fixture {
         }
         let changeCount = board.changeCount
 
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.addsToRecentItems = false
-        configuration.promptsUserIfNeeded = false
-        configuration.arguments = ["--receive", directory.path, board.name.rawValue]
-        let target = try await NSWorkspace.shared.openApplication(at: receiver, configuration: configuration)
-        defer { if !target.isTerminated { target.terminate() } }
-        let pid = target.processIdentifier
+        // Start the exact helper built for this test. Launch Services can
+        // return a running placeholder before a transient bundle starts.
+        let child = Process()
+        child.executableURL = receiver.appendingPathComponent("Contents/MacOS/Receiver")
+        child.arguments = ["--receive", directory.path, board.name.rawValue]
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+        let pid = child.processIdentifier
 
         let ready = directory.appendingPathComponent("ready")
         let result = directory.appendingPathComponent("receipt.json")
         let failure = directory.appendingPathComponent("failure")
-        try await waitForFile(ready, failure: failure, target: target)
+        try await waitForFile(ready, failure: failure, child: child)
         guard try String(contentsOf: ready, encoding: .utf8) == String(pid),
+              child.isRunning, let target = NSRunningApplication(processIdentifier: pid),
               target.bundleIdentifier == Fixture.receiverID,
               target.bundleURL?.resolvingSymlinksInPath().path == receiver.resolvingSymlinksInPath().path,
               !target.isTerminated else {
@@ -77,20 +78,20 @@ private enum Fixture {
             throw SmokeFailure(message: "Could not identify the original receiver window.")
         }
         try Data().write(to: directory.appendingPathComponent("switch"))
-        try await waitForFile(directory.appendingPathComponent("other"), failure: failure, target: target)
+        try await waitForFile(directory.appendingPathComponent("other"), failure: failure, child: child)
         let rejected = await PasteEventPoster.delivery(to: target, permission: permission, window: window,
             clipboardUnchanged: { board.changeCount == changeCount && !target.isTerminated }).deliver(to: pid)
         guard rejected == .eventFailed else {
             throw SmokeFailure(message: "Delivery did not reject another window in the same process.")
         }
         try Data().write(to: directory.appendingPathComponent("return"))
-        try await waitForFile(directory.appendingPathComponent("original"), failure: failure, target: target)
+        try await waitForFile(directory.appendingPathComponent("original"), failure: failure, child: child)
         let resultOfDelivery = await PasteEventPoster.delivery(to: target, permission: permission, window: window,
             clipboardUnchanged: { board.changeCount == changeCount && !target.isTerminated }).deliver(to: pid)
         guard resultOfDelivery == .sent else {
             throw SmokeFailure(message: "Production delivery returned \(resultOfDelivery).")
         }
-        try await waitForFile(result, failure: failure, target: target)
+        try await waitForFile(result, failure: failure, child: child)
         let receipt = try JSONDecoder().decode(Fixture.Receipt.self, from: Data(contentsOf: result))
         guard receipt.pid == pid, receipt.text == expected, receipt.glyphCount > 0 else {
             throw SmokeFailure(message: "The recipient reported the wrong PID, text or text layout.")
@@ -98,7 +99,7 @@ private enum Fixture {
         print("LENTA_NAMED_PASTE_OK pid=\(pid) glyphs=\(receipt.glyphCount) otherWindow=rejected")
     }
 
-    private static func waitForFile(_ file: URL, failure: URL, target: NSRunningApplication) async throws {
+    private static func waitForFile(_ file: URL, failure: URL, child: Process) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(5)
         while clock.now < deadline {
@@ -106,7 +107,7 @@ private enum Fixture {
                 throw SmokeFailure(message: message)
             }
             if FileManager.default.fileExists(atPath: file.path) { return }
-            if target.isTerminated { break }
+            if !child.isRunning { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw SmokeFailure(message: "The receiver did not produce \(file.lastPathComponent).")

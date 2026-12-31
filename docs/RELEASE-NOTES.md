@@ -1,6 +1,8 @@
-Lenta 0.5.63 · macOS 14+ · Apple Silicon and Intel
+Lenta 0.5.64 · macOS 14+ · Apple Silicon and Intel
 
-• The second word appears sooner during dictation. In compatible multiline fields, Lenta can start a new line while you speak. If the recognizer revises the first word on screen or Lenta cannot verify the caret position, line breaks may appear when you finish.
-• Lenta distinguishes more voice commands from ordinary words. If recording stops unexpectedly, check the status in Dictation settings.
-• Lenta checks Google Drive less often after a check finds no changes. It still checks more frequently while connecting a device.
-• Lenta spends less time computing shared mouse settings when the list of apps changes.
+• In compatible web editors, dictation can continue onto a third line and beyond while you speak. Blank lines between paragraphs may appear when you finish.
+• Recording stops when Lenta detects an app switch. Recognized text may be saved according to your history settings. If insertion could not be confirmed, check the original field before trying again.
+• Opening the panel or Quick Search immediately checks for a new copy.
+• Settings use fewer borders. A single switch sorts history by date and preserves your manual order.
+• Offline edits to deleted cards no longer put their contents or old titles back in the sync queue.
+• On macOS 27.3 and later, mouse wheel processing checks the full process list less often.

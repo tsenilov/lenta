@@ -13,7 +13,7 @@ struct UpdatePreferencesView: View {
         if updater.channelEnabled {
             updateControls
         } else {
-            SettingsCard("Lenta \(updater.currentVersion)", icon: "desktopcomputer", searchHeading: L10n.tr("Обновления")) {
+            SettingsCard("Lenta \(updater.currentVersion)", searchHeading: L10n.tr("Обновления")) {
                 LabeledContent(L10n.tr("Обновления"), value: updater.status)
             }
         }
@@ -21,7 +21,7 @@ struct UpdatePreferencesView: View {
 
     private var updateControls: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsCard("Lenta \(updater.currentVersion)", icon: badge.symbol, help: schedule, searchHeading: L10n.tr("Обновления")) {
+            SettingsCard("Lenta \(updater.currentVersion)", help: schedule, searchHeading: L10n.tr("Обновления")) {
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         status.fixedSize()
@@ -61,6 +61,7 @@ struct UpdatePreferencesView: View {
 
     private var status: some View {
         HStack {
+            Image(systemName: badge.symbol).foregroundStyle(badge.color).accessibilityHidden(true)
             Text(updater.status == L10n.tr("Обновления из GitHub Releases") ? "GitHub Releases" : updater.status)
                 .fixedSize(horizontal: false, vertical: true).accessibilityLabel(updater.status)
             if busy && updater.progress == nil { ProgressView().controlSize(.small) }

@@ -71,7 +71,16 @@ final class QuickSearchViewTests: XCTestCase {
         XCTAssertEqual(model.query, "match")
         XCTAssertEqual(model.focusedClip?.id, second.id)
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 1, length: 2))
+        XCTAssertTrue(SearchEditor.isCurrent(nil, query: model.query))
+        XCTAssertTrue(SearchEditor.isCurrent(editor, query: model.query))
+        editor.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertFalse(SearchEditor.isCurrent(editor, query: editor.string))
+        XCTAssertFalse(PanelSearchPreview.handle(event, editor: editor, model: model))
+        editor.unmarkText()
         editor.string = "unknown"
+        XCTAssertFalse(SearchEditor.isCurrent(editor, query: model.query))
         XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))
         model.query = editor.string
         XCTAssertTrue(PanelSearchPreview.handle(event, editor: editor, model: model))

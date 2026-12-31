@@ -424,7 +424,7 @@ struct OCRPreferencesView: View {
     let schedule: () -> Void
     @State private var error = ""
     var body: some View {
-        SettingsCard(L10n.tr("Поиск по фотографиям"), icon: "text.viewfinder", help: L10n.tr("Распознавание на этом Mac, без загрузки в облако. По одному изображению в фоне; в режиме энергосбережения — пауза. Оригиналы не меняются. Индекс хранится локально в зашифрованном виде.")) {
+        SettingsCard(L10n.tr("Поиск по фотографиям"), help: L10n.tr("Распознавание на этом Mac, без загрузки в облако. По одному изображению в фоне; в режиме энергосбережения — пауза. Оригиналы не меняются. Индекс хранится локально в зашифрованном виде.")) {
             SettingsSwitch(title: L10n.tr("Находить текст внутри изображений"), isOn: $index.enabled)
                 .onChange(of: index.enabled) { _, enabled in if enabled { schedule() } }
             if !index.status.isEmpty && (index.enabled || index.status != L10n.tr("Выключено")) {

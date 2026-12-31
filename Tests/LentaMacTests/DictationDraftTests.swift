@@ -3,6 +3,34 @@ import XCTest
 @testable import Lenta
 
 final class DictationDraftTests: XCTestCase {
+    func testThreeLiveWebLinesAppendWithoutSelectingOrChangingSurroundingText() throws {
+        typealias Destination = DictationDestination
+        let prefix = "До 🧪 [", suffix = "] После"
+        let context = try XCTUnwrap(Destination.DraftContext(value: prefix + suffix,
+            caret: .init(location: prefix.utf16.count, length: 0)))
+        var draft = DictationDraft()
+        var value = prefix + suffix
+        let raw = ["Один", "Один!", "Один!\n", "Один!\nВторой",
+                   "Один!\nВторой пример", "Один!\nВторой пример.",
+                   "Один!\nВторой пример.\n", "Один!\nВторой пример.\nТретья",
+                   "Один!\nВторой пример.\nТретья строка", "Один!\nВторой пример.\nТретья строка готова"]
+        for words in raw {
+            let text = Destination.multilineWebPreview(words, confirmed: draft.confirmed)
+            let preview = Destination.richPreview(text)
+            guard draft.observe(words, preview: preview, web: true, language: "ru") else { continue }
+            let next = try XCTUnwrap(draft.pendingPreview)
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: draft.confirmed,
+                                                           text: next, value: value, web: true))
+            XCTAssertTrue(edit.removed.isEmpty)
+            let caret = CFRange(location: prefix.utf16.count + draft.confirmed.utf16.count, length: 0)
+            XCTAssertNil(edit.liveWebRefusal(snapshot: (value, caret)))
+            value = try XCTUnwrap(Destination.replacing(caret, in: value, with: edit.inserted))
+            XCTAssertEqual(value, prefix + next + suffix)
+            draft.completeWrite(true)
+        }
+        XCTAssertEqual(draft.confirmed, "Один!\nВторой пример.\nТретья строка")
+    }
+
     func testSpokenBreakCanFollowAWordAndLeadingSpaceInTwoAppends() {
         let start = ContinuousClock.now
         var draft = DictationDraft()
@@ -94,6 +122,17 @@ final class DictationDraftTests: XCTestCase {
             if draft.observe(words) { draft.completeWrite(.confirmed) }
             XCTAssertFalse(draft.confirmed.contains("мировосклицательный"))
         }
+    }
+
+    func testLongOpeningWithBoundarySettlesEarlierWithoutReleasingTheTail() {
+        let start = ContinuousClock.now
+        var draft = DictationDraft()
+        XCTAssertFalse(draft.observe("Проверяем работу", web: true, now: start))
+        XCTAssertTrue(draft.observe(nil, web: true, now: start.advanced(by: .milliseconds(400))))
+        XCTAssertEqual(draft.pendingPreview, "Проверяем")
+        var lone = DictationDraft()
+        XCTAssertFalse(lone.observe("Приветствую", web: true, now: start))
+        XCTAssertFalse(lone.observe(nil, web: true, now: start.advanced(by: .milliseconds(400))))
     }
 
     func testSpeculativeWebOpeningCanShrinkBeforeFirstWrite() {

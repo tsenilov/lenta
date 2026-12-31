@@ -74,6 +74,32 @@ final class DictationLongTests: XCTestCase {
         }
     }
 
+    func testPreviewOverrunEndsOnlyPreviewAndFinalKeepsEverySample() throws {
+        let rate = 8000
+        var buffer = DictationAudioBuffer(rate: Double(rate))
+        XCTAssertNil(try buffer.takePreview())
+        var decoded = [Float]()
+        let samples = (0..<(12 * rate)).map { Float($0) }
+        func feed(_ part: ArraySlice<Float>) {
+            part.withUnsafeBufferPointer { buffer.append($0) }
+            while let chunk = buffer.takeFinal() { decoded += chunk.samples }
+        }
+        feed(samples.prefix(10 * rate))
+        var atLimit = buffer
+        XCTAssertEqual(try atLimit.takePreview()?.0, Array(samples.prefix(rate / 2)))
+        feed(samples[10 * rate...10 * rate])
+        XCTAssertThrowsError(try buffer.takePreview()) { error in
+            XCTAssertTrue(error is DictationAudioBuffer.PreviewError)
+        }
+        feed(samples.dropFirst(10 * rate + 1))
+        buffer.stop()
+        let tail = try XCTUnwrap(buffer.takeFinal())
+        XCTAssertTrue(tail.final)
+        XCTAssertEqual(decoded + tail.samples, samples)
+        XCTAssertFalse(buffer.failed)
+        XCTAssertNil(buffer.takeFinal())
+    }
+
     func testIndependentReadersAcrossManyWrapsAndShortFinalBlock() throws {
         let rate = 8000
         var buffer = DictationAudioBuffer(rate: Double(rate))
@@ -152,6 +178,17 @@ final class DictationLongTests: XCTestCase {
                        "Нужна запятая перед союзом", "Точка опоры"] {
             XCTAssertEqual(render(phrase, "ru"), phrase)
         }
+    }
+
+    func testExplicitSentenceEndDisambiguatesChainedBreaks() {
+        XCTAssertEqual(render("Готово точка новая строка текста нет точка новая строка всё верно", "ru"),
+                       "Готово.\nТекста нет.\nВсё верно")
+        XCTAssertEqual(render("Done full stop new line in the morning period new paragraph is this ready question mark", "en"),
+                       "Done.\nIn the morning.\n\nIs this ready?")
+        for literal in ["Добавлена новая строка текста", "Видна. Новая строка таблицы"] {
+            XCTAssertEqual(render(literal, "ru"), literal)
+        }
+        XCTAssertEqual(render("Done period Insert a new line in the file", "en"), "Done. Insert a new line in the file")
     }
 
     func testStandaloneLineAndParagraphCommands() {

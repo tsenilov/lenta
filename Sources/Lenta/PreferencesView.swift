@@ -174,9 +174,15 @@ struct PreferencesView: View {
                     guard !Task.isCancelled, jump == request.jump,
                           destination?.rowID == request.row, destination?.heading == request.heading else { return }
                     if let row = request.row {
-                        // Keep the system/managed scrolling status above wheel controls in view.
-                        let wheel = page == .mouse && request.heading == L10n.tr("Параметры колеса")
-                        reader.scrollTo(row, anchor: wheel ? UnitPoint(x: 0.5, y: 0.68) : .center)
+                        if page == .general && request.heading == L10n.tr("Вид панели") {
+                            // Keep the page title in view when the control already fits.
+                            reader.scrollTo(row)
+                        } else if page == .mouse && request.heading == L10n.tr("Параметры колеса") {
+                            // Keep the system/managed scrolling status above wheel controls in view.
+                            reader.scrollTo(row, anchor: UnitPoint(x: 0.5, y: 0.68))
+                        } else {
+                            reader.scrollTo(row, anchor: .center)
+                        }
                     } else {
                         reader.scrollTo(request.heading, anchor: .top)
                     }
@@ -418,15 +424,14 @@ struct PreferencesView: View {
 
     private var general: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsCard(L10n.tr("Запуск и запись"), icon: "power", help: [
+            SettingsCard(L10n.tr("Запуск и запись"), help: [
                 L10n.tr("При входе в систему Lenta запускается в строке меню без открытия истории. Автозапуск можно отключить отдельно на каждом Mac."),
                 L10n.tr("Сохранять повторные копии отдельно") + ". " + L10n.tr("Если выключить, повторное копирование поднимет прежнюю карточку в начало истории. Если включить, появится ещё одна карточка.")
             ]) {
                 LoginItemPreference().settingsRow(L10n.tr("Запускать Lenta при входе в систему"))
-                Divider()
                 SettingsSwitch(title: L10n.tr("Сохранять повторные копии отдельно"), isOn: $model.keepDuplicates)
             }
-            SettingsCard(L10n.tr("Вид панели"), icon: "rectangle.bottomthird.inset.filled", help: L10n.tr("Задержите указатель в выбранном углу, чтобы открыть ленту. Задержка помогает избежать случайных открытий.")) {
+            SettingsCard(L10n.tr("Вид панели"), help: L10n.tr("Задержите указатель в выбранном углу, чтобы открыть ленту. Задержка помогает избежать случайных открытий.")) {
                 SettingsSwitch(title: L10n.tr("Показывать левое меню"), isOn: Binding(
                     get: { !model.sidebarCollapsed }, set: { model.sidebarCollapsed = !$0 }
                 ))
@@ -439,11 +444,10 @@ struct PreferencesView: View {
                 Divider()
                 HotCornerPreferences(model: model)
             }
-            SettingsCard(L10n.tr("Внешний вид"), icon: "paintpalette", help: L10n.tr("Язык изменится после перезапуска. Тема применяется сразу.")) {
+            SettingsCard(L10n.tr("Внешний вид"), help: L10n.tr("Язык изменится после перезапуска. Тема применяется сразу.")) {
                 PreferenceControl(title: L10n.tr("Тема")) {
                     ThemePreferences(theme: $model.theme)
                 }
-                Divider()
                 PreferenceControl(title: L10n.tr("Язык интерфейса")) {
                     Picker(L10n.tr("Язык интерфейса"), selection: $model.interfaceLanguage) {
                         Text(L10n.tr("Системный")).tag("system")
@@ -457,7 +461,7 @@ struct PreferencesView: View {
                     Button(L10n.tr("Перезапустить Lenta")) { model.pastePermission.restartApplication() }
                 }
             }
-            SettingsCard(L10n.tr("Автовставка"), icon: "doc.on.clipboard", help: [
+            SettingsCard(L10n.tr("Автовставка"), help: [
                 L10n.tr("Без разрешения на автовставку карточка всё равно копируется. Вставьте её вручную с помощью ⌘V.")
             ] + (PastePermission.usesScopedAccess ? [
                 L10n.tr("В macOS откройте «Обход защиты системы и приложений» → + → Lenta → «Обойти защиту системы». Это разрешит Ленте управлять всеми приложениями."),
@@ -466,14 +470,19 @@ struct PreferencesView: View {
                 PastePreferencesView(permission: model.pastePermission, inspected: showPasteOptions)
             }
             if !model.historyOrder.isEmpty {
-                SettingsCard(L10n.tr("История"), icon: "clock", help: L10n.tr("Ручной порядок сохраняется при переключении сортировки. Новые записи появляются первыми.")) {
-                    PreferenceActions {
-                        Button(L10n.tr("Показывать историю по новизне")) { model.resetHistoryOrder() }.settingsRow(L10n.tr("Показывать историю по новизне"))
-                        Button(L10n.tr("Вернуть мою сортировку")) { model.restoreManualOrder(in: "История") }.settingsRow(L10n.tr("Вернуть мою сортировку"))
-                    }
+                let help = L10n.tr("Ручной порядок сохраняется при переключении сортировки. Новые записи появляются первыми.")
+                SettingsCard(L10n.tr("История"), help: help) {
+                    SettingsSwitch(title: L10n.tr("Показывать историю по новизне"), isOn: historyNewestFirst, hint: help)
                 }
             }
         }
+    }
+
+    var historyNewestFirst: Binding<Bool> {
+        Binding(get: { model.chronologicalSections.contains("История") }, set: { enabled in
+            if enabled { model.resetHistoryOrder() }
+            else { model.restoreManualOrder(in: "История") }
+        })
     }
 
     static func panelHeightLabel(_ percent: Double) -> String {
@@ -522,7 +531,7 @@ struct PreferencesView: View {
     }
 
     private var storage: some View {
-        SettingsCard(L10n.tr("Хранение на этом Mac"), icon: "clock.arrow.circlepath", help: [
+        SettingsCard(L10n.tr("Хранение на этом Mac"), help: [
             retentionHelp,
             L10n.tr("Очистить историю сейчас") + " — " + L10n.tr("Удаление синхронизируется. На этом Mac записи останутся в корзине на 7 дней.")
         ]) {
@@ -620,7 +629,7 @@ struct PreferencesView: View {
                 }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
             }
         } else if auth.configured {
-            if auth.needsFreshSignIn {
+            if auth.showPreviousAccountHint {
                 caption(L10n.tr("Войдите снова в прежний Google-аккаунт. Локальная история сохранена."))
             } else {
                 caption(L10n.tr("Лента отправит историю этого Mac на Google Drive. На других Mac для доступа к ней будет достаточно войти в тот же аккаунт Google."))
@@ -705,7 +714,7 @@ struct PreferencesView: View {
     }
 
     private var nameEditor: some View {
-        SettingsCard(L10n.tr("Имя этого Mac"), icon: "laptopcomputer") {
+        SettingsCard(L10n.tr("Имя этого Mac")) {
             if model.simpleDeviceDisconnected {
                 Text(verbatim: model.deviceName)
                     .fixedSize(horizontal: false, vertical: true)
@@ -728,7 +737,7 @@ struct PreferencesView: View {
     }
 
     private var driveDetails: some View {
-        SettingsCard(L10n.tr("Папка Google Drive"), icon: "folder", help: model.syncEnrollment == .simple
+        SettingsCard(L10n.tr("Папка Google Drive"), help: model.syncEnrollment == .simple
                      ? L10n.tr("По умолчанию — скрытая служебная папка, вне «Моего диска».")
                      : L10n.tr("Выберите папку в браузере. Lenta запросит доступ к выбранной папке, скопирует свои файлы и проверит перенос. Исходное хранилище не удаляется. На остальных Mac нужна Lenta 0.3.0 и выбор той же папки; перед переносом закройте Lenta на них.")) {
             if model.canUseGoogleDrive {
@@ -768,7 +777,7 @@ struct PreferencesView: View {
     }
 
     private var drivePreferences: some View {
-        SettingsCard("Google Drive", icon: "arrow.triangle.2.circlepath", help: [
+        SettingsCard("Google Drive", help: [
             L10n.tr("В ленте: «История» — текущий Mac, «Избранное» — общее, ниже — остальные Mac с их историей. Обмен каждые 20–300 секунд, пока Lenta работает. Без интернета записи сохраняются локально и передаются после подключения."),
             model.syncEnrollment == .legacy ? L10n.tr("Подтвердите обмен ключами на обоих Mac.") : L10n.tr("Отключение не удаляет локальную историю.")
         ]) {
@@ -840,7 +849,7 @@ struct PreferencesView: View {
     }
 
     private var deviceStorage: some View {
-        SettingsCard(L10n.tr("Хранилище устройств"), icon: "externaldrive", help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
+        SettingsCard(L10n.tr("Хранилище устройств"), help: L10n.tr("Скрытие меняет только меню этого Mac. Оно не удаляет историю и не отзывает доступ другого устройства. Чтобы остановить обмен на старом Mac, отключите там Google Drive.")) {
             let devices = model.deviceStorage
             ForEach(devices) { device in
                 if device.id != devices.first?.id { Divider() }
@@ -881,13 +890,13 @@ struct PreferencesView: View {
     }
 
     @ViewBuilder private var privacy: some View {
-        SettingsCard(L10n.tr("Запись истории"), icon: "doc.on.clipboard", help: L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю.")) {
+        SettingsCard(L10n.tr("Запись истории"), help: L10n.tr("Пауза останавливает запись новых карточек. Скопированное во время паузы не попадёт в историю.")) {
             recording
             Divider()
             SettingsSwitch(title: L10n.tr("Пропускать ключи и токены известных форматов"), isOn: $model.skipClipboardSecrets)
                 .help(L10n.tr("Если в тексте найдено совпадение, вся копия останется вне истории. При ошибке выключите фильтр и скопируйте заново."))
         }
-        SettingsCard(L10n.tr("Исключённые приложения"), icon: "hand.raised", help: [
+        SettingsCard(L10n.tr("Исключённые приложения"), help: [
             L10n.tr("Приложения из списка не добавляют записи в историю. Уже сохранённые карточки остаются."),
             L10n.tr("Источник определяется по активному приложению. При быстрой смене окон некоторые копии могут быть пропущены."),
             L10n.tr("Копии с пометкой «скрытые» или «временные» не записываются. Lenta может не распознать пароль. Добавьте нужные приложения в исключения вручную.")
@@ -899,7 +908,7 @@ struct PreferencesView: View {
     }
 
     private var spotlight: some View {
-        SettingsCard(L10n.tr("Поиск Spotlight"), icon: "magnifyingglass", help: L10n.tr("Spotlight ищет по названиям, фрагментам текста и ссылкам, а при включённом OCR — и по тексту на изображениях. В «Избранное» входят карточки со всех устройств. При выключении Лента запрашивает удаление своих записей из Spotlight.")) {
+        SettingsCard(L10n.tr("Поиск Spotlight"), help: L10n.tr("Spotlight ищет по названиям, фрагментам текста и ссылкам, а при включённом OCR — и по тексту на изображениях. В «Избранное» входят карточки со всех устройств. При выключении Лента запрашивает удаление своих записей из Spotlight.")) {
             // Choose the scope before consent, including when a previous choice was saved.
             PreferenceControl(title: L10n.tr("Область индексации")) {
                 Menu {
@@ -964,7 +973,7 @@ struct PreferencesView: View {
 
     private var keyboard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SettingsCard(L10n.tr("В любом приложении"), icon: "keyboard", help: [
+            SettingsCard(L10n.tr("В любом приложении"), help: [
                 shortcutHelp,
                 ShortcutAction.queueNext.title + ". " + L10n.tr("Повторное нажатие вставляет следующую карточку от новых к старым.")
             ]) {
@@ -973,7 +982,7 @@ struct PreferencesView: View {
             #if LENTA_DICTATION
             DictationSettings()
             #endif
-            SettingsCard(L10n.tr("В открытой ленте"), icon: "rectangle.bottomthird.inset.filled", help:
+            SettingsCard(L10n.tr("В открытой ленте"), help:
                 L10n.tr("Нажмите сочетание и введите новое. Для слотов настройте модификаторы с цифрой 1 — они применятся ко всем 1–9. В умной коллекции Esc сначала снимает выделение или очищает поиск. Пробел в строке поиска остаётся пробелом.")
             ) {
                 shortcutRows([.search, .preview, .sidebar], title: L10n.tr("Поиск и просмотр"))

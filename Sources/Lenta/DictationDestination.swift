@@ -30,7 +30,7 @@ struct DictationDestination {
     private let multilineWebEditor: Bool
     private let context: DraftContext?
 
-    private static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value
@@ -38,7 +38,7 @@ struct DictationDestination {
 
     private func read(_ name: String) -> CFTypeRef? { Self.read(field, name) }
 
-    private static func selection(of element: AXUIElement) -> CFRange? {
+    static func selection(of element: AXUIElement) -> CFRange? {
         selectedRange(read(element, kAXSelectedTextRangeAttribute))
     }
 
@@ -259,54 +259,151 @@ struct DictationDestination {
         return AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &count) == .success && count == 0
     }
 
-    // Chromium omits the paragraph separator in AXSelectedTextRange.
-    // Only project a position when both the focused paragraph and the
-    // global range independently agree on the same UTF-16 offset.
+    // Chromium counts the text of each paragraph but omits the separating
+    // LF in AXSelectedTextRange. With an initially single-line document
+    // every live append ends in the last paragraph, before any old suffix.
+    // Empty paragraphs are ambiguous in AX and only allowed at commit.
+    private struct Paragraphs {
+        let value: String
+        let count: Int
+        let lastStart: Int
+
+        init?(_ value: String) {
+            let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
+            guard let last = lines.last, !lines.contains(where: \.isEmpty) else { return nil }
+            self.value = value
+            count = lines.count
+            lastStart = last.startIndex.utf16Offset(in: value)
+        }
+
+        func logical(raw: CFRange, local: CFRange) -> CFRange? {
+            let lastLength = value.utf16.count - lastStart
+            guard count > 1, local.location >= 0, local.location <= lastLength,
+                  local.length >= 0, local.length <= lastLength - local.location,
+                  raw.location == lastStart - (count - 1) + local.location,
+                  raw.length == local.length else { return nil }
+            let range = CFRange(location: lastStart + local.location, length: local.length)
+            return bounds(range) == nil ? nil : range
+        }
+
+        // A final correction may start in any earlier paragraph. Omit
+        // separators before the edit from its start, and separators inside
+        // the edit from its length. Never select only a paragraph boundary.
+        func physical(_ logical: CFRange) -> CFRange? {
+            guard let indices = bounds(logical) else { return nil }
+            if logical.location >= lastStart {
+                return CFRange(location: logical.location - (count - 1), length: logical.length)
+            }
+            guard logical.location + logical.length > lastStart, value[indices.lowerBound] != "\n" else { return nil }
+            let before = value[..<indices.lowerBound].filter { $0 == "\n" }.count
+            return CFRange(location: logical.location - before, length: logical.length - (count - 1 - before))
+        }
+
+        private func bounds(_ range: CFRange) -> Range<String.Index>? {
+            guard range.location >= 0, range.location <= value.utf16.count, range.length >= 0,
+                  range.length <= value.utf16.count - range.location,
+                  let indices = Range(NSRange(location: range.location, length: range.length), in: value),
+                  indices.lowerBound.samePosition(in: value) != nil, indices.upperBound.samePosition(in: value) != nil,
+                  indices.lowerBound.utf16Offset(in: value) == range.location,
+                  indices.upperBound.utf16Offset(in: value) == range.location + range.length else { return nil }
+            return indices
+        }
+    }
+
     static func paragraphRange(_ value: String, raw: CFRange, local: CFRange) -> CFRange? {
-        let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count == 2, local.location >= 0, local.length >= 0,
-              local.location <= lines[1].utf16.count, local.length <= lines[1].utf16.count - local.location,
-              raw.location == lines[0].utf16.count + local.location, raw.length == local.length else { return nil }
-        let range = CFRange(location: raw.location + 1, length: raw.length)
-        guard let bounds = Range(NSRange(location: range.location, length: range.length), in: value),
-              bounds.lowerBound.samePosition(in: value) != nil, bounds.upperBound.samePosition(in: value) != nil,
-              bounds.lowerBound.utf16Offset(in: value) == range.location,
-              bounds.upperBound.utf16Offset(in: value) == range.location + range.length else { return nil }
-        return range
+        Paragraphs(value)?.logical(raw: raw, local: local)
     }
 
-    private func paragraphGroups(_ count: Int) -> [AXUIElement]? {
-        var n: CFIndex = 0
-        guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success,
-              n == count, let groups = read(kAXChildrenAttribute) as? [AXUIElement], groups.count == count,
-              groups.allSatisfy({ Self.read($0, kAXRoleAttribute) as? String == kAXGroupRole }) else { return nil }
-        return groups
+    // An AX timeout applies to one object only. Give all the children of
+    // one projection a shared budget, including the final freshness check.
+    struct ProjectionBudget {
+        private let deadline: ContinuousClock.Instant
+
+        init(start: ContinuousClock.Instant = .now) {
+            deadline = start.advanced(by: .milliseconds(120))
+        }
+
+        func remaining(at now: ContinuousClock.Instant = .now) -> Float? {
+            guard !Task.isCancelled, now < deadline else { return nil }
+            let parts = now.duration(to: deadline).components
+            return min(0.12, Float(parts.seconds) + Float(parts.attoseconds) * 1e-18)
+        }
+
+        func prepare(_ element: AXUIElement) -> Bool {
+            guard let timeout = remaining() else { return false }
+            return AXUIElementSetMessagingTimeout(element, timeout) == .success
+        }
     }
 
-    private func singleParagraph(_ previous: String) -> Bool {
-        guard multilineWebEditor, !previous.isEmpty, let context, let groups = paragraphGroups(1),
-              let value = draftValue(), !value.contains("\n"), context.matches(previous, value: value),
-              let range = Self.selection(of: groups[0]), context.owns(previous, value: value, caret: range),
-              Self.read(groups[0], kAXSelectedTextAttribute) as? String == "" else { return false }
-        return true
+    // AX can return CFNull for unsupported attributes in a batch. Only
+    // an explicit noValue proves this paragraph has no active selection.
+    static func inactiveParagraph(_ attributes: [Any], readSelection: () -> AXError) -> Bool {
+        guard attributes.count == 2, attributes[0] as? String == kAXGroupRole else { return false }
+        if attributes[1] is NSNull { return readSelection() == .noValue }
+        let value = attributes[1] as AnyObject
+        guard CFGetTypeID(value) == AXValueGetTypeID() else { return false }
+        let error = value as! AXValue
+        var result = AXError.failure
+        return AXValueGetType(error) == .axError && AXValueGetValue(error, .axError, &result) && result == .noValue
+    }
+
+    private func lastParagraph(_ count: Int, inactiveEarlier: Bool = false,
+                               budget: ProjectionBudget) -> AXUIElement? {
+        defer { AXUIElementSetMessagingTimeout(field, 0.12) }
+        guard budget.prepare(field), let groups = read(kAXChildrenAttribute) as? [AXUIElement],
+              groups.count == count, let last = groups.last else { return nil }
+        let attributes = [kAXRoleAttribute, kAXSelectedTextAttribute] as CFArray
+        for group in groups.dropLast() {
+            guard budget.prepare(group) else { return nil }
+            if inactiveEarlier {
+                var values: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(group, attributes, [], &values) == .success,
+                      let pair = values as? [Any], Self.inactiveParagraph(pair, readSelection: {
+                          guard budget.prepare(group) else { return .cannotComplete }
+                          var unused: CFTypeRef?
+                          return AXUIElementCopyAttributeValue(group, kAXSelectedTextAttribute as CFString, &unused)
+                      }) else { return nil }
+            } else if Self.read(group, kAXRoleAttribute) as? String != kAXGroupRole { return nil }
+        }
+        guard budget.prepare(last), Self.read(last, kAXRoleAttribute) as? String == kAXGroupRole,
+              budget.remaining() != nil else { return nil }
+        return last
+    }
+
+    private func paragraphSelection(_ count: Int, inactiveEarlier: Bool,
+                                    budget: ProjectionBudget) -> (range: CFRange, text: String)? {
+        guard let last = lastParagraph(count, inactiveEarlier: inactiveEarlier, budget: budget),
+              budget.prepare(last), let range = Self.selection(of: last),
+              budget.prepare(last), let text = Self.read(last, kAXSelectedTextAttribute) as? String,
+              text.utf16.count == range.length, budget.remaining() != nil else { return nil }
+        return (range, text)
+    }
+
+    private func canAppendParagraph(_ previous: String) -> Bool {
+        guard multilineWebEditor, !previous.isEmpty, let context, context.beganOnSingleLine,
+              let value = draftValue(), context.matches(previous, value: value),
+              let paragraphs = Paragraphs(value),
+              let local = paragraphSelection(paragraphs.count, inactiveEarlier: false,
+                                             budget: ProjectionBudget()) else { return false }
+        let end = context.start + previous.utf16.count
+        // The live snapshot also verifies the field range and all earlier
+        // groups before posting, including when a hypothesis skipped lines.
+        return local.range.length == 0 && local.range.location == end - paragraphs.lastStart
     }
 
     // A final correction may span the paragraph boundary. Chromium
     // excludes its separator from both the selected range and fragment.
     // Accept that encoding only inside the exact guarded replacement.
     static func crossingRange(_ logical: CFRange, value: String) -> CFRange? {
-        guard logical.location >= 0, logical.length > 1, logical.location <= value.utf16.count,
-              logical.length <= value.utf16.count - logical.location,
-              let line = value.firstIndex(of: "\n"), line == value.lastIndex(of: "\n"),
-              let indices = Range(NSRange(location: logical.location, length: logical.length), in: value),
-              indices.lowerBound < line, indices.upperBound > value.index(after: line) else { return nil }
-        return CFRange(location: logical.location, length: logical.length - 1)
+        guard let paragraphs = Paragraphs(value), logical.location < paragraphs.lastStart else { return nil }
+        return paragraphs.physical(logical)
     }
 
     private func selectedDraft(_ range: CFRange) -> String? {
         if let selectedText, selectedText.contains("\n"), let context,
            let value = draftValue(), context.matches(selectedText, value: value),
-           let physical = Self.crossingRange(range, value: value), paragraphGroups(2) != nil,
+           let paragraphs = Paragraphs(value), range.location < paragraphs.lastStart,
+           let physical = paragraphs.physical(range), lastParagraph(paragraphs.count, budget: ProjectionBudget()) != nil,
            let raw = Self.selection(of: field), raw.location == physical.location, raw.length == physical.length,
            let fragment = Self.selectedFragment(field, range: physical),
            fragment.utf16.elementsEqual(selectedText.filter { $0 != "\n" }.utf16) {
@@ -317,24 +414,24 @@ struct DictationDestination {
 
     private func projected(_ raw: CFRange, in value: String) -> CFRange? {
         guard multilineWebEditor, context?.beganOnSingleLine == true, value.contains("\n") else { return raw }
+        let budget = ProjectionBudget()
+        defer { AXUIElementSetMessagingTimeout(field, 0.12) }
         var n: CFIndex = 0
-        guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success else { return nil }
+        guard budget.prepare(field),
+              AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success,
+              budget.remaining() != nil else { return nil }
         if n == 0 { return raw }
-        guard let groups = paragraphGroups(2), let local = Self.selection(of: groups[1]),
-              let selected = Self.read(groups[1], kAXSelectedTextAttribute) as? String,
-              selected.utf16.count == local.length else { return nil }
+        guard let paragraphs = Paragraphs(value), n == paragraphs.count,
+              let local = paragraphSelection(n, inactiveEarlier: raw.length == 0, budget: budget),
+              budget.prepare(field), Self.sameWebSnapshot(value: value, raw: raw, current: webFieldSnapshot()),
+              budget.remaining() != nil else { return nil }
         if raw.length > 0, let selectedText, selectedText.contains("\n"),
-           let physical = Self.crossingRange(initialSelection, value: value),
+           initialSelection.location < paragraphs.lastStart, let physical = paragraphs.physical(initialSelection),
            physical.location == raw.location, physical.length == raw.length,
-           selected.utf16.elementsEqual(selectedText.filter { $0 != "\n" }.utf16) {
+           local.text.utf16.elementsEqual(selectedText.filter { $0 != "\n" }.utf16) {
             return initialSelection
         }
-        if raw.length == 0 {
-            var unused: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(groups[0], kAXSelectedTextAttribute as CFString,
-                                                 &unused) == .noValue else { return nil }
-        }
-        return Self.paragraphRange(value, raw: raw, local: local)
+        return paragraphs.logical(raw: raw, local: local.range)
     }
 
     private func logicalSelection() -> CFRange? {
@@ -351,13 +448,8 @@ struct DictationDestination {
         var n: CFIndex = 0
         guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success else { return nil }
         if n == 0 { return logical }
-        guard n == 2 else { return nil }
-        if let cross = Self.crossingRange(logical, value: value) { return cross }
-        guard logical.location > 0 else { return nil }
-        let raw = CFRange(location: logical.location - 1, length: logical.length)
-        let first = value.prefix { $0 != "\n" }.utf16.count
-        let local = CFRange(location: raw.location - first, length: raw.length)
-        return Self.paragraphRange(value, raw: raw, local: local) == nil ? nil : raw
+        guard let paragraphs = Paragraphs(value), n == paragraphs.count else { return nil }
+        return paragraphs.physical(logical)
     }
 
     static func webDraft(_ text: String, confirmed: String, flatStorage: () -> Bool) -> String {
@@ -372,16 +464,23 @@ struct DictationDestination {
         guard webEditor else { return text }
         guard multilineWebEditor else { return Self.webPreview(text) }
         let candidate = Self.multilineWebPreview(text, confirmed: confirmed)
-        guard candidate.contains("\n"), !confirmed.contains("\n") else { return candidate }
+        guard candidate.contains("\n") else { return candidate }
+        if confirmed.contains("\n") {
+            // Defer short or incomplete new lines without flattening
+            // any previously acknowledged paragraphs.
+            guard candidate.utf8.lazy.filter({ $0 == 10 }).count > confirmed.utf8.lazy.filter({ $0 == 10 }).count,
+                  !hasFlatTextStorage(confirmed: confirmed) else { return candidate }
+            return Self.richPreview(candidate)
+        }
         if hasFlatTextStorage(confirmed: confirmed) { return candidate }
-        guard singleParagraph(confirmed) else { return Self.webPreview(candidate) }
+        guard canAppendParagraph(confirmed) else { return Self.webPreview(candidate) }
         return Self.richPreview(candidate)
     }
 
     static func richPreview(_ candidate: String) -> String {
-        guard let line = candidate.firstIndex(of: "\n") else { return candidate }
+        guard let line = candidate.lastIndex(of: "\n") else { return candidate }
         let tail = candidate[candidate.index(after: line)...]
-        if tail.count >= 2, !tail.contains("\n"), tail.last?.isLetter == true { return candidate }
+        if tail.count >= 2, tail.last?.isLetter == true { return candidate }
         var head = candidate[..<line]
         while let last = head.last, ".,!?;:… ".contains(last) { head.removeLast() }
         return String(head)
@@ -442,8 +541,13 @@ struct DictationDestination {
         return before.utf16.elementsEqual(after.utf16)
     }
 
-    private func unchanged(_ range: CFRange) -> Bool {
+    private func unchanged(_ range: CFRange, liveWebLine: Bool = false) -> Bool {
         guard stillFocused else { return false }
+        if liveWebLine {
+            guard let context, range.length == 0, range.location == context.start,
+                  let snapshot = liveWebSnapshot() else { return false }
+            return context.owns("", value: snapshot.value, caret: snapshot.caret)
+        }
         if let context, !context.matches(selectedText ?? "", value: draftValue()) { return false }
         guard let now = logicalSelection(),
               now.location == range.location, now.length == range.length else { return false }
@@ -452,7 +556,8 @@ struct DictationDestination {
 
     // A single Unicode event pair targets only this process. No clipboard,
     // keyboard layout switching, Return key, submit action or per-letter replay.
-    @MainActor private func sendWebText(_ text: String, at range: CFRange, sessionActive: @MainActor () -> Bool) -> Bool {
+    @MainActor private func sendWebText(_ text: String, at range: CFRange, liveWebLine: Bool,
+                                        sessionActive: @MainActor () -> Bool) -> Bool {
         var writable = DarwinBoolean(false)
         guard Self.safeWebInput(text) || (Self.safeWebCommit(text) &&
               read(kAXRoleAttribute) as? String == kAXTextAreaRole), CGPreflightPostEventAccess(),
@@ -468,7 +573,7 @@ struct DictationDestination {
         }
         // Unlike an AX write to a specific element, postToPid reaches the
         // currently focused editor. A slow selection read can outlive focus.
-        guard unchanged(range), let current = Self.focused(in: pid), CFEqual(current, field),
+        guard unchanged(range, liveWebLine: liveWebLine), let current = Self.focused(in: pid), CFEqual(current, field),
               !Self.modifiersHeld, !IsSecureEventInputEnabled(), sessionActive() else { return false }
         down.postToPid(pid)
         up.postToPid(pid)
@@ -534,7 +639,7 @@ struct DictationDestination {
 
     // Read value and caret together so an arriving event cannot normally
     // put the old value and the new caret in two consecutive AX responses.
-    private func liveWebSnapshot() -> (value: String, caret: CFRange)? {
+    func webFieldSnapshot() -> (value: String, raw: CFRange)? {
         let attributes = [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute] as CFArray
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(field, attributes, [], &values) == .success,
@@ -542,8 +647,74 @@ struct DictationDestination {
               fields[0] as? String == kAXTextAreaRole, let value = fields[1] as? String,
               let caret = Self.selectedRange(fields[2] as AnyObject) else { return nil }
         guard let normalized = Self.draftValue(value, webEditor: true) else { return nil }
-        guard let logical = projected(caret, in: normalized) else { return nil }
-        return (normalized, logical)
+        return (normalized, caret)
+    }
+
+    // A user can move the caret within the same focused field while its
+    // children are being read. Reject a mixed observation, including edits
+    // with an unchanged total length or a canonically equivalent spelling.
+    static func sameWebSnapshot(value: String, raw: CFRange, current: (value: String, raw: CFRange)?) -> Bool {
+        guard let current, raw.location == current.raw.location, raw.length == current.raw.length else { return false }
+        return value.utf16.elementsEqual(current.value.utf16)
+    }
+
+    private func liveWebSnapshot() -> (value: String, caret: CFRange)? {
+        guard let sample = webFieldSnapshot(), let logical = projected(sample.raw, in: sample.value) else { return nil }
+        return (sample.value, logical)
+    }
+
+    // Only after a successful caret write may the field and the last
+    // paragraph acknowledge that one UTF-16 step in separate AX updates.
+    // Keep the text pinned, and never turn a partial update into success.
+    struct CaretAdjustment {
+        private let context: DraftContext
+        private let addition: String
+        let count: Int
+        private let rawEnd: Int
+        private let localEnd: Int
+        private var rawReachedEnd = false
+        private var localReachedEnd = false
+
+        init?(context: DraftContext, addition: String, value: String, target: CFRange) {
+            let end = context.start + addition.utf16.count
+            guard context.beganOnSingleLine, addition.contains("\n"), addition.last?.isLetter == true,
+                  context.matches(addition, value: value), let lines = Paragraphs(value), lines.count > 1,
+                  end > lines.lastStart, target.length == 0, target.location == end - (lines.count - 1),
+                  lines.physical(CFRange(location: end - 1, length: 0)) != nil else { return nil }
+            self.context = context
+            self.addition = addition
+            count = lines.count
+            rawEnd = target.location
+            localEnd = end - lines.lastStart
+        }
+
+        mutating func observe(before: (value: String, raw: CFRange), local: CFRange,
+                              after: (value: String, raw: CFRange)) -> Bool? {
+            guard context.matches(addition, value: before.value),
+                  before.value.utf16.elementsEqual(after.value.utf16),
+                  before.raw.length == 0, after.raw.length == 0, local.length == 0,
+                  before.raw.location >= rawEnd - (rawReachedEnd ? 0 : 1),
+                  before.raw.location <= after.raw.location, after.raw.location <= rawEnd,
+                  local.location >= localEnd - (localReachedEnd ? 0 : 1), local.location <= localEnd else { return nil }
+            rawReachedEnd = after.raw.location == rawEnd
+            localReachedEnd = local.location == localEnd
+            // If the field changed during this read, require another whole
+            // snapshot with both coordinates stable at the destination.
+            return before.raw.location == rawEnd && localReachedEnd
+        }
+    }
+
+    private func confirmAdjustment(_ adjustment: inout CaretAdjustment) -> Bool? {
+        let budget = ProjectionBudget()
+        defer { AXUIElementSetMessagingTimeout(field, 0.12) }
+        var n: CFIndex = 0
+        guard budget.prepare(field), let before = webFieldSnapshot(), before.raw.length == 0,
+              budget.prepare(field),
+              AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success,
+              n == adjustment.count, let local = paragraphSelection(n, inactiveEarlier: true, budget: budget),
+              local.text.isEmpty, budget.prepare(field), let after = webFieldSnapshot(),
+              budget.remaining() != nil, stillFocused, !Self.modifiersHeld else { return nil }
+        return adjustment.observe(before: before, local: local.range, after: after)
     }
 
     @MainActor private func insert(_ text: String, inline: Bool, liveWebLine: Bool = false,
@@ -554,6 +725,9 @@ struct DictationDestination {
             guard inline, webEditor, multilineWebEditor, range.length == 0 else { return false }
         }
         if webEditor && Self.modifiersHeld {
+            // Do not wait with a fragment selected. The caller restores
+            // only a selection still owned by this exact field.
+            guard !inline || range.length == 0 else { return false }
             guard unchanged(range) else { return false }
             for _ in 0..<20 {
                 guard !Task.isCancelled, sessionActive() else { return false }
@@ -567,16 +741,21 @@ struct DictationDestination {
         guard sessionActive(), (webEditor && inline) || unchanged(range) else { return false }
         let multiline = webEditor && text.utf8.contains(10)
         let wasPresent = inline || (multiline && context != nil) ? nil : matches(text, start: range.location)
-        var adjusted = false
+        var adjustment: CaretAdjustment?
         // A paragraph and its child are updated in separate AX transactions.
         // Leave one frame before observing the result of a rich append.
-        let settle = liveWebLine && paragraphGroups(multiline ? 1 : 2) != nil
+        let settle = liveWebLine && !hasFlatTextStorage(confirmed: text)
         return await Self.deliverOnce(multilineWebCommit: multiline, settleParagraph: settle, sessionActive: sessionActive, send: {
-            return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
+            return webEditor ? sendWebText(text, at: range, liveWebLine: liveWebLine, sessionActive: sessionActive)
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
             if liveWebLine {
+                if var pending = adjustment {
+                    let result = confirmAdjustment(&pending)
+                    adjustment = pending
+                    return result
+                }
                 guard let snapshot = liveWebSnapshot() else { return nil }
                 if let status = context?.confirmsWebAppend(text, value: snapshot.value, caret: snapshot.caret) {
                     return status
@@ -584,22 +763,28 @@ struct DictationDestination {
                 // A Chromium paragraph insert can leave the caret before
                 // the final letter. Never re-send, select text or post keys.
                 let end = range.location + text.utf16.count
-                guard multiline, !adjusted, let context, context.matches(text, value: snapshot.value),
+                guard multiline, let context, context.matches(text, value: snapshot.value),
                       snapshot.caret.length == 0, snapshot.caret.location == end - 1,
-                      text.last?.isLetter == true, paragraphGroups(2) != nil,
+                      text.last?.isLetter == true, let paragraphs = Paragraphs(snapshot.value),
+                      lastParagraph(paragraphs.count, budget: ProjectionBudget()) != nil,
                       var physical = physicalRange(CFRange(location: end, length: 0)),
+                      let pending = CaretAdjustment(context: context, addition: text, value: snapshot.value, target: physical),
                       let position = AXValueCreate(.cfRange, &physical),
                       let check = liveWebSnapshot(), check.value.utf16.elementsEqual(snapshot.value.utf16),
                       check.caret.location == end - 1, check.caret.length == 0,
                       stillFocused, !Self.modifiersHeld, sessionActive() else { return nil }
-                adjusted = true
                 let result = AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, position)
-                return result == .success ? false : nil
+                guard result == .success else { return nil }
+                adjustment = pending
+                return false
             }
             // The final multiline commit will never be replaced. Chromium's
             // caret may exclude line breaks, so verify the entire field instead.
             if multiline, let context {
-                return context.confirmsWebCommit(text, value: draftValue())
+                let value = draftValue()
+                if context.confirmsWebCommit(text, value: value) { return true }
+                return multilineWebEditor && text.contains("\n\n") &&
+                    confirmsSingleEmptyParagraph(text, context: context, value: value)
             }
             if inline { return context?.owns(text, value: draftValue(), caret: logicalSelection()) }
             let now = matches(text, start: range.location)
@@ -733,11 +918,20 @@ extension DictationDestination {
             guard !multiline || safeWebCommit(text) else { return nil }
             var old = previous.startIndex
             var new = text.startIndex
-            while old < previous.endIndex, new < text.endIndex {
-                let a = previous.index(after: old), b = text.index(after: new)
-                guard previous[old..<a].utf16.elementsEqual(text[new..<b].utf16) else { break }
-                old = a
-                new = b
+            // Growing transcripts usually append to an exact prefix. Check
+            // its byte boundary once. A combining mark or joined emoji can
+            // extend the last character and still needs the grapheme walk.
+            if text.utf8.starts(with: previous.utf8),
+               let end = text.utf8.index(text.startIndex, offsetBy: previous.utf8.count).samePosition(in: text) {
+                old = previous.endIndex
+                new = end
+            } else {
+                while old < previous.endIndex, new < text.endIndex {
+                    let a = previous.index(after: old), b = text.index(after: new)
+                    guard previous[old..<a].utf16.elementsEqual(text[new..<b].utf16) else { break }
+                    old = a
+                    new = b
+                }
             }
             // Shortening needs a nonempty replacement. A web paragraph
             // break also needs a leading printable character in the same event.
@@ -800,17 +994,17 @@ extension DictationDestination {
         return true
     }
 
-    @MainActor private func selectDraft(_ draft: String, sessionActive: @MainActor () -> Bool) -> Self? {
+    @MainActor private func selectDraft(_ draft: String, sessionActive: @MainActor () -> Bool) -> (Self, CFRange)? {
         guard let context else { return nil }
         let range = context.range(for: draft)
         guard var physical = physicalRange(range), !draft.isEmpty, let selection = AXValueCreate(.cfRange, &physical),
-              ownsDraft(draft), sessionActive() else { return nil }
+              ownsDraft(draft), stillFocused, !Self.modifiersHeld, sessionActive() else { return nil }
         let result = AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection)
         // A timed-out selection request may still take effect. On the web
         // path we can wait for the exact range and text without setting it again.
         guard result == .success || (webEditor && result == .cannotComplete) else { return nil }
-        return Self(pid: pid, field: field, initialSelection: range, selectedText: draft,
-                    webEditor: webEditor, multilineWebEditor: multilineWebEditor, context: context)
+        return (Self(pid: pid, field: field, initialSelection: range, selectedText: draft,
+                     webEditor: webEditor, multilineWebEditor: multilineWebEditor, context: context), physical)
     }
 
     // Chromium can expose the old caret for several frames, then the
@@ -834,11 +1028,10 @@ extension DictationDestination {
         // Keep the slower checks for editors that update after a frame.
         let offsets = multilineWebCommit ? [0, 3, 20, 65, 145, 265, 465, 670, 910] : [0, 3, 20, 65, 145, 265, 465]
         var sawRange = false
-        // A selection across paragraphs updates the Chromium field and its
-        // children in separate AX transactions. Let the first frame settle
-        // before reading either. Never retry a rejected selection or write.
-        let firstCheck = draft.utf8.contains(10) ? 20 : 0
-        for offset in offsets where offset >= firstCheck {
+        // A ready cross-paragraph selection already passed the same
+        // context, logical range and exact fragment checks as a single
+        // line. Do not hold it on screen for a mandatory extra frame.
+        for offset in offsets {
             if offset > 0 {
                 do { try await sleep(start.advanced(by: .milliseconds(offset))) }
                 catch { return false }
@@ -859,19 +1052,24 @@ extension DictationDestination {
     }
 
     enum PreviewResult: Equatable {
-        case confirmed, skippedForModifiers, skippedForSelection, interrupted
+        case confirmed, skippedForModifiers, skippedForSelection, stoppedBeforeWrite, interrupted
     }
 
     @MainActor static func attemptPreview(
         modifiersHeld: () -> Bool, sessionActive: @MainActor () -> Bool, ownsDraft: () -> Bool,
+        shouldStart: @MainActor () -> Bool = { true },
         sleep: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(30)) },
         write: @MainActor () async -> PreviewResult
     ) async -> PreviewResult {
         for _ in 0..<20 {
+            guard shouldStart() else { return .stoppedBeforeWrite }
             guard modifiersHeld() else { break }
             guard !Task.isCancelled, sessionActive() else { return .interrupted }
             do { try await sleep() } catch { return .interrupted }
         }
+        // Stop may arrive during the last modifier wait. Once work has
+        // been dispatched, keep its independent confirmation path intact.
+        guard shouldStart() else { return .stoppedBeforeWrite }
         // A shortcut can begin after the controller observed this preview.
         // Only skip before selecting or sending, while we still own the draft.
         guard !Task.isCancelled, sessionActive(), ownsDraft(),
@@ -886,23 +1084,35 @@ extension DictationDestination {
     }
 
     @MainActor func updatePreview(from previous: String, to text: String, allowSelection: Bool = false,
+                                  shouldStart: @MainActor () -> Bool = { true },
                                   sessionActive: @MainActor () -> Bool) async -> PreviewResult {
         guard let context, !text.isEmpty,
               !webEditor || Self.safeWebInput(text) || Self.safeWebCommit(text) else { return .interrupted }
-        return await Self.attemptPreview(modifiersHeld: { Self.modifiersHeld }, sessionActive: sessionActive,
-                                         ownsDraft: { ownsDraft(previous) }) {
+        let liveWebLine = webEditor && !allowSelection && text.utf8.contains(10)
+        // Share only the immutable preflight sample. Posting and confirming
+        // each require an independent, fresh read of the field and children.
+        var preflight: (value: String, caret: CFRange)?
+        return await Self.attemptPreview(modifiersHeld: { Self.modifiersHeld }, sessionActive: sessionActive, ownsDraft: {
+            guard liveWebLine else { return ownsDraft(previous) }
+            guard stillFocused else { return false }
+            guard let sample = webFieldSnapshot() else { return ownsDraft(previous) }
+            guard let caret = projected(sample.raw, in: sample.value) else { return false }
+            preflight = (sample.value, caret)
+            return context.owns(previous, value: sample.value, caret: caret)
+        }, shouldStart: shouldStart) {
+            if liveWebLine && preflight == nil { return .skippedForSelection }
             if previous.utf16.elementsEqual(text.utf16) { return sessionActive() ? .confirmed : .interrupted }
             guard let edit = DraftEdit(context: context, previous: previous, text: text,
-                                       value: draftValue(), web: webEditor) else { return .interrupted }
+                                       value: preflight?.value ?? draftValue(), web: webEditor) else { return .interrupted }
             // Even an apparent append can require full replacement if the
             // shifted context is too long or would split a grapheme.
             if !allowSelection && !edit.removed.isEmpty { return .skippedForSelection }
-            let liveWebLine = webEditor && !allowSelection && text.utf8.contains(10)
             if liveWebLine && edit.inserted.utf8.contains(10) &&
-                (edit.inserted.contains("\n\n") || (!hasFlatTextStorage(confirmed: previous) && !singleParagraph(previous))) {
+                (edit.inserted.contains("\n\n") || (!hasFlatTextStorage(confirmed: previous) &&
+                    (!canAppendParagraph(previous) || !Self.richPreview(text).utf16.elementsEqual(text.utf16)))) {
                 return .skippedForSelection
             }
-            if liveWebLine, let refusal = edit.liveWebRefusal(snapshot: liveWebSnapshot()) {
+            if liveWebLine, let refusal = edit.liveWebRefusal(snapshot: preflight) {
                 return refusal
             }
             let confirmed = await writeDraft(edit, previous: previous, context: context,
@@ -919,14 +1129,31 @@ extension DictationDestination {
         if edit.removed.isEmpty {
             return await anchor.insert(edit.inserted, inline: true, liveWebLine: liveWebLine, sessionActive: sessionActive)
         }
-        guard sessionActive(), let target = anchor.selectDraft(edit.removed, sessionActive: sessionActive) else { return false }
+        guard sessionActive(), let (target, physical) = anchor.selectDraft(edit.removed, sessionActive: sessionActive) else { return false }
         if webEditor {
             return await Self.replaceWebDraftOnce(expected: range, draft: edit.removed,
                                                  multilineWebCommit: edit.inserted.utf8.contains(10),
                                                  sessionActive: sessionActive, observe: {
-                guard target.stillFocused, context.matches(previous, value: draftValue()),
-                      let range = target.logicalSelection() else { return nil }
+                guard target.stillFocused else { return nil }
                 let expected = target.initialSelection
+                let range: CFRange
+                if previous.utf8.contains(10), let sample = target.webFieldSnapshot() {
+                    guard context.matches(previous, value: sample.value) else { return nil }
+                    // Chromium can update the children before the field.
+                    // While the field still shows the exact old caret, poll
+                    // without projecting it through the new child selection.
+                    if sample.raw.length == 0, sample.raw.location == physical.location + physical.length {
+                        return DraftSelection(range: CFRange(location: expected.location + expected.length, length: 0),
+                                              fragment: nil)
+                    }
+                    guard sample.raw.location == physical.location, sample.raw.length == physical.length,
+                          let current = target.projected(sample.raw, in: sample.value) else { return nil }
+                    range = current
+                } else {
+                    guard context.matches(previous, value: draftValue()),
+                          let current = target.logicalSelection() else { return nil }
+                    range = current
+                }
                 let exact = range.location == expected.location && range.length == expected.length
                 let fragment = exact ? target.selectedDraft(range) : nil
                 return DraftSelection(range: range, fragment: fragment)
@@ -953,8 +1180,9 @@ extension DictationDestination {
     }
 
     @MainActor private func restoreCaret(sessionActive: @MainActor () -> Bool) {
-        guard sessionActive(), unchanged(initialSelection), sessionActive() else { return }
-        guard var caret = physicalRange(CFRange(location: initialSelection.location + initialSelection.length, length: 0)) else { return }
+        guard sessionActive(), stillFocused,
+              var caret = physicalRange(CFRange(location: initialSelection.location + initialSelection.length, length: 0)),
+              unchanged(initialSelection), stillFocused, sessionActive() else { return }
         if let value = AXValueCreate(.cfRange, &caret) {
             AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value)
         }

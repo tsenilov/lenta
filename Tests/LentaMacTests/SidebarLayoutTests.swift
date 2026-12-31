@@ -293,6 +293,20 @@ final class SidebarLayoutTests: XCTestCase {
         model.mouse.response = WheelTuning.response
         model.mouse.speed = WheelTuning.speed
         model.mouse.minimumStep = WheelTuning.minimumStep
+        let previews = ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1"
+        if previews {
+            // A saved order makes the history switch available on the General page.
+            let older = UUID(), newer = UUID()
+            let now = Date()
+            for (id, date) in [(older, now.addingTimeInterval(-1)), (newer, now)] {
+                let clip = ClipContent(kind: .text, text: id.uuidString, source: "Fixture", deviceName: "MacBook",
+                                       copiedAt: date, fingerprint: id.uuidString)
+                XCTAssertTrue(model.change(.insert(clip), clip: id))
+            }
+            XCTAssertTrue(model.moveCards([older], onto: newer))
+            XCTAssertEqual(model.historyOrder, [older, newer])
+            await model.waitForPendingEdits()
+        }
         for page in PreferencesView.Page.allCases {
             let host = NSHostingView(rootView: PreferencesView(model: model, auth: model.auth, page: page))
             host.sizingOptions = []
@@ -307,7 +321,7 @@ final class SidebarLayoutTests: XCTestCase {
                 XCTAssertFalse(scroll.drawsBackground)
                 XCTAssertFalse(scroll.contentView.drawsBackground)
                 try captureSettingsPreview(host, name: "settings-" + String(PreferencesView.Page.allCases.firstIndex(of: page)!) + "-" + String(width))
-                if ProcessInfo.processInfo.environment["LENTA_SETTINGS_PREVIEWS"] == "1" {
+                if previews {
                     let pageIndex = String(PreferencesView.Page.allCases.firstIndex(of: page)!)
                     let height = max(620, ceil(scroll.documentView?.bounds.height ?? 620))
                     window.setContentSize(NSSize(width: CGFloat(width), height: height))
@@ -317,6 +331,12 @@ final class SidebarLayoutTests: XCTestCase {
                     window.appearance = NSAppearance(named: .darkAqua)
                     try await Task.sleep(nanoseconds: 120_000_000)
                     try captureSettingsPreview(host, name: "dark-" + pageIndex + "-" + String(width))
+                    if page == .general {
+                        model.resetHistoryOrder()
+                        try await Task.sleep(for: .milliseconds(150))
+                        try captureSettingsPreview(host, name: "dark-history-newest-" + String(width))
+                        model.restoreManualOrder(in: "История")
+                    }
                     window.appearance = NSAppearance(named: .aqua)
                 }
             }

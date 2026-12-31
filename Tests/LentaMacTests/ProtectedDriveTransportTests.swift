@@ -1084,6 +1084,39 @@ final class ProtectedDriveTransportTests: XCTestCase {
         XCTAssertTrue(try coordinator.ownedHistory(session, sharedCollections: visible).isEmpty)
     }
 
+    @MainActor func testProtectedHistoryAndArchiveRespectOtherAuthorsDeletion() async throws {
+        let server = Server(), group = UUID()
+        ProtectedDriveHTTP.reply = server.handle
+        defer { ProtectedDriveHTTP.reply = nil }
+        let client = try Client(group: group, device: "a")
+        let coordinator = try connection(client), session = try history(client)
+        try coordinator.seedHistory(at: 0)
+        let id = UUID()
+        let insert = try session.change(.insert(ClipContent(kind: .text, text: "removed", source: "fixture",
+            deviceName: "a", fingerprint: "removed")), clipID: id)
+        let title = try session.change(.title("offline edit"), clipID: id)
+        // A peer's deletion can arrive before its purge, and its purge
+        // cannot name an edit that has not yet been uploaded.
+        var peer = Replica(device: "b")
+        try session.importOperations([peer.make(.delete, clipID: id)])
+        let live = try session.change(.title("live"), clipID: UUID())
+        let localDelete = try session.change(.delete, clipID: UUID())
+        let expected = Set([live.id, localDelete.id])
+        XCTAssertEqual(Set(try coordinator.ownedHistory(session, sharedCollections: []).map(\.id)), expected)
+        let waiting = try await coordinator.synchronizeHistory(session)
+        XCTAssertEqual(waiting.pending, expected.count)
+        try session.importOperations([peer.make(.purge([insert.id]), clipID: id)])
+        XCTAssertNotNil(session.replica.operations[title.id])
+        XCTAssertEqual(Set(try coordinator.ownedHistory(session, sharedCollections: []).map(\.id)), expected)
+        let other = try Client(group: group, device: "b")
+        try pair(client, other)
+        let report = try await coordinator.synchronizeHistory(session)
+        XCTAssertEqual(report.uploaded, expected.count)
+        XCTAssertEqual(report.pending, 0)
+        let objects = try await client.transport().list(.history)
+        XCTAssertEqual(Set(objects.map(\.id)), expected)
+    }
+
     @MainActor func testProtectedHistoryRecountsLateEditsAndSkipsPurgedBatchMember() async throws {
         let server = Server(), group = UUID()
         let a = try Client(group: group, device: "a"), b = try Client(group: group, device: "b")
@@ -1092,12 +1125,14 @@ final class ProtectedDriveTransportTests: XCTestCase {
         try coordinator.seedHistory(at: 0)
         let first = try session.change(.title("first"), clipID: UUID())
         let removed = try session.change(.title("removed"), clipID: UUID())
+        let deleted = try session.change(.title("deleted before purge"), clipID: UUID())
         ProtectedDriveHTTP.reply = { request in
             let response = try server.handle(request)
             if request.httpMethod == "POST", server.posts == 1 {
                 // Commit while the first upload is awaiting its response.
                 let edit: @MainActor () throws -> Void = {
                     try session.purge(removed.clipID)
+                    try session.change(.delete, clipID: deleted.clipID)
                     try session.change(.title("late"), clipID: first.clipID)
                 }
                 if Thread.isMainThread { try MainActor.assumeIsolated { try edit() } }
@@ -1108,11 +1143,12 @@ final class ProtectedDriveTransportTests: XCTestCase {
         defer { ProtectedDriveHTTP.reply = nil }
         let report = try await coordinator.synchronizeHistory(session)
         XCTAssertNil(session.replica.operations[removed.id])
+        XCTAssertNotNil(session.replica.operations[deleted.id])
         XCTAssertEqual(report.uploaded, 1)
         XCTAssertEqual(server.posts, 1)
-        XCTAssertEqual(report.pending, 3) // delete, purge and the late edit
+        XCTAssertEqual(report.pending, 4) // two deletes, purge and the late edit
         let drained = try await coordinator.synchronizeHistory(session)
-        XCTAssertEqual(drained.uploaded, 3)
+        XCTAssertEqual(drained.uploaded, 4)
         XCTAssertEqual(drained.pending, 0)
     }
 

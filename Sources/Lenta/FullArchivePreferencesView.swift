@@ -38,7 +38,7 @@ struct FullArchivePreferencesView: View {
     private var canRestore: Bool { !busy && !model.syncing && !model.changingDriveLocation && validPassword }
 
     var body: some View {
-        SettingsCard(L10n.tr("Архив истории"), icon: "archivebox", help: [
+        SettingsCard(L10n.tr("Архив истории"), help: [
             L10n.tr("Зашифрованный файл на Mac или в Google Drive."),
             L10n.tr("Пароль резервной копии: не менее 12 символов, не более 1024 байт. Он потребуется для восстановления на другом Mac."),
             L10n.tr("История и коллекции объединятся. Настройки этого Mac сохранятся.")
@@ -131,7 +131,8 @@ struct FullArchivePreferencesView: View {
         Divider()
         Button { confirmingForget = true } label: {
             PreferenceActionLabel(title: L10n.tr("Забыть сохранённый пароль копий"))
-        }.buttonStyle(.borderless).font(.callout).disabled(busy).settingsRow(L10n.tr("Забыть сохранённый пароль копий"))
+        }.buttonStyle(.bordered).controlSize(.small).disabled(busy)
+            .settingsRow(L10n.tr("Забыть сохранённый пароль копий"))
     }
 
     private var passwordField: some View {

@@ -13,7 +13,7 @@ struct MousePreferencesView: View {
         let reverseTitle = L10n.tr("Реверс колеса мыши")
         let reverseHelp = L10n.tr("Меняет направление прокрутки колесом на противоположное. Направление прокрутки на тачпаде не меняется.")
         VStack(alignment: .leading, spacing: 16) {
-            SettingsCard(L10n.tr("Прокрутка"), icon: "computermouse", help: [
+            SettingsCard(L10n.tr("Прокрутка"), help: [
                 L10n.tr("Перед включением выключите другие программы изменения прокрутки, чтобы обработчики не накладывались."),
                 scrollingHelp
             ]) {
@@ -50,7 +50,7 @@ struct MousePreferencesView: View {
                     }.settingsRow(L10n.tr("Открыть Универсальный доступ…"))
                 }
             }
-            SettingsCard(L10n.tr("Параметры колеса"), icon: "slider.horizontal.3", help: [
+            SettingsCard(L10n.tr("Параметры колеса"), help: [
                 reverseTitle + ". " + reverseHelp,
                 L10n.tr("Минимальный шаг") + ". " + L10n.tr("Помогает мышам с мелкими шагами колеса. Ноль сохраняет исходное расстояние; более крупные движения не ограничиваются."),
                 L10n.tr("Скорость") + ". " + L10n.tr("Чем выше скорость, тем дальше сдвигается страница за один шаг колеса."),
@@ -81,11 +81,11 @@ struct MousePreferencesView: View {
                 Button(L10n.tr("По умолчанию")) { mouse.restoreWheelDefaults() }.settingsRow(L10n.tr("По умолчанию"))
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            SettingsCard(L10n.tr("Профили приложений"), icon: "square.stack", help:
+            SettingsCard(L10n.tr("Профили приложений"), help:
                 L10n.tr("Профили приложений действуют на этом Mac. Системная прокрутка сохраняет исходный ввод. Для точного масштабирования выберите «Точный».")) {
                 applicationProfiles
             }
-            SettingsCard(L10n.tr("Исключения для мыши"), icon: "app.badge", help: L10n.tr("В этих приложениях колесо остаётся системным. Выберите их по имени; изменения сохраняются сразу.")) {
+            SettingsCard(L10n.tr("Исключения для мыши"), help: L10n.tr("В этих приложениях колесо остаётся системным. Выберите их по имени; изменения сохраняются сразу.")) {
                 ExcludedApplicationsView(value: $mouse.excludedApps)
             }
         }

@@ -80,6 +80,20 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(search.results("сортировку", manualOrder: false).contains { $0.page == .general })
     }
 
+    @MainActor func testHistoryOrderSearchTargetsOneSwitchForBothActions() {
+        let label = L10n.tr("Показывать историю по новизне")
+        let heading = L10n.tr("История")
+        let target = SettingsDestination(page: .general, heading: heading, label: label, row: label)
+        let search = SettingsDestination.Search()
+        for query in ["Показывать историю по новизне", "Вернуть мою сортировку", "сортировку",
+                      "Show newest history first", "Restore my ordering", label, L10n.tr("Вернуть мою сортировку")] {
+            for enabled in [true, false, true] {
+                let hits = search.results(query, manualOrder: enabled).filter { $0.page == .general && $0.heading == heading }
+                XCTAssertEqual(hits, enabled ? [target] : [], query)
+            }
+        }
+    }
+
     @MainActor func testSidebarArrowsFollowVisibleOrderAndStopAtEdges() {
         let pages = PreferencesView.Page.allCases
         XCTAssertNil(pages.first?.adjacent(down: false))

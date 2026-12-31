@@ -159,11 +159,19 @@ enum RecordingPause {
     }
 }
 
+// The field editor can contain the next keystroke before SwiftUI publishes it.
+// Only gate result commands. Marked input still belongs to the input method.
+@MainActor enum SearchEditor {
+    static func isCurrent(_ editor: NSTextView?, query: String) -> Bool {
+        guard let editor else { return true }
+        return !editor.hasMarkedText() && editor.string == query
+    }
+}
+
 @MainActor final class QuickSearchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     private var selection: QuickSelection?
-    private var submit: ((QuickCommand) -> Void)?
     private weak var shortcuts: KeyboardShortcuts?
 
     init() {
@@ -195,7 +203,6 @@ enum RecordingPause {
         host.sizingOptions = []
         contentView = host
         self.selection = selection
-        submit = { selection.commands.send($0) }
         setFrame(NSRect(x: area.midX - width / 2, y: area.midY - height / 2 + min(60, (area.height - height) / 4),
                         width: width, height: height), display: true)
         makeKeyAndOrderFront(nil)
@@ -219,7 +226,6 @@ enum RecordingPause {
     func dismiss() {
         previewTarget = nil
         selection = nil
-        submit = nil
         orderOut(nil)
         contentView = nil
     }
@@ -230,12 +236,11 @@ enum RecordingPause {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown, isKeyWindow, let shortcuts,
-              let command = QuickCommand.resolve(event, shortcuts: shortcuts, editor: firstResponder as? NSTextView,
-                                                 choosingScope: selection?.choosingScope == true) else { return false }
-        if QuickCommand.copyKey.matches(event), let editor = firstResponder as? NSTextView,
-           editor.string != selection?.query { return true }
-        if !event.isARepeat { submit?(command) }
+        guard event.type == .keyDown, isKeyWindow, let shortcuts, let selection else { return false }
+        let editor = firstResponder as? NSTextView
+        guard let command = QuickCommand.resolve(event, shortcuts: shortcuts, editor: editor,
+                                                choosingScope: selection.choosingScope) else { return false }
+        if !event.isARepeat { selection.submit(command, editor: editor) }
         return true
     }
 
@@ -252,7 +257,9 @@ enum RecordingPause {
                 if selection?.choosingScope == true { selection?.choosingScope = false }
                 else if !event.isARepeat { dismiss() }
                 return
-            case 125, 126: submit?(.move(event.keyCode == 125 ? 1 : -1)); return
+            case 125, 126:
+                selection?.submit(.move(event.keyCode == 125 ? 1 : -1), editor: firstResponder as? NSTextView)
+                return
             default: break
             }
         }
@@ -340,6 +347,12 @@ enum QuickCommand: Equatable {
     @Published var completed: QuickSearch.Request?
     @Published var alternative: String?
     let commands = PassthroughSubject<QuickCommand, Never>()
+
+    func submit(_ command: QuickCommand, editor: NSTextView?) {
+        guard SearchEditor.isCurrent(editor, query: choosingScope ? scopeQuery : query) else { return }
+        commands.send(command)
+    }
+
     let searchSession = QuickSearch.Session()
     private var activeScan: (token: UUID, input: QuickSearch.Request)?
     private var indexedDuringSearch = Set<UUID>()

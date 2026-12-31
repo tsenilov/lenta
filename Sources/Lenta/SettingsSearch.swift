@@ -48,6 +48,9 @@ struct SettingsDestination: Identifiable, Equatable {
         "Запускать Lenta при входе в систему": ["автозапуск", "автозагрузка", "запуск при включении", L10n.tr("запуск при включении"), "login", "startup", "launch"],
         "Записывать историю": ["история", "запись", "пауза", "pause", "recording"],
         "Сохранять повторные копии отдельно": ["повторы", "сохранять дубликаты", "keep duplicates"],
+        "Показывать историю по новизне": [
+            "Вернуть мою сортировку", L10n.tr("Вернуть мою сортировку"), "Show newest history first", "Restore my ordering"
+        ],
         "Найти дубликаты": ["дубликаты", L10n.tr("Дубликаты"), "duplicates", "найти повторы"],
         "Сбросить разрешение только Lenta": ["сброс"],
         "По умолчанию": ["сброс прокрутки"],
@@ -123,7 +126,7 @@ struct SettingsDestination: Identifiable, Equatable {
         Group(.general, "Вид панели", ["Показывать левое меню", "Высота панели", "Размер по умолчанию",
             "Открывать панель из угла экрана", "Задержка", "Только с клавишей ⌥"]),
         Group(.general, "Внешний вид", ["Тема", "Язык интерфейса"]),
-        Group(.general, "История", ["Показывать историю по новизне", "Вернуть мою сортировку"]),
+        Group(.general, "История", ["Показывать историю по новизне"]),
         Group(.sync, "Google Drive", ["Войти через Google", "Синхронизировать сейчас", "Переподключить Google Drive…",
             "Выйти из Google", "Доверять этой папке", "Подключиться снова"],
             ["Код этого Mac", "Разрешить доступ к истории"].map { $0 + " " + L10n.tr($0) }.joined(separator: " ")
@@ -301,7 +304,7 @@ struct SettingsFindField: View {
         let results = search.results(query, manualOrder: manualOrder)
             .compactMap(resolve).filter { seen.insert($0.id).inserted }
         let cursor = SettingsDestination.selectionIndex(in: results, id: selectedID)
-        HStack(spacing: 5) {
+        HStack(spacing: 3) {
             Button { focused.wrappedValue = true } label: {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             }
@@ -345,8 +348,8 @@ struct SettingsFindField: View {
                 }.buttonStyle(.plain).accessibilityLabel(L10n.tr("Очистить поиск"))
             }
         }
-        .font(theme.typeface(13, weight: .regular))
-        .padding(.horizontal, 8).frame(height: 30)
+        .font(theme.typeface(12, weight: .regular))
+        .padding(.leading, 7).padding(.trailing, 4).frame(height: 30)
         .background(Color.primary.opacity(0.055), in: field)
         .overlay(field.strokeBorder(focused.wrappedValue ? style.accent : (style.increased ? style.border : Color.primary.opacity(0.10)),
                                     lineWidth: focused.wrappedValue ? 1.5 : 1).allowsHitTesting(false))

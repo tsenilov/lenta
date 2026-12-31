@@ -29,7 +29,7 @@ retention apply to the active journal.
 
 Spotlight search is optional and disabled by default on each Mac. Choose the scope before enabling it. Lenta adds limited card text, titles, link text and enabled OCR results from
 the selected scope to a protected Core Spotlight index on this Mac. Apple
-manages that system index. The index does not sync through Lenta or iCloud.
+manages that system index. Lenta omits file names used as fallback text for images and PDFs. Names in explicit titles and OCR results may still appear. The index does not sync through Lenta or iCloud.
 macOS can show matches and use indexed content for system search experiences.
 Before indexing recognized HTTP and HTTPS links, including those in prose,
 titles and OCR passages, Lenta removes the username, password, query and
@@ -188,8 +188,10 @@ It does not press Return or change the clipboard. The destination app can
 save or sync the text independently.
 
 If focus moves, Lenta stops writing to the original field. Words already
-entered can remain there. Recording normally continues until you stop it
-or reach the time limit. When Lenta detects secure input, it cancels dictation
+entered can remain there. When Lenta detects that another app has become
+active, it stops recording, finishes recognition and skips further insertion.
+Moving between fields in the same app does not by itself stop the microphone.
+When Lenta detects secure input, it cancels dictation
 and discards the pending history entry. Otherwise, if focus moves or insertion
 can’t be confirmed, the final text can still appear in Lenta history.
 

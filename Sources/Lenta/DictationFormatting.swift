@@ -52,6 +52,7 @@ struct DictationFormatting {
     private var previousIsImperativeObject = false
     private var literalContext = false
     private var capitalizeNext = false
+    private var followsSpokenTerminator = false
 
     init(language: String) {
         commands = Self.commands(for: language)
@@ -155,7 +156,8 @@ struct DictationFormatting {
            (!output.isEmpty || next.isEmpty),
            !(first == "period" && Self.periodModifiers.contains(previous)),
            !(first == "точка" && next == "с" && pending.count > 2 && pending[2].key == "запятой"),
-           !literalContext, !Self.literalAfter.contains(next) {
+           !literalContext,
+           (!Self.literalAfter.contains(next) || (followsSpokenTerminator && command.hasPrefix("\n"))) {
             if command.hasPrefix("\n") {
                 if output.last == "," { output.removeLast() }
             } else {
@@ -164,6 +166,10 @@ struct DictationFormatting {
                 }
             }
             output += command
+            // An explicit end-of-sentence command disambiguates a following
+            // break even when its next sentence starts with e.g. “in” or
+            // “текста”. Automatic punctuation alone is not that evidence.
+            followsSpokenTerminator = [".", "!", "?", "…"].contains(command)
             capitalizeNext = [".", "!", "?", "\n", "\n\n"].contains(command)
             previous = ""
             previousIsImperativeObject = false
@@ -188,6 +194,7 @@ struct DictationFormatting {
             }
             word.append(to: &output)
             capitalizeNext = false
+            followsSpokenTerminator = false
             previous = first
         }
     }

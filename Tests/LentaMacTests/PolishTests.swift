@@ -210,7 +210,19 @@ final class PolishTests: XCTestCase {
         XCTAssertEqual(model.clips.map(\.id), [newest, ids[1], ids[2], ids[0]])
         XCTAssertFalse(model.moveCards([UUID()], onto: ids[0]))
         model.query = "Card 0"; XCTAssertEqual(model.clips.map(\.id), [ids[0]])
-        model.query = ""; model.resetHistoryOrder(); XCTAssertEqual(model.clips.map(\.id), [newest, ids[2], ids[1], ids[0]])
+        model.query = ""
+        let newestFirst = PreferencesView(model: model, auth: model.auth).historyNewestFirst
+        let savedOrder = model.historyOrder
+        XCTAssertFalse(newestFirst.wrappedValue)
+        newestFirst.wrappedValue = true
+        XCTAssertTrue(newestFirst.wrappedValue)
+        XCTAssertEqual(model.historyOrder, savedOrder)
+        XCTAssertEqual(model.clips.map(\.id), [newest, ids[2], ids[1], ids[0]])
+        newestFirst.wrappedValue = false
+        XCTAssertFalse(newestFirst.wrappedValue)
+        XCTAssertEqual(model.clips.map(\.id), [newest, ids[1], ids[2], ids[0]])
+        model.resetHistoryOrder()
+        XCTAssertTrue(newestFirst.wrappedValue)
     }
 
     @MainActor func testManualResumeKeepsPausedClipboardPrivate() throws {

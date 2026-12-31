@@ -31,7 +31,7 @@ struct SpotlightRecord: Equatable, Sendable {
         func field(_ value: String, bytes: Int) -> String {
             Self.prefix(Self.redacted(value), bytes: bytes)
         }
-        let body = field(content.text, bytes: 8192)
+        let body = field(Self.bodyText(content), bytes: 8192)
         let name = field(clip.title?.value ?? "", bytes: 256)
         var parts = [body]
         if content.kind == .link, let data = content.representations["public.url"],
@@ -47,6 +47,15 @@ struct SpotlightRecord: Equatable, Sendable {
         title = first.isEmpty ? Self.fallbackTitle : String(first)
     }
 
+    // Capture uses the first file name as a display label when there is
+    // no copied text. Keep it out of both the projection and its input
+    // digest so existing checkpoints refresh just the affected cards.
+    private static func bodyText(_ content: ClipContent) -> String {
+        if content.kind == .image || content.kind == .files,
+           let name = content.fileName, name == content.text { return "" }
+        return content.text
+    }
+
     private static let scanLimit = 16 * 1024
     private static let fallbackTitle = L10n.tr("Лента")
 
@@ -60,7 +69,7 @@ struct SpotlightRecord: Equatable, Sendable {
             withUnsafeBytes(of: UInt16(count).bigEndian) { data.append(contentsOf: $0) }
             data.append(contentsOf: value.utf8.prefix(count))
         }
-        append(content.text)
+        append(bodyText(content))
         append(name ?? "")
         append(recognized?.fingerprint == content.fingerprint ? recognized?.text ?? "" : "")
         append(fallbackTitle)

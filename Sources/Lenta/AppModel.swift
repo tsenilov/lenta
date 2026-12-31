@@ -1635,6 +1635,23 @@ import UniformTypeIdentifiers
         }
     }
 
+    // Schedule after ordering the surface front, without a synchronous read here.
+    // Use the ordinary capture path with its live source and privacy checks.
+    func refreshClipboardOnOpen() {
+        guard captureWakeup == .poll, !screenAsleep, !paused, !captureInProgress,
+              !archiveBusy, !openCapturePending else { return }
+        openCapturePending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.openCapturePending = false
+            guard self.captureWakeup == .poll, !self.screenAsleep, !self.paused,
+                  self.pasteboard.changeCount != self.lastChange else { return }
+            await self.captureAsync(polling: true)
+        }
+    }
+
+    private var openCapturePending = false
+
     private func pollClipboard() {
         guard captureWakeup == .poll else { return }
         if quickPollsRemaining > 0 {
@@ -4017,7 +4034,7 @@ import UniformTypeIdentifiers
             guard let session else { throw HistoryError.invalidOperation }
             let eligible = try simpleHistoryFilter(session, conversion: simpleConversion)
             let catalog = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
-            operations = session.replica.operations.values.filter { eligible($0, []) }
+            operations = session.replica.operations.values.filter { eligible($0, []) && session.permitsPublication($0) }
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
                                        settings: try SettingsSnapshot(model: self).data(),
                                        devices: try JSONEncoder().encode(knownDevices))

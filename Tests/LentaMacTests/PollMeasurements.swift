@@ -29,6 +29,8 @@ import XCTest
               URL(fileURLWithPath: home).lastPathComponent.hasPrefix("lenta-poll.") else {
             throw XCTSkip("Requires isolated poll fixture")
         }
+        let onOpen = env["LENTA_POLL_OPEN"] == "1"
+        let cold = onOpen || env["LENTA_POLL_COLD"] == "1"
         let rules = env["LENTA_POLL_RULES"] == "1"
         let label = env["LENTA_POLL_LABEL"] ?? "unknown"
         let count = try XCTUnwrap(Int(env["LENTA_POLL_COUNT"] ?? "0"))
@@ -148,8 +150,10 @@ import XCTest
                 defer { watchCommit.cancel() }
                 try write(key)
                 let written = ProcessInfo.processInfo.systemUptime
-                // Rotate write phase relative to the 450 ms poll. No sampling loop.
-                try await Task.sleep(for: .milliseconds(1027))
+                if onOpen { model.refreshClipboardOnOpen() }
+                // Rotate the write phase. The cold run also allows the six fast
+                // ticks to expire before each synthetic copy.
+                try await Task.sleep(for: .milliseconds(cold ? 2371 : 1027))
                 guard activations == 0, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == source else {
                     XCTFail("Foreground changed, discard this run")
                     return
@@ -162,6 +166,8 @@ import XCTest
             XCTAssertEqual(model.library.visible.count, count)
             XCTAssertEqual(samples.count, count)
             fields["samples_ms"] = samples
+            fields["on_open"] = onOpen
+            fields["cold"] = cold
             fields["misses"] = count - samples.count
             if !samples.isEmpty {
                 fields["p95_ms"] = samples.sorted()[Int(ceil(Double(samples.count) * 0.95)) - 1]

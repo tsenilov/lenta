@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 import LentaCore
 @testable import Lenta
@@ -119,6 +120,41 @@ final class QuickScopeTests: XCTestCase {
         }
     }
 
+    @MainActor func testQuickCommandsRequireTheCurrentEditorIncludingScopeAndMarkedText() {
+        let selection = QuickSelection()
+        selection.query = "old"
+        let editor = NSTextView()
+        editor.string = "new"
+        var delivered = [QuickCommand]()
+        let subscription = selection.commands.sink { delivered.append($0) }
+        defer { subscription.cancel() }
+        let commands: [QuickCommand] = [.paste, .plain, .preview, .copy, .move(1), .move(-1)]
+        for command in commands { selection.submit(command, editor: editor) }
+        XCTAssertTrue(delivered.isEmpty)
+        selection.query = editor.string
+        for command in commands { selection.submit(command, editor: editor) }
+        XCTAssertEqual(delivered, commands)
+
+        selection.openScopes()
+        delivered.removeAll()
+        selection.submit(.paste, editor: editor)
+        XCTAssertTrue(delivered.isEmpty)
+        selection.scopeQuery = "scope"
+        editor.string = selection.scopeQuery
+        selection.submit(.paste, editor: editor)
+        XCTAssertEqual(delivered, [.paste])
+
+        editor.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        selection.scopeQuery = editor.string
+        XCTAssertTrue(editor.hasMarkedText())
+        selection.submit(.paste, editor: editor)
+        XCTAssertEqual(delivered, [.paste])
+        editor.unmarkText()
+        selection.submit(.paste, editor: editor)
+        XCTAssertEqual(delivered, [.paste, .paste])
+    }
+
     @MainActor func testPreviewAndPlainPasteUsePhysicalKeys() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -146,6 +182,12 @@ final class QuickScopeTests: XCTestCase {
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(editor.hasMarkedText())
         XCTAssertNil(QuickCommand.resolve(copy, shortcuts: keys, editor: editor))
+        for modifiers in [NSEvent.ModifierFlags(), .shift] {
+            let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36))
+            XCTAssertNil(QuickCommand.resolve(enter, shortcuts: keys, editor: editor))
+        }
         XCTAssertTrue(PanelSearchPreview.available(keys))
         XCTAssertEqual(try command(16, .command, "н"), .preview)
         XCTAssertNil(try command(49, [], " "))

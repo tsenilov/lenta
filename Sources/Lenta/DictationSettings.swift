@@ -12,6 +12,12 @@ import SwiftUI
         let localized = locale.localizedString(forLanguageCode: base) ?? base
         let name = String(localized.prefix(1)).uppercased(with: locale) + localized.dropFirst()
         guard base != code else { return name }
+        // The recognizer uses a compound variant that isn't a locale identifier.
+        if code == "uz-Latin-Russian" {
+            let latin = locale.localizedString(forScriptCode: "Latn") ?? "Latn"
+            let russian = locale.localizedString(forLanguageCode: "ru") ?? "ru"
+            return name + " · " + latin + " + " + russian
+        }
         let variant = String(code.dropFirst(base.count + 1))
         if variant.count == 2, let region = locale.localizedString(forRegionCode: variant) {
             return name + " · " + region
@@ -67,7 +73,7 @@ import SwiftUI
     }
 
     var body: some View {
-        SettingsCard(L10n.tr("Диктовка"), icon: "mic", help: help) {
+        SettingsCard(L10n.tr("Диктовка"), help: help) {
             SettingsSwitch(title: L10n.tr("Распознавать речь на этом Mac"),
                            isOn: Binding(get: { speech.enabled }, set: speech.setEnabled), hint: help)
                 .disabled(speech.busy && !speech.enabled)

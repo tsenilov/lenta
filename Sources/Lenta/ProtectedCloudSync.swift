@@ -422,7 +422,7 @@ import LentaCore
         guard !current.trusted.isEmpty else {
             let eligible = try historyEligibility(session, sharedCollections: sharedCollections)
             let waiting = session.replica.operations.values.reduce(into: 0) { count, operation in
-                if eligible.includes(operation) { count += 1 }
+                if eligible.includes(operation), session.permitsPublication(operation) { count += 1 }
             }
             return SyncReport(downloaded: downloaded, uploaded: 0, pending: waiting, journalCount: objects.count)
         }
@@ -448,7 +448,8 @@ import LentaCore
             try check()
             guard try trust.status().generation == current.generation else { throw CloudTrustV2.Failure.stale }
             // A purge arriving during an upload may remove the captured snapshot.
-            guard session.replica.operations[operation.id] == operation else { continue }
+            guard session.replica.operations[operation.id] == operation,
+                  session.permitsPublication(operation) else { continue }
             try await transport.write(try Self.encode(operation), id: operation.id, kind: .history, reservation: reservation)
             uploadedIDs.insert(operation.id)
             uploaded += 1
@@ -471,7 +472,7 @@ import LentaCore
 
     func ownedHistory(_ session: HistorySession, sharedCollections: Set<String>) throws -> [HistoryOperation] {
         let eligible = try historyEligibility(session, sharedCollections: sharedCollections)
-        return session.replica.operations.values.filter { eligible.includes($0) }
+        return session.replica.operations.values.filter { eligible.includes($0) && session.permitsPublication($0) }
     }
 
     private struct HistoryEligibility {

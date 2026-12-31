@@ -41,7 +41,7 @@ private actor SpeechDecoder {
     private var draft = DictationDraft()
     private var supportsPreview = false
     private var pending: Task<Void, Never>?
-    private var recipientPID: pid_t?
+    private var recipient: (app: NSRunningApplication, pid: pid_t)?
     private var recipientMonitor: AnyCancellable?
     private var starting = false
     private var sessionTimer: Timer?
@@ -289,7 +289,7 @@ private actor SpeechDecoder {
         pending = nil
         starting = false
         historyWriter = nil
-        recipientPID = nil
+        recipient = nil
         recipientMonitor = nil
         sessionTimer?.invalidate()
         sessionTimer = nil
@@ -339,101 +339,150 @@ private actor SpeechDecoder {
         guard enabled, checkSession() else { return }
         if starting { stopForPrivacy(); return }
         if recorder != nil { finish(); return }
-        guard !busy, let decoder else { return }
+        guard !busy, let decoder, let source = NSWorkspace.shared.frontmostApplication,
+              source.processIdentifier > 0, !source.isTerminated else { return }
+        let originalPID = source.processIdentifier
         stopForPrivacy()
         do { try escape.register(KeyBinding(code: UInt16(kVK_Escape), modifiers: 0, key: "Esc")) }
         catch { showError(error.localizedDescription); return }
         busy = true
         starting = true
-        let source = NSWorkspace.shared.frontmostApplication
-        let originalPID = source?.processIdentifier
         // Keep the original application for history exclusions even after
         // leaving its editor. Never retarget insertion to the new app.
         beginHistory(source, secure: IsSecureEventInputEnabled())
-        recipientPID = originalPID
-        if let originalPID {
-            recipientMonitor = NSWorkspace.shared.notificationCenter
-                .publisher(for: NSWorkspace.didActivateApplicationNotification)
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] notification in
-                    let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                    if self?.recipientPID == originalPID, app?.processIdentifier != originalPID { self?.leaveRecipient() }
-                }
-        }
-        // A slow AX tree must not cost the first syllables. Start the lookup
-        // immediately, pin it to this app, and accept its result only once.
-        if let originalPID {
-            captureTask = Task.detached(priority: .userInitiated) { [weak self] in
-                let field = await DictationDestination.capture(expectedPID: originalPID) { [weak self] in
-                    guard !Task.isCancelled else { return }
-                    self?.stopForPrivacy()
-                }
-                guard !Task.isCancelled, let field else { return }
-                let preview = field.canPreviewInline()
-                await self?.receive(field, preview: preview)
-            }
-        }
         pending = Task {
             guard !Task.isCancelled, checkSession() else { return }
             let granted: Bool
-            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            let authorization = AVCaptureDevice.authorizationStatus(for: .audio)
+            switch authorization {
             case .authorized: granted = true
             case .notDetermined: granted = await AVCaptureDevice.requestAccess(for: .audio)
             default: granted = false
             }
             guard !Task.isCancelled, checkSession() else { return }
             guard granted else { showError(L10n.tr("Нет доступа к микрофону.")); return }
+            // The permission dialog can temporarily become frontmost. Wait
+            // for it to dismiss before watching activations or opening the mic.
+            if authorization == .notDetermined {
+                for _ in 0..<10 {
+                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == originalPID { break }
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                guard !Task.isCancelled, checkSession() else { return }
+            }
+            guard let current = NSWorkspace.shared.frontmostApplication, current == source,
+                  current.processIdentifier == originalPID, !source.isTerminated else {
+                stopForPrivacy()
+                return
+            }
+            captureDestination(originalPID)
             let audio = DictationRecorder()
             do { try audio.start() } catch { showError(L10n.tr("Микрофон недоступен.")); return }
-            starting = false
-            recorder = audio
+            monitorRecording(audio, source: source, pid: originalPID, recognition: Task { try await decoder.recognize(audio) })
             guard checkSession() else { return }
-            recognition = Task { try await decoder.recognize(audio) }
-            // A missed lock notification must also stop a silent recording.
-            let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
-                                 userInfo: nil, repeats: true)
-            watchdog.tolerance = 0.1
-            sessionTimer = watchdog
-            RunLoop.main.add(watchdog, forMode: .common)
-            // Bound an accidentally unattended recording. Use the same
-            // finalization as the microphone key, including history.
-            let limit = Timer(timeInterval: 10 * 60, target: self, selector: #selector(limitReached(_:)),
-                              userInfo: nil, repeats: false)
-            recordingLimit = limit
-            RunLoop.main.add(limit, forMode: .common)
-            if !recipientIsActive { leaveRecipient() }
+            applicationChanged(NSWorkspace.shared.frontmostApplication)
+            guard recorder === audio else { return }
             startPreviewIfNeeded()
             indicate(L10n.tr("Идёт запись") + " · Esc", recording: true)
         }
     }
 
+    private func captureDestination(_ originalPID: pid_t) {
+        // A slow AX tree must not cost the first syllables. Start the lookup
+        // immediately, pin it to this app, and accept its result only once.
+        captureTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let field = await DictationDestination.capture(expectedPID: originalPID) { [weak self] in
+                guard !Task.isCancelled else { return }
+                self?.stopForPrivacy()
+            }
+            guard !Task.isCancelled, let field else { return }
+            let preview = field.canPreviewInline()
+            await self?.receive(field, preview: preview)
+        }
+    }
+
+    func monitorRecording(_ audio: DictationRecorder, source: NSRunningApplication, pid: pid_t,
+                          recognition: Task<String, Error>) {
+        starting = false
+        recorder = audio
+        self.recognition = recognition
+        recipient = (source, pid)
+        let center = NSWorkspace.shared.notificationCenter
+        recipientMonitor = center.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didTerminateApplicationNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] notification in
+                guard let self, self.recognition == recognition else { return }
+                let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                self.applicationChanged(app, terminated: notification.name == NSWorkspace.didTerminateApplicationNotification)
+            }
+        // A missed lock notification must also stop a silent recording.
+        let watchdog = Timer(timeInterval: 0.5, target: self, selector: #selector(checkRecordingSession(_:)),
+                             userInfo: nil, repeats: true)
+        watchdog.tolerance = 0.1
+        sessionTimer = watchdog
+        RunLoop.main.add(watchdog, forMode: .common)
+        // Bound an accidentally unattended recording. Use the same
+        // finalization as the microphone key, including history.
+        let limit = Timer(timeInterval: 10 * 60, target: self, selector: #selector(limitReached(_:)),
+                          userInfo: nil, repeats: false)
+        recordingLimit = limit
+        RunLoop.main.add(limit, forMode: .common)
+    }
+
     private func receive(_ field: DictationDestination, preview: Bool) {
-        guard !Task.isCancelled, field.pid == recipientPID, checkSession() else { return }
-        guard recipientIsActive else { leaveRecipient(); return }
+        guard !Task.isCancelled, field.pid == recipient?.pid, checkSession() else { return }
+        guard recipientIsActive else { return }
         destination = field
         supportsPreview = preview
         startPreviewIfNeeded()
         if recorder != nil { hud.follow(field.field) }
     }
 
-    private var recipientIsActive: Bool {
-        guard let recipientPID else { return false }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == recipientPID
+    enum RecipientState: Equatable {
+        case active, unknown, departed
+
+        static func evaluate(originalPID: pid_t, sourcePID: pid_t, terminated: Bool,
+                             foregroundPID: pid_t?, sameProcess: Bool) -> Self {
+            guard !terminated, sourcePID == originalPID else { return .departed }
+            guard let foregroundPID, foregroundPID > 0 else { return .unknown }
+            return foregroundPID == originalPID && sameProcess ? .active : .departed
+        }
     }
 
-    // A round trip through another app invalidates the old selection too.
-    // Keep recording for history, but stop displaying words across apps.
-    private func leaveRecipient() {
-        guard recipientMonitor != nil else { return }
-        recipientPID = nil
+    // Keep both identities. A PID may be reused, and an application
+    // object can acquire a different PID after automatic termination.
+    private func recipientState(_ foreground: NSRunningApplication?) -> RecipientState {
+        guard let recipient else { return .unknown }
+        return .evaluate(originalPID: recipient.pid, sourcePID: recipient.app.processIdentifier,
+                         terminated: recipient.app.isTerminated, foregroundPID: foreground?.processIdentifier,
+                         sameProcess: foreground == recipient.app)
+    }
+
+    private var recipientIsActive: Bool {
+        recipientState(NSWorkspace.shared.frontmostApplication) == .active
+    }
+
+    // A didActivate event is evidence even on a quick round trip. A
+    // missing foreground app alone must not end a live recording.
+    func applicationChanged(_ app: NSRunningApplication?, terminated: Bool = false) {
+        guard let recipient else { return }
+        let departed = terminated ? app == recipient.app : recipientState(app) == .departed
+        guard departed, checkSession() else { return }
+        detachRecipient()
+        if recorder != nil { finish() }
+    }
+
+    private func detachRecipient() {
+        escape.unregister()
+        recipient = nil
         recipientMonitor = nil
-        captureTask?.cancel()
-        captureTask = nil
+        // Let an in-flight AX security check finish before saving history.
+        // receive() rejects any late destination after the PID was cleared.
         partialTask?.cancel()
         destination = nil
-        if !status.isEmpty {
-            hud.show(phase: recorder != nil ? .recording : .processing, field: nil, label: status)
-        }
+        supportsPreview = false
+        hud.close()
     }
 
     // The recorder buffers the first samples while AX resolves the field.
@@ -448,12 +497,12 @@ private actor SpeechDecoder {
                 while !Task.isCancelled, self?.recorder === audio {
                     try await Task.sleep(until: next, clock: .continuous)
                     next = .now.advanced(by: .milliseconds(100))
-                    guard let (samples, rate) = audio.takePreview() else { continue }
+                    guard let (samples, rate) = try audio.takePreview() else { continue }
                     let words = try await stream.push(samples, rate: rate)
                     guard !Task.isCancelled, let self, self.recorder === audio else { return }
                     guard words != nil || self.draft.readyToSettle() else { continue }
                     guard self.checkSession() else { return }
-                    guard self.recipientIsActive else { self.leaveRecipient(); return }
+                    guard self.recipientIsActive else { continue }
                     guard let target = self.destination else { continue }
                     let displayed = words.map {
                         target.previewText(DictationFormatting.previewPrefix($0, language: self.language),
@@ -463,13 +512,14 @@ private actor SpeechDecoder {
                                             language: self.language, modifiersHeld: DictationDestination.modifiersHeld),
                           let preview = self.draft.pendingPreview else { continue }
                     let previous = self.draft.confirmed
-                    let result = await target.updatePreview(from: previous, to: preview) {
+                    let result = await target.updatePreview(from: previous, to: preview,
+                                                            shouldStart: { self.recorder === audio }) {
                         !Task.isCancelled && self.destination != nil && self.recipientIsActive && self.checkSession()
                     }
                     guard !Task.isCancelled else { return }
                     self.draft.completeWrite(result)
                     guard result != .interrupted else {
-                        if !target.stillFocused { self.leaveRecipient() }
+                        if !target.stillFocused { self.destination = nil }
                         return
                     }
                     if result == .confirmed, self.recorder === audio, self.recipientIsActive { self.hud.follow(target.field) }
@@ -482,7 +532,7 @@ private actor SpeechDecoder {
 
     @objc private func checkRecordingSession(_ source: Timer) {
         guard sessionTimer === source, checkSession() else { return }
-        if !recipientIsActive { leaveRecipient() }
+        applicationChanged(NSWorkspace.shared.frontmostApplication)
         if recorder?.failed == true { finish() }
     }
 
@@ -500,8 +550,13 @@ private actor SpeechDecoder {
         if preview == nil { partialTask?.cancel() }
         recorder.stop()
         self.recorder = nil
-        if !recipientIsActive { leaveRecipient() }
-        indicate(L10n.tr("Распознавание текста…"), processing: true)
+        let processing = L10n.tr("Распознавание текста…")
+        if recipientIsActive {
+            indicate(processing, processing: true)
+        } else {
+            detachRecipient()
+            status = processing
+        }
         pending = Task {
             let text = try? await recognition.value
             guard !Task.isCancelled else { return }
@@ -524,20 +579,21 @@ private actor SpeechDecoder {
                 // Focus may move while an AX read is blocking the main actor,
                 // before the activation notification reaches the monitor.
                 guard !Task.isCancelled, self.destination != nil, self.checkSession() else { return false }
-                guard self.recipientIsActive else { self.leaveRecipient(); return false }
+                guard self.recipientIsActive else { self.detachRecipient(); return false }
                 return true
             }
             // A missing acknowledgement can mean the editor already
             // accepted the text. Do not retry or take focus to show a copy.
+            var confirmed = false
             if let target, !draft.interrupted, active(), let insertion = target.finalText(text) {
                 if draft.confirmed.isEmpty {
-                    _ = await target.insert(insertion, sessionActive: active)
+                    confirmed = await target.insert(insertion, sessionActive: active)
                 } else {
-                    _ = await target.updateDraft(from: draft.confirmed, to: insertion, sessionActive: active)
+                    confirmed = await target.updateDraft(from: draft.confirmed, to: insertion, sessionActive: active)
                 }
             }
             guard !Task.isCancelled, checkSession() else { return }
-            complete(text)
+            complete(text, insertionConfirmed: confirmed)
         }
     }
 
@@ -552,6 +608,13 @@ private actor SpeechDecoder {
         status = failed && partial.contains(where: { !$0.isWhitespace })
             ? L10n.tr("Диктовка прервалась. Проверьте текст.")
             : L10n.tr("Не удалось распознать речь.")
+    }
+
+    func complete(_ text: String, insertionConfirmed: Bool) {
+        complete(text)
+        if !insertionConfirmed {
+            status = L10n.tr("Не удалось подтвердить вставку. Проверьте результат перед повтором.")
+        }
     }
 
     func complete(_ text: String) {
@@ -643,7 +706,9 @@ struct DictationDraft {
                 // Give it one update before committing to append-only web input.
                 if web, !waitedForOpening, word.count >= 8, word.allSatisfy(\.isLetter) {
                     deferredOpening = candidate
-                    settleAt = now.advanced(by: .milliseconds(600))
+                    // A following word gives the opening a boundary. Keep
+                    // the longer guard for a lone, retractable first guess.
+                    settleAt = now.advanced(by: .milliseconds(hasMore ? 400 : 600))
                     return false
                 }
                 initialAgreement = hasMore ? candidate : nil
@@ -853,7 +918,7 @@ struct DictationDraft {
             // No write was attempted. Wait for key release on the existing
             // preview loop, including when the speaker is now silent.
             if settleAt == nil { settleAt = .now.advanced(by: .milliseconds(100)) }
-        case .skippedForSelection: return
+        case .skippedForSelection, .stoppedBeforeWrite: return
         case .confirmed:
             confirmed = pending.displayed
             confirmedSource = pending.source

@@ -76,7 +76,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
         } else {
             nameEditor
         }
-        SettingsCard(L10n.tr("Настройки"), icon: "slider.horizontal.3", help: [
+        SettingsCard(L10n.tr("Настройки"), help: [
             L10n.tr("При подключении Lenta применит настройки из Google Drive. Выключите, чтобы настроить этот Mac отдельно."),
             L10n.tr("Без подключения к Google Drive настройки хранятся на этом Mac.")
         ]) {
@@ -105,7 +105,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
         let protected = SyncDeviceLabels(peers.map { device in
             (device.id, device.historyDeviceID.flatMap { known[$0] } ?? fallbackName(device))
         }, current: local) { $0.map { String(format: "%02X", $0) }.joined() }
-        return SettingsCard(L10n.tr("Устройства Ленты"), icon: "laptopcomputer", help:
+        return SettingsCard(L10n.tr("Устройства Ленты"), help:
             model.syncEnrollment == .simple ? L10n.tr("Штатная Лента остановит обмен при следующем подключении. История на этом устройстве останется.")
                 : L10n.tr("Отозванный Mac сохранит уже скачанные данные. Лента покажет, какие устройства прекратили отправку новых записей.")) {
             if model.syncEnrollment == .simple {
@@ -226,7 +226,7 @@ struct SyncDevicePreferences<NameEditor: View, SharedControls: View>: View {
     }
 
     private var protection: some View {
-        SettingsCard(L10n.tr("Подключение новых Mac"), icon: "lock.shield", help:
+        SettingsCard(L10n.tr("Подключение новых Mac"), help:
             L10n.tr("Google Drive доставляет зашифрованные записи и подтверждения отзыва. Каждое устройство прекращает отправку отключённому Mac и подтверждает смену ключа. Офлайн-устройства подтвердят переход после подключения."),
                      searchHeading: L10n.tr("Защищённая синхронизация")) {
             Group {

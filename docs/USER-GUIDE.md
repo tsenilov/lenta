@@ -2,7 +2,7 @@
 
 **English** · [Русский](USER-GUIDE.ru.md) · [Project](../README.md)
 
-**Lenta 0.5.63 · build 83**
+**Lenta 0.5.64 · build 84**
 
 [Shortcuts](#2-open-select-and-paste) · [Dictation](#dictation) · [Smart collections](#smart-collections) · [Privacy](#9-pause-exclusions-and-retention) · [Google Drive](#10-connect-google-drive-and-another-mac) · [Updates](#13-permissions-and-updates)
 
@@ -77,6 +77,8 @@ If Lenta detects that the target window changed before a paste, the card stays o
 **Voice commands.** Pause briefly before a command. Say “Hello comma world exclamation mark” to write “Hello, world!”. Say “new line” or “new paragraph” to start a line or paragraph. Russian dictation supports “запятая”, “точка”, “новая строка” and “новый абзац”. In compatible multiline fields, a line break may appear while you speak. In compatible rich web editors, wait for the first words of the next line. If the editor cannot report the exact caret position, Lenta applies line breaks when you finish. Single-line fields use spaces instead. History keeps the line breaks.
 
 **Direct insertion.** Keep the same field and selection until recognition finishes. Lenta inserts the final text at the cursor or replaces the selection when supported. The system clipboard stays unchanged.
+
+**Switching apps.** When Lenta detects a switch to another app, it stops the microphone and finishes recognition without further insertion. Moving between fields in the same app can leave the microphone on. Words already entered may remain in the original field. In a web editor, blank lines between paragraphs may appear only when dictation ends.
 
 **History.** If focus moves or insertion can’t be confirmed, look for the final text in Lenta history. Check the original field before pasting, since some text may already be there. Whether insertion succeeds or falls back to history, recording pauses, original app exclusions, the [key and token filter](#9-pause-exclusions-and-retention), duplicate settings and protected input restrictions apply. Saved cards sync like other text when sync is enabled. Audio stays on this Mac.
 
@@ -202,8 +204,7 @@ preserves membership, color and ordering. Deleting a collection keeps its cards.
 
 Reorder cards in this Mac's history, favorites or a collection. The line/gap
 indicates before/after insertion, not nesting. Manual card order is local to each
-Mac. **Newest first** switches to newest-first without forgetting manual order;
-**Restore my ordering** restores it. Collection catalog/order is synchronized.
+Mac. Turn on newest-first sorting in history settings to see recent copies first. Turn it off to restore manual order. The collection catalog and its order sync across devices.
 New cards not yet in a manual order appear first.
 
 Clearing favorites removes stars. Clearing a collection removes membership.
@@ -212,7 +213,7 @@ explicitly deleting a card; read the confirmation for the chosen action.
 
 ## 6. Search and filters
 
-In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. Before indexing recognized HTTP and HTTPS links in text, titles or OCR, Lenta removes usernames, passwords, queries and fragments. Hosts and paths remain visible. Long or ambiguous links may be omitted. The original card stays intact.
+In **Settings → Privacy → Spotlight search**, choose This Mac, Favorites, or All devices, then enable showing cards in macOS search results. This setting is local to each Mac and starts off disabled. Press ⌘ Space and enter a query. Selecting a card opens Lenta’s preview. The local system index updates after deletion, scope changes, and disabling the integration. Lenta omits file names used as fallback text for images and PDFs. Very long cards are indexed partially. Recognized image text is available when OCR is enabled. Favorites may include cards from all devices. Before indexing recognized HTTP and HTTPS links in text, titles or OCR, Lenta removes usernames, passwords, queries and fragments. Hosts and paths remain visible. Long or ambiguous links may be omitted. The original card stays intact.
 
 If a search limited to a Mac, Favorites or a regular collection has no matches, choose **Search everywhere**. Lenta keeps the query, filters and word matching mode. Smart collection rules still apply.
 

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LentaCore
 import XCTest
 @testable import Lenta
 
@@ -99,6 +100,14 @@ final class DictationKeyTests: XCTestCase {
         for failure in [DictationKeyFailure.shortcut, .conflict, .rejected] {
             XCTAssertNil(failure.retryDelay(attempt: 0))
         }
+    }
+
+    @MainActor func testMixedUzbekVariantUsesLocalizedScriptAndLanguageNames() {
+        let label = DictationSettings.name("uz-Latin-Russian")
+        XCTAssertTrue(label.hasPrefix(DictationSettings.name("uz-Latn") + " + "))
+        XCTAssertTrue(label.hasSuffix(L10n.locale.localizedString(forLanguageCode: "ru") ?? "ru"))
+        XCTAssertNotEqual(label, DictationSettings.name("uz-Cyrl"))
+        XCTAssertFalse(label.contains("Latin-Russian"))
     }
 
     @MainActor func testShortcutDoesNotAdvertiseAnUnavailableMicrophoneKey() async {

@@ -5,6 +5,52 @@ import LentaCore
 @testable import Lenta
 
 @MainActor final class CapturePrivacyTests: XCTestCase {
+    func testOpeningSurfacesRespectsPauseDenialAndDeduplication() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally(); try? FileManager.default.removeItem(at: root) }
+        let suite = "org.lenta.open." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        var permitted = false
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "clipboard-open",
+                             settingsDefaults: prefs, updateChannelEnabled: false, testClipboardAccess: { permitted })
+        model.mouse.enabled = false
+        model.paused = false
+        model.start()
+        defer { model.beginTermination(); model.mouse.stopForTermination() }
+        func copy(_ text: String) {
+            board.clearContents()
+            XCTAssertTrue(board.setString(text, forType: .string))
+            model.refreshClipboardOnOpen()
+            model.refreshClipboardOnOpen()
+        }
+        copy("denied")
+        for _ in 0..<50 where !model.clipboardAccessDenied { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(model.clipboardAccessDenied)
+        permitted = true
+        model.refreshClipboardOnOpen()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(model.library.visible.isEmpty)
+        copy("visible")
+        for _ in 0..<100 where model.library.visible.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let visible = try XCTUnwrap(model.library.visible.first)
+        model.focusCard(visible.id)
+        model.displayedShortcutIDs = [visible.id]
+        copy("new")
+        for _ in 0..<100 where model.library.visible.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        // A late capture must never redirect Return or an already drawn slot.
+        XCTAssertEqual(model.clipsForSelectedPaste.map(\.id), [visible.id])
+        XCTAssertNil(model.clipForShortcut(at: 0))
+        model.resetResultSelection()
+        XCTAssertEqual(model.focusedClip?.content?.value.text, "new")
+        model.pauseRecording(until: nil)
+        copy("paused")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.library.visible.compactMap { $0.content?.value.text }, ["new", "visible"])
+        await model.prepareForTermination()
+    }
+
     func testDeniedClipboardCopiesAreNotImportedWhenPermissionReturns() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let board = NSPasteboard.withUniqueName()

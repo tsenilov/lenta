@@ -110,8 +110,10 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertEqual(mouse.workspaceReads, 1)
         _ = mouse.inputOptions(target: nil, healthCheck: true)
         XCTAssertEqual(mouse.workspaceReads, 1)
+        XCTAssertEqual(mouse.workspaceCacheHits, 1)
         mouse.invalidateWorkspaceSnapshot()
         _ = mouse.inputOptions(target: nil, healthCheck: true)
+        XCTAssertEqual(mouse.workspaceCacheHits, 1)
         XCTAssertEqual(mouse.workspaceReads, 2)
         _ = mouse.inputOptions(target: nil)
         XCTAssertEqual(mouse.workspaceReads, 3)
@@ -134,6 +136,8 @@ final class MouseSmoothEventTests: XCTestCase {
             mouse.inputOptions(target: nil, healthCheck: true, frontPID: own.processIdentifier, applications: apps)
         }
         XCTAssertTrue(snapshot([own]).running.isEmpty)
+        XCTAssertTrue(snapshot([own]).running.isEmpty)
+        XCTAssertEqual(mouse.inputSnapshotBuilds, 1)
         let stable = [own, helper]
         for _ in 0..<30 {
             XCTAssertEqual(snapshot(stable).running, [helper.processIdentifier])

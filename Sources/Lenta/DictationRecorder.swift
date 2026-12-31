@@ -47,9 +47,14 @@ struct DictationAudioBuffer {
         return samples
     }
 
-    mutating func takePreview() -> ([Float], Double)? {
+    enum PreviewError: Error { case overrun }
+
+    mutating func takePreview() throws -> ([Float], Double)? {
         // Do not feed discontiguous data to an existing preview session.
-        guard !stopped, preview < written, written - preview <= storage.count else { return nil }
+        guard !stopped, !failed, preview < written else { return nil }
+        // Once overwritten, this gap can never close. End only the preview
+        // task instead of polling an unrecoverable reader until Stop.
+        guard written - preview <= storage.count else { throw PreviewError.overrun }
         let count = min(written - preview, Int(rate / 2))
         defer { preview += count }
         return (copy(from: preview, count: count), rate)
@@ -115,7 +120,7 @@ final class DictationRecorder: DictationAudioSource, @unchecked Sendable {
         (installed && !audio.isRunning) || lock.withLock { buffer?.failed == true }
     }
     func fail() { lock.withLock { buffer?.fail() } }
-    func takePreview() -> ([Float], Double)? { lock.withLock { buffer?.takePreview() } }
+    func takePreview() throws -> ([Float], Double)? { try lock.withLock { try buffer?.takePreview() } }
     func takeFinal() -> DictationAudioBuffer.Chunk? {
         lock.withLock { buffer?.takeFinal() }
     }

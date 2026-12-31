@@ -16,7 +16,7 @@ extension EnvironmentValues {
 struct SettingsSidebarLabel: View {
     let icon: String
     let title: String
-    var detail: String = ""
+    var detail: String?
     let selected: Bool
     @Environment(\.settingsTheme) private var theme
     @Environment(\.colorScheme) private var scheme
@@ -30,9 +30,11 @@ struct SettingsSidebarLabel: View {
             Image(systemName: icon).frame(width: 17).accessibilityHidden(true)
                 .foregroundStyle(selected ? style.accent : Color.secondary)
             VStack(alignment: .leading, spacing: 3) {
+                // Changing the weight while navigating search results reflows long titles.
                 Text(title)
-                    .font(theme.typeface(detail.isEmpty ? 13 : 12, weight: selected ? .semibold : .regular))
-                if !detail.isEmpty {
+                    .font(detail == nil ? theme.typeface(13, weight: selected ? .semibold : .regular)
+                                        : theme.typeface(12, weight: .medium))
+                if let detail, !detail.isEmpty {
                     Text(detail).font(theme.typeface(11)).foregroundStyle(.secondary)
                 }
             }
@@ -193,20 +195,18 @@ struct SettingsCard<Content: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
     private let title: String
     private let searchHeading: String?
-    private let icon: String
     private let help: String?
     private let content: Content
 
-    init(_ title: String, icon: String, help: String? = nil, searchHeading: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, help: String? = nil, searchHeading: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
         self.searchHeading = searchHeading
-        self.icon = icon
         self.help = help
         self.content = content()
     }
 
-    init(_ title: String, icon: String, help: [String], @ViewBuilder content: () -> Content) {
-        self.init(title, icon: icon, help: help.joined(separator: "\n\n"), content: content)
+    init(_ title: String, help: [String], @ViewBuilder content: () -> Content) {
+        self.init(title, help: help.joined(separator: "\n\n"), content: content)
     }
 
     var body: some View {
@@ -215,11 +215,9 @@ struct SettingsCard<Content: View>: View {
         let nested = !parentHeading.isEmpty
         let selected = highlight?.heading == heading && highlight?.row == nil
         let shape = RoundedRectangle(cornerRadius: theme.cardRadius * 0.75, style: .continuous)
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                if !nested {
-                    Image(systemName: icon).foregroundStyle(style.accent).frame(width: 16).accessibilityHidden(true)
-                }
+        let inset: CGFloat = nested ? 0 : 12
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(title).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($found)
                     .onChange(of: highlight, initial: true) {
@@ -231,15 +229,19 @@ struct SettingsCard<Content: View>: View {
             .font(theme.typeface(nested ? 12 : 13, weight: .semibold))
             .foregroundStyle(nested ? Color.secondary : Color.primary)
             .frame(minHeight: nested && help == nil ? 0 : 22)
-            .padding(.leading, nested ? 0 : 3).padding(.trailing, nested ? 0 : 9)
+            .padding(.horizontal, inset)
             VStack(alignment: .leading, spacing: 8) { content }
                 .environment(\.settingsHeading, heading)
                 .font(theme.typeface(13, weight: .regular))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, nested ? 0 : 14).padding(.vertical, nested ? 0 : 11)
+                .padding(inset)
                 .background(nested ? Color.clear : style.surface, in: shape)
-                .overlay(shape.strokeBorder(selected ? style.accent : (nested ? Color.clear : style.border),
-                                            lineWidth: selected ? 2 : 1).allowsHitTesting(false))
+                .overlay {
+                    if selected || (style.increased && !nested) {
+                        shape.strokeBorder(selected ? style.accent : style.border, lineWidth: selected ? 2 : 1)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }
         .toggleStyle(.switch)
         .id(heading)

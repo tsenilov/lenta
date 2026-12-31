@@ -20,6 +20,19 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(cancelled, .interrupted)
     }
 
+    @MainActor func testStopDuringModifierWaitSkipsOnlyUnsentPreview() async {
+        for stopAt in [1, 20] {
+            var waits = 0
+            let result = await DictationDestination.attemptPreview(
+                modifiersHeld: { true }, sessionActive: { true },
+                ownsDraft: { XCTFail("No selection check after Stop"); return true },
+                shouldStart: { waits < stopAt }, sleep: { waits += 1 },
+                write: { XCTFail("Only the final transcript may be sent"); return .confirmed })
+            XCTAssertEqual(result, .stoppedBeforeWrite)
+            XCTAssertEqual(waits, stopAt)
+        }
+    }
+
     @MainActor func testModifierReleaseAllowsOneWriteAndNeverExcusesMissingConfirmation() async {
         for confirmed in [true, false] {
             var held = true
@@ -67,6 +80,17 @@ final class DictationDestinationTests: XCTestCase {
                 XCTAssertTrue(context.matches(next, value: updated))
                 previous = next
             }
+        }
+    }
+
+    func testBytePrefixInsideExtendedGraphemeStillReplacesWholeCharacter() throws {
+        typealias Destination = DictationDestination
+        let context = try XCTUnwrap(Destination.DraftContext(value: "[]", caret: .init(location: 1, length: 0)))
+        for (old, next) in [("е", "е\u{308}"), ("👩", "👩‍💻"), ("🇦", "🇦🇲")] {
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: "До " + old,
+                                                           text: "До " + next, value: "[До " + old + "]", web: false))
+            XCTAssertTrue(edit.removed.utf16.elementsEqual(old.utf16))
+            XCTAssertTrue(edit.inserted.utf16.elementsEqual(next.utf16))
         }
     }
 
@@ -152,6 +176,185 @@ final class DictationDestinationTests: XCTestCase {
         let edit = try XCTUnwrap(DictationDestination.DraftEdit(context: empty, previous: text,
                                     text: text + " ещё", value: text, web: true))
         XCTAssertTrue(edit.context.beganOnSingleLine)
+    }
+
+    func testProjectionBudgetShrinksAcrossParagraphsAndStopsOnCancellation() async throws {
+        let start = ContinuousClock.now
+        let budget = DictationDestination.ProjectionBudget(start: start)
+        XCTAssertEqual(try XCTUnwrap(budget.remaining(at: start)), 0.12, accuracy: 0.00001)
+        for index in 1...119 {
+            let now = start.advanced(by: .milliseconds(index))
+            XCTAssertEqual(try XCTUnwrap(budget.remaining(at: now)), Float(120 - index) / 1000, accuracy: 0.00001)
+        }
+        XCTAssertNil(budget.remaining(at: start.advanced(by: .milliseconds(120))))
+        XCTAssertNil(budget.remaining(at: start.advanced(by: .seconds(1))))
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return budget.remaining(at: start)
+        }.value
+        XCTAssertNil(cancelled)
+    }
+
+    func testBatchedParagraphMustExplicitlyReportNoSelection() throws {
+        typealias Destination = DictationDestination
+        for code: AXError in [.noValue, .cannotComplete, .attributeUnsupported, .success] {
+            var status = code
+            let value = try XCTUnwrap(AXValueCreate(.axError, &status))
+            XCTAssertEqual(Destination.inactiveParagraph([kAXGroupRole, value]) {
+                XCTFail("Do not override an explicit AX result")
+                return .noValue
+            }, code == .noValue)
+            var reads = 0
+            XCTAssertEqual(Destination.inactiveParagraph([kAXGroupRole, NSNull()]) {
+                reads += 1
+                return code
+            }, code == .noValue)
+            XCTAssertEqual(reads, 1)
+        }
+        let invalid: [[Any]] = [[], [kAXGroupRole], [kAXGroupRole, ""], [kAXGroupRole, "текст"],
+                                [kAXTextAreaRole, NSNull()], [kAXGroupRole, NSNull(), NSNull()]]
+        for pair in invalid {
+            XCTAssertFalse(Destination.inactiveParagraph(pair) {
+                XCTFail("Do not retry a mismatched group or actual selection")
+                return .noValue
+            })
+        }
+    }
+
+    func testFieldMustStillMatchAfterReadingAllParagraphs() {
+        let value = "Первый\nВторой\n🪴Å"
+        let caret = CFRange(location: value.utf16.count - 2, length: 0)
+        let same = DictationDestination.sameWebSnapshot
+        XCTAssertTrue(same(value, caret, (value, caret)))
+        XCTAssertFalse(same(value, caret, nil))
+        XCTAssertFalse(same(value, caret, ("Первый\nТретий\n🪴Å", caret)))
+        XCTAssertFalse(same(value, caret, ("Первый\nВторой\n🪴\u{212B}", caret)))
+        XCTAssertFalse(same(value, caret, (value, CFRange(location: caret.location - 1, length: 0))))
+        XCTAssertFalse(same(value, caret, (value, CFRange(location: caret.location, length: 1))))
+    }
+
+    @MainActor func testLateCaretOnLine69RequiresOneStableReadAtTarget() async throws {
+        typealias Destination = DictationDestination
+        let left = "До [" + (1...68).map { "Строка номер \($0) готова" }.joined(separator: ".\n")
+        let right = "] После.", addition = ".\nСтрока номер 69 готова"
+        let value = left + addition + right
+        let context = try XCTUnwrap(Destination.DraftContext(value: left + right,
+                                    caret: .init(location: left.utf16.count, length: 0), beganOnSingleLine: true))
+        func caret(_ offset: Int) -> CFRange { .init(location: offset, length: 0) }
+        let target = caret(1581)
+        let adjustment = try XCTUnwrap(Destination.CaretAdjustment(context: context, addition: addition,
+                                                                   value: value, target: target))
+        XCTAssertEqual(adjustment.count, 69)
+        for fieldFirst in [true, false] {
+            var pending = adjustment
+            var polls = 0, writes = 0
+            let result = await Destination.deliverOnce(
+                multilineWebCommit: true, settleParagraph: true, sleep: { _ in }, sessionActive: { true },
+                send: { writes += 1; return true }, confirm: {
+                    polls += 1
+                    let old = (value, caret(1580)), new = (value, target)
+                    switch polls {
+                    case 1: return pending.observe(before: old, local: caret(21), after: old)
+                    case 2: return pending.observe(before: old, local: caret(fieldFirst ? 21 : 22),
+                                                   after: fieldFirst ? new : old)
+                    case 3: return pending.observe(before: fieldFirst ? new : old, local: caret(fieldFirst ? 21 : 22),
+                                                   after: new)
+                    default: return pending.observe(before: new, local: caret(22), after: new)
+                    }
+                })
+            XCTAssertTrue(result)
+            XCTAssertEqual(polls, 4)
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
+    func testCaretAdjustmentRejectsRollbackSelectionAndChangedText() throws {
+        typealias Destination = DictationDestination
+        let context = try XCTUnwrap(Destination.DraftContext(value: "[Да]", caret: .init(location: 3, length: 0)))
+        let addition = ".\nЕщё", value = "[Да.\nЕщё]"
+        func caret(_ offset: Int, _ length: Int = 0) -> CFRange { .init(location: offset, length: length) }
+        let state = try XCTUnwrap(Destination.CaretAdjustment(context: context, addition: addition,
+                                                             value: value, target: caret(7)))
+        XCTAssertNil(Destination.CaretAdjustment(context: context, addition: addition, value: value, target: caret(8)))
+        let old = (value, caret(6)), new = (value, caret(7))
+        for invalid in [("[Да]", caret(6)), ("[Да.\nЕще]", caret(7)), ("{Да.\nЕщё]", caret(7)),
+                        (value, caret(6, 1)), (value, caret(5)), (value, caret(8))] {
+            var pending = state
+            XCTAssertNil(pending.observe(before: invalid, local: caret(2), after: invalid))
+            XCTAssertNil(pending.observe(before: old, local: caret(3), after: invalid))
+        }
+        for local in [caret(1), caret(4), caret(2, 1)] {
+            var pending = state
+            XCTAssertNil(pending.observe(before: old, local: local, after: new))
+        }
+        var fieldFirst = state, paragraphFirst = state, reversed = state
+        XCTAssertNil(reversed.observe(before: new, local: caret(3), after: old))
+        XCTAssertEqual(fieldFirst.observe(before: new, local: caret(2), after: new), false)
+        XCTAssertNil(fieldFirst.observe(before: old, local: caret(3), after: new))
+        XCTAssertEqual(paragraphFirst.observe(before: old, local: caret(3), after: old), false)
+        XCTAssertNil(paragraphFirst.observe(before: new, local: caret(2), after: new))
+    }
+
+    func testChromiumAppendsMoreLinesWithExactLocalAndGlobalCarets() throws {
+        typealias Destination = DictationDestination
+        let left = "👩🏽‍💻 [", right = "] Конец"
+        let context = try XCTUnwrap(Destination.DraftContext(value: left + right,
+                                    caret: .init(location: left.utf16.count, length: 0)))
+        var previous = "Раз"
+        var rawEnd = (left + previous).utf16.count
+        for addition in ["!\nДва", " 🌙 уже", ".\nТри", " слова", "?\nЧетыре", ".\nПять"] {
+            let next = previous + addition
+            let before = left + previous + right, after = left + next + right
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                           text: next, value: before, web: true))
+            XCTAssertTrue(edit.removed.isEmpty)
+            XCTAssertEqual(edit.inserted, addition)
+            XCTAssertEqual(Destination.richPreview(next), next)
+            rawEnd += addition.filter { $0 != "\n" }.utf16.count
+            let localEnd = try XCTUnwrap(next.split(separator: "\n").last).utf16.count
+            let global = CFRange(location: rawEnd, length: 0)
+            let local = CFRange(location: localEnd, length: 0)
+            let caret = try XCTUnwrap(Destination.paragraphRange(after, raw: global, local: local))
+            XCTAssertEqual(caret.location, (left + next).utf16.count)
+            XCTAssertEqual(edit.context.confirmsWebAppend(addition, value: after, caret: caret), true)
+            XCTAssertNil(Destination.paragraphRange(after, raw: global, local: .init(location: localEnd - 1, length: 0)))
+            XCTAssertNil(Destination.paragraphRange(after, raw: .init(location: rawEnd + 1, length: 0), local: local))
+            XCTAssertNil(Destination.paragraphRange(after, raw: global, local: .init(location: localEnd, length: 1)))
+            XCTAssertNil(edit.context.confirmsWebAppend(addition, value: after + "!", caret: caret))
+            previous = next
+        }
+        XCTAssertEqual(Destination.richPreview(previous + "!\nЯ"), previous)
+        XCTAssertEqual(Destination.richPreview(previous + "!\n"), previous)
+        XCTAssertNil(Destination.paragraphRange("А\nБ\n🌊", raw: .init(location: 3, length: 0),
+                                                 local: .init(location: 1, length: 0)))
+        XCTAssertNil(Destination.paragraphRange("А\n\nБ", raw: .init(location: 2, length: 0),
+                                                 local: .init(location: 1, length: 0)))
+    }
+
+    func testFinalParagraphCorrectionAfterSeveralLiveBreaksNeedsBothLFs() throws {
+        typealias Destination = DictationDestination
+        let left = "До 🌊[", right = "] После"
+        let context = try XCTUnwrap(Destination.DraftContext(value: left + right,
+                                    caret: .init(location: left.utf16.count, length: 0)))
+        let previous = "Один.\nДва!\nТри.\nЧетыре"
+        let value = left + previous + right
+        for prefix in ["Один", "Один.\nДва", "Один.\nДва!\nТри"] {
+            let final = prefix + ".\n\nНовый абзац."
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                           text: final, value: value, web: true))
+            XCTAssertEqual(edit.inserted, ".\n\nНовый абзац.")
+            let logical = edit.context.range(for: edit.removed)
+            let physical = try XCTUnwrap(Destination.crossingRange(logical, value: value))
+            XCTAssertEqual(physical.location, (left + prefix).filter { $0 != "\n" }.utf16.count)
+            XCTAssertEqual(physical.length, edit.removed.filter { $0 != "\n" }.utf16.count)
+            XCTAssertEqual(Destination.replacing(logical, in: value, with: edit.inserted,
+                                                 expectedSelection: edit.removed), left + final + right)
+            XCTAssertTrue(edit.context.confirmsWebCommit(edit.inserted, value: left + final + right))
+            let collapsed = final.replacingOccurrences(of: "\n\n", with: "\n")
+            XCTAssertFalse(edit.context.confirmsWebCommit(edit.inserted, value: left + collapsed + right))
+            XCTAssertFalse(edit.context.confirmsWebCommit(edit.inserted, value: left + final + final + right))
+            XCTAssertFalse(edit.context.confirmsWebCommit(edit.inserted, value: left + final + "] Иначе"))
+        }
     }
 
     func testLiveWebBreakNeedsPrintableTextBeforeTheBreak() {
@@ -381,7 +584,7 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(state.observe(range: caret, text: nil), .reject)
     }
 
-    @MainActor func testCrossParagraphFinalSelectionWaitsOneFrameAndRejectsChangedText() async {
+    @MainActor func testPromptCrossParagraphSelectionRequiresExactFragmentWithoutExtraFrame() async {
         let start = ContinuousClock.now
         let range = CFRange(location: 4, length: 3)
         for fragment in ["?\nЯ", "!\nЯ"] {
@@ -393,12 +596,33 @@ final class DictationDestinationTests: XCTestCase {
                 now: { instant }, sleep: { instant = $0 }, sessionActive: { true },
                 observe: {
                     checks += 1
-                    XCTAssertEqual(instant, start.advanced(by: .milliseconds(20)))
+                    XCTAssertEqual(instant, start)
                     return .init(range: range, fragment: fragment)
                 }, insert: { writes += 1; return true })
             XCTAssertEqual(checks, 1)
             XCTAssertEqual(result, fragment == "?\nЯ")
             XCTAssertEqual(writes, result ? 1 : 0)
+        }
+    }
+
+    @MainActor func testCrossParagraphSelectionOnlyWaitsForOriginalCaretBeforeAcknowledgement() async {
+        let expected = CFRange(location: 5, length: 4)
+        for reverted in [false, true] {
+            var clock = ContinuousClock.now
+            var checks = 0, writes = 0
+            let result = await DictationDestination.replaceWebDraftOnce(
+                expected: expected, draft: "!\nДа", multilineWebCommit: true,
+                now: { clock }, sleep: { clock = $0 }, sessionActive: { true },
+                observe: {
+                    checks += 1
+                    if checks == 1 || (checks == 3 && reverted) {
+                        return .init(range: .init(location: 9, length: 0), fragment: nil)
+                    }
+                    return .init(range: expected, fragment: checks == 2 ? nil : "!\nДа")
+                }, insert: { writes += 1; return true })
+            XCTAssertEqual(checks, 3)
+            XCTAssertEqual(result, !reverted)
+            XCTAssertEqual(writes, reverted ? 0 : 1)
         }
     }
 
