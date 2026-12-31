@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import XCTest
 import LentaCore
 @testable import Lenta
@@ -104,6 +106,97 @@ final class ArchiveCloudTests: XCTestCase {
         XCTAssertEqual(Array(cloud.reads.prefix(2)), [part.name, copy.object.name])
         try await ArchiveCloud.download(copy, to: restored, from: cloud)
         XCTAssertEqual(try Data(contentsOf: restored), original)
+    }
+
+    @MainActor func testAccessLossOrCancellationAfterPartVerificationPreservesPublishedArchives() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data("new archive".utf8).write(to: file)
+        for cancel in [false, true] {
+            let cloud = ArchiveMemoryCloud()
+            _ = try await seedRetentionCopies(in: cloud)
+            let previous = cloud.objects
+            var checked = false
+            let upload = Task { @MainActor in
+                try await ArchiveCloud.upload(file: file, deviceID: "home", deviceName: "Home", to: cloud,
+                                              verifyAccess: {
+                    XCTAssertEqual(cloud.writes.count, 1)
+                    XCTAssertEqual(cloud.reads, cloud.writes)
+                    checked = true
+                    if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                    else { throw SimpleDriveDevices.Failure.disconnected }
+                })
+            }
+            do {
+                try await upload.value
+                XCTFail("No manifest may be written after access is lost")
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+            } catch SimpleDriveDevices.Failure.disconnected {
+                XCTAssertFalse(cancel)
+            }
+            XCTAssertTrue(checked)
+            XCTAssertEqual(cloud.writes.count, 1)
+            XCTAssertTrue(cloud.writes.allSatisfy { $0.hasSuffix(".bin") })
+            XCTAssertEqual(cloud.objects.filter { !cloud.writes.contains($0.key) }, previous)
+            XCTAssertTrue(cloud.removals.isEmpty)
+        }
+    }
+
+    @MainActor func testDrivePolicyChangeDuringUploadPreventsPublicationAndPrematureSuccess() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let board = NSPasteboard.withUniqueName()
+        let fixture = SimpleAccountSyncTests.DriveFixture(), group = UUID()
+        let previousReply = SimpleAccountHTTP.reply
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SimpleAccountHTTP.self]
+        let session = URLSession(configuration: config)
+        let defaults = UserDefaults.standard
+        let saved = ["deviceName", "archive.backup.last", "panelPercent"].map { ($0, defaults.object(forKey: $0)) }
+        defaults.set("Synthetic Mac", forKey: "deviceName")
+        defer {
+            session.invalidateAndCancel()
+            SimpleAccountHTTP.reply = previousReply
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let model = AppModel(testDirectory: root, pasteboard: board, deviceID: "fixture",
+                             updateChannelEnabled: false, testClipboardAccess: { false })
+        defer { model.beginTermination() }
+        try model.auth.completeAccountAuthorization(GoogleTokens(accessToken: "fixture", refreshToken: "fixture",
+            expiresAt: Date().addingTimeInterval(3600)), accountID: "archive-policy-fixture")
+        model.provider = GoogleDriveProvider(auth: model.auth, session: session, tokenOverride: { "fixture" })
+        let prefix = "lenta-simple-data-" + ArchiveCloud.devicePrefix(model.deviceID)
+        try fixture.writePolicy(revision: 1, group: group, protected: false)
+        var switched = false
+        SimpleAccountHTTP.reply = { request in
+            let response = try fixture.handle(request)
+            if !switched, request.httpMethod == "POST",
+               fixture.names.contains(where: { $0.hasPrefix(prefix) && $0.hasSuffix(".bin") }) {
+                switched = true
+                try fixture.writePolicy(revision: 2, group: group, protected: true)
+            }
+            return response
+        }
+        let previousBackup = model.lastArchiveBackup
+        var statuses = [String]()
+        let observation = model.$archiveStatus.sink { statuses.append($0) }
+        defer { observation.cancel() }
+        let password = "Synthetic recovery password"
+        do {
+            try await model.saveArchiveToDrive(password: password)
+            XCTFail("Re-enabling protection must stop the ordinary manifest")
+        } catch is CancellationError {}
+        XCTAssertTrue(switched)
+        XCTAssertFalse(fixture.names.contains { $0.hasPrefix(prefix) && $0.hasSuffix(".json") })
+        XCTAssertEqual(model.lastArchiveBackup, previousBackup)
+        XCTAssertFalse(model.archiveBusy)
+        let localSuccess = L10n.tr("Полная резервная копия сохранена. Для восстановления потребуется её пароль.")
+        XCTAssertFalse(statuses.contains(localSuccess))
+        XCTAssertFalse(statuses.contains(L10n.tr("Полная копия проверена и сохранена на Google Drive.")))
+        try await model.exportArchive(to: root.appendingPathComponent("local.lentabackup"), password: password)
+        XCTAssertEqual(model.archiveStatus, localSuccess)
     }
 
     @MainActor func testCancellationAfterFirstPartLeavesNoPartialArchiveAndCanRetry() async throws {

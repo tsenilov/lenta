@@ -3962,6 +3962,7 @@ import UniformTypeIdentifiers
         let recovery = try password ?? secrets.get("archive-recovery-password").flatMap { String(data:$0,encoding:.utf8) }
         guard let recovery else { throw LentaError.message(L10n.tr("Сначала задайте пароль восстановления полной копии.")) }
         archiveBusy = true
+        archiveStatus = ""
         defer { archiveBusy = false; simpleContentAuthorized = false; recordGoogleRecoveryState() }
         let backupProvider = try await cloudBackupProvider(provider)
         guard let transport = backupProvider as? any ArchiveCloudTransport else { throw HistoryError.invalidOperation }
@@ -3973,7 +3974,8 @@ import UniformTypeIdentifiers
         let file = directory.appendingPathComponent("history.lentabackup")
         let protected = try configuredProtectedConnection()
         if let protected { protectedSyncState = try await protected.synchronizeControls() }
-        let conversion = try syncEnrollment == .simple ? enrollmentContext?.account.recordedConversion() : nil
+        let enrollment = syncEnrollment
+        let conversion = try enrollment == .simple ? enrollmentContext?.account.recordedConversion() : nil
         let generation = auth.generation
         var index: ConvertedArchiveIndex?
         if let conversion, conversion.cutoff > 0, protected == nil {
@@ -3983,20 +3985,27 @@ import UniformTypeIdentifiers
         }
         guard auth.generation == generation else { throw CancellationError() }
         try await writeArchive(to: file, password: recovery, protected: protected,
-                               simpleConversion: conversion, index: index)
-        guard auth.generation == generation else { throw CancellationError() }
-        if syncEnrollment == .simple, let drive = provider as? GoogleDriveProvider {
-            try await checkDriveRoute(drive)
-            try await verifySimpleAccess(drive, account: accountSync(for: drive), conversion: conversion)
+                               simpleConversion: conversion, index: index, forDrive: true)
+        @MainActor func verifyUploadAccess() async throws {
+            try Task.checkCancellation()
+            guard auth.generation == generation, syncEnrollment == enrollment else { throw CancellationError() }
+            if enrollment == .simple {
+                guard let drive = provider as? GoogleDriveProvider else { throw HistoryError.invalidOperation }
+                try await checkDriveRoute(drive)
+                try await verifySimpleAccess(drive, account: accountSync(for: drive), conversion: conversion)
+            }
+            guard auth.generation == generation, syncEnrollment == enrollment else { throw CancellationError() }
+            guard canUseGoogleDrive, !syncing, !changingDriveLocation, !settingsCloudBusy else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
         }
-        guard canUseGoogleDrive, !syncing, !changingDriveLocation, !settingsCloudBusy else { throw LentaError.message(L10n.tr("Дождитесь завершения другой операции с хранилищем.")) }
+        try await verifyUploadAccess()
         if let protected {
             try await protected.backups().uploadArchive(file: file, deviceID: deviceID, deviceName: deviceName) {
                 self.archiveStatus = $0
             }
             archiveStatus = L10n.tr("Копия истории этого Mac сохранена на Google Drive.")
         } else {
-            try await ArchiveCloud.upload(file:file,deviceID:deviceID,deviceName:deviceName,to:transport) { self.archiveStatus = $0 }
+            try await ArchiveCloud.upload(file: file, deviceID: deviceID, deviceName: deviceName, to: transport,
+                                          verifyAccess: verifyUploadAccess) { self.archiveStatus = $0 }
         }
         lastArchiveBackup = Date(); UserDefaults.standard.set(lastArchiveBackup,forKey:"archive.backup.last")
     }
@@ -4032,7 +4041,7 @@ import UniformTypeIdentifiers
 
     private func writeArchive(to url: URL, password: String, protected: ProtectedCloudSync? = nil,
                               simpleConversion: SimpleAccountSync.Conversion? = nil,
-                              index: ConvertedArchiveIndex? = nil) async throws {
+                              index: ConvertedArchiveIndex? = nil, forDrive: Bool = false) async throws {
         // Keep the archive reservation across the entire operation, including
         // cloud account validation. Only the local queue may run while we drain
         // accepted edits before taking the immutable backup snapshot.
@@ -4066,7 +4075,9 @@ import UniformTypeIdentifiers
         do {
             try await PortableBackupFile.export(to:url,password:password,manifest:manifest,operations:operations)
             try await index?.remember(operations, in: secrets)
-            archiveStatus = L10n.tr("Полная резервная копия сохранена. Для восстановления потребуется её пароль.")
+            if !forDrive {
+                archiveStatus = L10n.tr("Полная резервная копия сохранена. Для восстановления потребуется её пароль.")
+            }
         } catch { archiveStatus = L10n.tr("Копия не создана: ") + error.localizedDescription; throw error }
     }
     func restoreArchive(from url: URL, password: String) async throws {

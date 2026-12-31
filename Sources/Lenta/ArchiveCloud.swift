@@ -78,7 +78,9 @@ struct CloudArchiveCopy: Identifiable {
         }
         return result.sorted { $0.index.createdAt > $1.index.createdAt }
     }
-    static func upload(file: URL, deviceID: String, deviceName: String, to transport: any ArchiveCloudTransport, progress: (String) -> Void = { _ in }) async throws {
+    static func upload(file: URL, deviceID: String, deviceName: String, to transport: any ArchiveCloudTransport,
+                       verifyAccess: @MainActor () async throws -> Void = {},
+                       progress: (String) -> Void = { _ in }) async throws {
         guard !deviceName.isEmpty, deviceName.count <= 80 else { throw HistoryError.invalidOperation }
         let prefix = devicePrefix(deviceID), stem = prefix + String(format:"%013lld",Int64(Date().timeIntervalSince1970*1000)) + "-" + UUID().uuidString
         let input = try FileHandle(forReadingFrom:file); defer { try? input.close() }
@@ -107,6 +109,10 @@ struct CloudArchiveCopy: Identifiable {
         }
         try Task.checkCancellation()
         let encoded = try JSONEncoder().encode(index)
+        // The policy or device roster can change while uploading and checking parts.
+        // A failed check must stop both publication and retention.
+        try await verifyAccess()
+        try Task.checkCancellation()
         try await transport.archiveWrite(name:name,bytes:encoded)
         let published = try await transport.archiveObjects(prefix:stem).filter { $0.name == name }
         guard published.count == 1, try await transport.archiveRead(published[0]) == encoded else { throw HistoryError.corruptRecord }
