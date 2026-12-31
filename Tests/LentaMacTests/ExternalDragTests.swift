@@ -160,6 +160,15 @@ final class ExternalDragTests: XCTestCase {
                     Thread.sleep(forTimeInterval: 0.2)
                 }
                 post(.leftMouseUp, target)
+                // A Control-modified release can leave the combined session
+                // reporting Control until the next real pointer movement.
+                // Restore physical flags without moving the pointer.
+                if mode.hasPrefix("reveal"), let location = CGEvent(source: nil)?.location {
+                    let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                        mouseCursorPosition: location, mouseButton: .left)
+                    event?.flags = CGEventSource.flagsState(.hidSystemState)
+                    event?.post(tap: .cgSessionEventTap)
+                }
                 print("LENTA_DRAG_STAGE synthetic-mouse-released"); fflush(stdout)
             }
             print("LENTA_DRAG_STAGE input-started"); fflush(stdout)
