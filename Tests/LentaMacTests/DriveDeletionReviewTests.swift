@@ -1,0 +1,204 @@
+import AppKit
+import XCTest
+import LentaCore
+@testable import Lenta
+
+// Companion to SimpleAccountSyncTests.swift. Use a fresh, isolated XCTest
+// profile and run serially because SimpleAccountHTTP.reply is process-wide.
+@MainActor final class DriveDeletionReviewTests: XCTestCase {
+    private func isolated(_ body: (URL) async throws -> Void) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = UserDefaults.standard
+        let saved = ["deviceName", "archive.backup.last", "panelPercent"].map { ($0, defaults.object(forKey: $0)) }
+        defaults.set("Synthetic Mac", forKey: "deviceName")
+        defer {
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            try? FileManager.default.removeItem(at: root)
+        }
+        try await body(root)
+    }
+
+    private func model(_ name: String, in root: URL, board: NSPasteboard) -> AppModel {
+        let model = AppModel(testDirectory: root.appendingPathComponent(name), pasteboard: board,
+                             deviceID: "test-" + name, updateChannelEnabled: false, testClipboardAccess: { false })
+        model.deviceName = name
+        model.setSharesSettings(false)
+        return model
+    }
+
+    private func insert(_ text: String, on model: AppModel) throws -> HistoryOperation {
+        let id = UUID()
+        let card = ClipContent(kind: .text, text: text, source: "Fixture", deviceName: model.deviceName,
+                               fingerprint: id.uuidString)
+        XCTAssertTrue(model.change(.insert(card), clip: id))
+        return try XCTUnwrap(model.replica.operations.values.first { $0.clipID == id })
+    }
+
+    func testConvertedArchiveIndexStaysLocalToTheAccountDeviceAndConversion() async throws {
+        try await isolated { root in
+            let store = try LocalSecretStore(directory: root)
+            let group = UUID()
+            func load(account: String = "fixture", device: String = "source", revision: UInt64 = 2,
+                      cutoff: UInt64 = 10) async throws -> ConvertedArchiveIndex {
+                try await ConvertedArchiveIndex.load(store: store, account: account, device: device,
+                    conversion: .init(group: group, revision: revision, cutoff: cutoff))
+            }
+            let index = try await load()
+            XCTAssertTrue(index.clips.isEmpty)
+            let card = UUID(), stamp = Stamp(counter: 11, device: "source")
+            let item = ClipContent(kind: .text, text: "Sample", source: "Fixture", deviceName: "Source",
+                                   fingerprint: card.uuidString)
+            try await index.remember([HistoryOperation(clipID: card, stamp: stamp, change: .insert(item)),
+                                      HistoryOperation(clipID: UUID(), stamp: stamp, change: .delete)], in: store)
+            let reloaded = try await load()
+            XCTAssertEqual(reloaded.clips, [card])
+            let otherAccount = try await load(account: "other")
+            let otherDevice = try await load(device: "other")
+            let newPolicy = try await load(revision: 3)
+            let laterCutoff = try await load(cutoff: 11)
+            for other in [otherAccount, otherDevice, newPolicy, laterCutoff] {
+                XCTAssertTrue(other.clips.isEmpty)
+            }
+            try store.set(Data("invalid".utf8), account: index.key)
+            do {
+                _ = try await load()
+                XCTFail("Do not silently discard the history of previous backups")
+            } catch is DecodingError {}
+        }
+    }
+
+    func testConvertedArchiveKeepsPurgesAfterJournalHasRemovedOrdinaryPayload() async throws {
+        try await checkConvertedArchive(synchronizeJournal: true)
+    }
+
+    func testConvertedArchiveKeepsPurgesWhenFirstBackupPredatesFirstJournalUpload() async throws {
+        try await checkConvertedArchive(synchronizeJournal: false)
+    }
+
+    private func checkConvertedArchive(synchronizeJournal: Bool) async throws {
+        try await isolated { root in
+            let fixture = SimpleAccountSyncTests.DriveFixture()
+            let prior = SimpleAccountHTTP.reply
+            SimpleAccountHTTP.reply = fixture.handle
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [SimpleAccountHTTP.self]
+            let session = URLSession(configuration: config)
+            let board = NSPasteboard.withUniqueName(), other = NSPasteboard.withUniqueName()
+            defer {
+                session.invalidateAndCancel()
+                SimpleAccountHTTP.reply = prior
+                board.releaseGlobally()
+                other.releaseGlobally()
+            }
+            let source = model("Source", in: root, board: board)
+            let restored = model("Restored", in: root, board: other)
+            defer { source.beginTermination(); restored.beginTermination() }
+            try source.auth.completeAccountAuthorization(GoogleTokens(accessToken: "fixture", refreshToken: "fixture",
+                expiresAt: Date().addingTimeInterval(3600)), accountID: "drive-deletion-fixture")
+            let drive = GoogleDriveProvider(auth: source.auth, session: session, tokenOverride: { "fixture" })
+            source.provider = drive
+            let reader = try drive.simpleContentProvider { true }
+            await source.createOptionalProtection()
+            XCTAssertEqual(source.syncEnrollment, .protectedGroup, source.error ?? "")
+            let protectedCard = try insert("Before conversion", on: source)
+            await source.synchronize()
+            await source.convertProtectedSyncToSimple()
+            XCTAssertEqual(source.syncEnrollment, .simple, source.error ?? "")
+
+            let ordinary = try insert("To be erased", on: source)
+            let kept = try insert("Control", on: source)
+            let ordinaryName = "lenta-simple-data-" + OperationCodec.filename(ordinary.id)
+            if synchronizeJournal { await source.synchronize() }
+            XCTAssertEqual(fixture.names.contains(ordinaryName), synchronizeJournal)
+            let password = "Synthetic backup password"
+            try await source.saveArchiveToDrive(password: password)
+            let firstCopies = try await source.listCloudArchives()
+            XCTAssertEqual(firstCopies.count, 1)
+            let first = try XCTUnwrap(firstCopies.first)
+            let old = root.appendingPathComponent("old.lentabackup")
+            try await ArchiveCloud.download(first, to: old, from: reader)
+
+            // Both markers are newer than the cutoff. Only one belongs in
+            // this ordinary backup. The old protected ID must stay private.
+            source.eraseStorageSelection([ordinary.clipID, protectedCard.clipID])
+            await source.waitForPendingEdits()
+            XCTAssertTrue(source.replica.purgedOperationIDs.contains(ordinary.id))
+            XCTAssertTrue(source.replica.purgedOperationIDs.contains(protectedCard.id))
+            if synchronizeJournal { await source.synchronize() }
+            XCTAssertFalse(source.syncFailed, source.error ?? "")
+            XCTAssertFalse(fixture.names.contains(ordinaryName))
+            try await source.saveArchiveToDrive(password: password)
+            let all = try await source.listCloudArchives()
+            let newest = try XCTUnwrap(all.first { $0.id != first.id })
+            let fresh = root.appendingPathComponent("fresh.lentabackup")
+            try await ArchiveCloud.download(newest, to: fresh, from: reader)
+
+            let header = try StreamingArchive.header(at: fresh)
+            let cipher = try PortableBackupFile.key(password: password, header: header)
+            var records = [HistoryOperation]()
+            _ = try StreamingArchive.read(from: fresh, expectedHeader: header, cipher: cipher) { records.append($0) }
+            XCTAssertFalse(records.contains { $0.clipID == protectedCard.clipID })
+            XCTAssertTrue(records.contains { $0.id == kept.id })
+            XCTAssertTrue(records.contains { op in
+                guard op.clipID == ordinary.clipID, case .purge(let ids) = op.change else { return false }
+                return ids.contains(ordinary.id)
+            }, "Merging a stale archive requires the original purge list")
+            XCTAssertFalse(records.contains { $0.id == ordinary.id })
+
+            try await restored.restoreArchive(from: old, password: password)
+            XCTAssertEqual(Set(restored.replica.visible.map(\.id)), [ordinary.clipID, kept.clipID])
+            try await restored.restoreArchive(from: fresh, password: password)
+            XCTAssertEqual(restored.replica.visible.map(\.id), [kept.clipID])
+            XCTAssertTrue(restored.replica.purgedOperationIDs.contains(ordinary.id))
+            XCTAssertNil(restored.replica.operations[ordinary.id])
+            XCTAssertNil(restored.replica.clips[protectedCard.clipID])
+            try await restored.restoreArchive(from: old, password: password)
+            XCTAssertEqual(restored.replica.visible.map(\.id), [kept.clipID])
+            XCTAssertNil(restored.replica.operations[ordinary.id])
+        }
+    }
+
+    func testPeerDeletionInvalidatesWarmSearchAndQueueAndSuppressesOfflineTitle() async throws {
+        try await isolated { root in
+            let a = NSPasteboard.withUniqueName(), b = NSPasteboard.withUniqueName()
+            defer { a.releaseGlobally(); b.releaseGlobally() }
+            let owner = model("Owner", in: root, board: a), peer = model("Peer", in: root, board: b)
+            defer { owner.beginTermination(); peer.beginTermination() }
+            let cloud = AccountCloud()
+            for model in [owner, peer] { model.provider = cloud; model.auth.connected = true }
+            let first = try insert("ticket 101", on: owner), second = try insert("ticket 102", on: owner)
+            for _ in 0..<3 { await owner.synchronize(); await peer.synchronize() }
+            XCTAssertEqual(peer.replica.visible.count, 2)
+            owner.query = "ticket"
+            XCTAssertEqual(owner.clips.count, 2)
+            owner.markAll()
+            owner.startMarkedSequence()
+            let entry = try XCTUnwrap(owner.prepareNextSequenceEntry())
+            let removed = entry.clipID, kept = removed == first.clipID ? second.clipID : first.clipID
+            let version = a.changeCount
+            peer.requestChange(.delete, clip: removed)
+            await peer.waitForPendingEdits()
+            await peer.synchronize()
+            XCTAssertFalse(peer.syncFailed, peer.error ?? "")
+            XCTAssertTrue(owner.change(.title("offline title"), clip: removed))
+            let title = try XCTUnwrap(owner.replica.operations.values.first { $0.change == .title("offline title") })
+            XCTAssertEqual(owner.library.visible.count, 2)
+            XCTAssertEqual(owner.clips.count, 2)
+            await owner.synchronize()
+            XCTAssertFalse(owner.syncFailed, owner.error ?? "")
+            XCTAssertEqual(owner.library.visible.map(\.id), [kept])
+            XCTAssertEqual(owner.clips.map(\.id), [kept])
+            XCTAssertEqual(owner.sequenceRemaining, 1)
+            XCTAssertEqual(owner.nextMarkedCardID, kept)
+            owner.finishSequenceEntry(entry.id)
+            XCTAssertEqual(owner.prepareNextSequenceEntry()?.clipID, kept)
+            XCTAssertEqual(a.changeCount, version)
+            XCTAssertNil(owner.replica.operations[title.id])
+            XCTAssertNil(cloud.objects[OperationCodec.filename(title.id)])
+            await owner.synchronize()
+            XCTAssertNil(cloud.objects[OperationCodec.filename(title.id)])
+            XCTAssertEqual(owner.clips.map(\.id), [kept])
+        }
+    }
+}

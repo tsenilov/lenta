@@ -3407,7 +3407,8 @@ import UniformTypeIdentifiers
         }
     }
 
-    private func simpleHistoryFilter(_ session: HistorySession, conversion: SimpleAccountSync.Conversion?) throws
+    private func simpleHistoryFilter(_ session: HistorySession, conversion: SimpleAccountSync.Conversion?,
+                                     archivedClips: Set<UUID> = []) throws
         -> (HistoryOperation, Set<UUID>) -> Bool {
         let author = session.replica.device
         let excluded = try ProtectedCloudSync.restoredHistory(in: secrets)
@@ -3418,6 +3419,14 @@ import UniformTypeIdentifiers
             guard operation.stamp.device == author, operation.stamp.counter > cutoff, !excluded.contains(operation.id)
             else { return false }
             if cutoff == 0 { return true }
+            // Only archive snapshots pass this evidence. Keep every batch of
+            // an already archived ordinary card without relaxing live sync.
+            if archivedClips.contains(operation.clipID) {
+                switch operation.change {
+                case .delete, .purge: return true
+                default: break
+                }
+            }
             if case .purge(let ids) = operation.change { return ids.contains(where: ordinaryIDs.contains) }
             guard let content = session.replica.clips[operation.clipID]?.content else { return false }
             if content.stamp.device == author && content.stamp.counter > cutoff { return true }
@@ -3965,7 +3974,17 @@ import UniformTypeIdentifiers
         let protected = try configuredProtectedConnection()
         if let protected { protectedSyncState = try await protected.synchronizeControls() }
         let conversion = try syncEnrollment == .simple ? enrollmentContext?.account.recordedConversion() : nil
-        try await writeArchive(to: file, password: recovery, protected: protected, simpleConversion: conversion)
+        let generation = auth.generation
+        var index: ConvertedArchiveIndex?
+        if let conversion, conversion.cutoff > 0, protected == nil {
+            guard let account = auth.revisionScope else { throw HistoryError.invalidOperation }
+            index = try await ConvertedArchiveIndex.load(store: secrets, account: account, device: deviceID,
+                                                         conversion: conversion)
+        }
+        guard auth.generation == generation else { throw CancellationError() }
+        try await writeArchive(to: file, password: recovery, protected: protected,
+                               simpleConversion: conversion, index: index)
+        guard auth.generation == generation else { throw CancellationError() }
         if syncEnrollment == .simple, let drive = provider as? GoogleDriveProvider {
             try await checkDriveRoute(drive)
             try await verifySimpleAccess(drive, account: accountSync(for: drive), conversion: conversion)
@@ -4012,7 +4031,8 @@ import UniformTypeIdentifiers
     }
 
     private func writeArchive(to url: URL, password: String, protected: ProtectedCloudSync? = nil,
-                              simpleConversion: SimpleAccountSync.Conversion? = nil) async throws {
+                              simpleConversion: SimpleAccountSync.Conversion? = nil,
+                              index: ConvertedArchiveIndex? = nil) async throws {
         // Keep the archive reservation across the entire operation, including
         // cloud account validation. Only the local queue may run while we drain
         // accepted edits before taking the immutable backup snapshot.
@@ -4031,8 +4051,8 @@ import UniformTypeIdentifiers
                                        settings: try protected.settingsProjection(model: self).data(),
                                        devices: try JSONEncoder().encode([SyncDevice(id: deviceID, name: deviceName)]))
         } else if let simpleConversion {
-            guard let session else { throw HistoryError.invalidOperation }
-            let eligible = try simpleHistoryFilter(session, conversion: simpleConversion)
+            guard let session, simpleConversion.cutoff == 0 || index != nil else { throw HistoryError.invalidOperation }
+            let eligible = try simpleHistoryFilter(session, conversion: simpleConversion, archivedClips: index?.clips ?? [])
             let catalog = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
             operations = session.replica.operations.values.filter { eligible($0, []) && session.permitsPublication($0) }
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
@@ -4045,6 +4065,7 @@ import UniformTypeIdentifiers
         }
         do {
             try await PortableBackupFile.export(to:url,password:password,manifest:manifest,operations:operations)
+            try await index?.remember(operations, in: secrets)
             archiveStatus = L10n.tr("Полная резервная копия сохранена. Для восстановления потребуется её пароль.")
         } catch { archiveStatus = L10n.tr("Копия не создана: ") + error.localizedDescription; throw error }
     }
