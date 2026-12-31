@@ -116,6 +116,44 @@ final class DictationDestinationTests: XCTestCase {
         XCTAssertEqual(reads, 2)
     }
 
+    func testFinalCorrectionCanSpanOneUnambiguousBreak() {
+        let map = DictationDestination.crossingRange
+        let text = "До [Мир!\nУтро] После"
+        let range = map(.init(location: 4, length: 9), text)
+        XCTAssertEqual(range?.location, 4)
+        XCTAssertEqual(range?.length, 8)
+        XCTAssertNil(map(.init(location: 4, length: 5), text))
+        XCTAssertNil(map(.init(location: 8, length: 5), text))
+        XCTAssertNil(map(.init(location: 4, length: 9), text + "\n"))
+        XCTAssertNil(map(.init(location: 4, length: .max), text))
+    }
+
+    func testChromiumParagraphMappingNeedsBothCoordinates() throws {
+        let map = DictationDestination.paragraphRange
+        let text = "До 🦊!\nЕщё 🌙"
+        let first = "До 🦊!".utf16.count
+        let offset = "Ещё 🌙".utf16.count
+        let end = CFRange(location: first + offset, length: 0)
+        let local = CFRange(location: offset, length: 0)
+        XCTAssertEqual(map(text, end, local)?.location, text.utf16.count)
+        XCTAssertNil(map(text, end, .init(location: offset - 1, length: 0)))
+        XCTAssertNil(map(text, .init(location: end.location - 1, length: 0),
+                         .init(location: offset - 1, length: 0)))
+        XCTAssertNil(map(text + "\n", end, local))
+        XCTAssertNil(map(text, end, .init(location: offset, length: 1)))
+        XCTAssertEqual(DictationDestination.richPreview("До!\n"), "До")
+        XCTAssertEqual(DictationDestination.richPreview("До!\nЯ"), "До")
+        XCTAssertEqual(DictationDestination.richPreview("До!\nЗдесь"), "До!\nЗдесь")
+        let initial = try XCTUnwrap(DictationDestination.DraftContext(value: text,
+                                       caret: .init(location: 0, length: 0)))
+        XCTAssertFalse(initial.beganOnSingleLine)
+        let empty = try XCTUnwrap(DictationDestination.DraftContext(value: "",
+                                     caret: .init(location: 0, length: 0)))
+        let edit = try XCTUnwrap(DictationDestination.DraftEdit(context: empty, previous: text,
+                                    text: text + " ещё", value: text, web: true))
+        XCTAssertTrue(edit.context.beganOnSingleLine)
+    }
+
     func testLiveWebBreakNeedsPrintableTextBeforeTheBreak() {
         let preview = DictationDestination.multilineWebPreview
         let first = "Привет, мир"

@@ -29,9 +29,12 @@ struct DictationFormatting {
     private static let commandPredecessors: [String: Set<String>] = [
         "это": ["проверь", "проверьте", "сделай", "сделайте", "запиши", "запомни", "прочитай",
                 "отправь", "отправьте", "оставь", "оставьте", "сохрани", "сохраните"],
-        "здесь": ["я", "мы", "они", "ты", "вы", "он", "она", "буду", "остановись", "меня", "нас"],
+        "здесь": ["я", "мы", "они", "ты", "вы", "он", "она", "буду", "остановись"],
         "this": ["check", "try", "do", "read", "save", "send", "leave"],
         "that": ["check", "try", "do", "read", "save", "send", "leave"]
+    ]
+    private static let hereImperatives: Set<String> = [
+        "жди", "ждите", "подожди", "подождите", "встреть", "встретьте", "оставь", "оставьте"
     ]
     private static let periodModifiers: Set<String> = [
         "time", "trial", "grace", "long", "short", "first", "second", "last"
@@ -46,6 +49,7 @@ struct DictationFormatting {
     private var pending: [(word: DictationWord, key: String)] = []
     private var output = ""
     private var previous = ""
+    private var previousIsImperativeObject = false
     private var literalContext = false
     private var capitalizeNext = false
 
@@ -162,16 +166,22 @@ struct DictationFormatting {
             output += command
             capitalizeNext = [".", "!", "?", "\n", "\n\n"].contains(command)
             previous = ""
+            previousIsImperativeObject = false
             literalContext = false
             pending.removeFirst(count)
         } else {
             var word = pending.removeFirst().word
             // “Где вопросительный знак” names it. “Ты где” ends a question.
             let endsQuestion = first == "где" && (previous == "ты" || previous == "вы")
+            // “Жди меня здесь” can end a request. “У меня здесь” introduces a noun.
+            let endsRequest = first == "здесь" && previousIsImperativeObject
+            let followsPunctuation = output.last.map { ".,!?;:…".contains($0) } == true
             literalContext = (Self.literalBefore.contains(first) && !endsQuestion) ||
                 (Self.commandPredecessors[first].map { predecessors in
-                    !predecessors.contains(previous) || output.last.map { ".,!?;:…".contains($0) } == true
+                    followsPunctuation || (!endsRequest && !predecessors.contains(previous))
                 } ?? false)
+            previousIsImperativeObject = (first == "меня" || first == "нас") &&
+                Self.hereImperatives.contains(previous) && !followsPunctuation
             if capitalizeNext, let initial = word.text.first, initial.isLowercase,
                !word.text.dropFirst().contains(where: { $0.isUppercase }) {
                 word = DictationWord(text: initial.uppercased() + String(word.text.dropFirst()), join: word.join)

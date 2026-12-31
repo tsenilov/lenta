@@ -144,6 +144,46 @@ final class MouseSmoothEventTests: XCTestCase {
         XCTAssertEqual(mouse.inputSnapshotBuilds, 3)
     }
 
+    @MainActor func testSessionUsesTapDefaultOnlyWhenItMatchesTheEffectiveProfile() throws {
+        let name = "Lenta.MouseInherited.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let mouse = MouseScrollController(defaults: defaults)
+        let own = NSRunningApplication.current
+        guard let helper = NSWorkspace.shared.runningApplications.first(where: {
+            $0 != own && $0.processIdentifier > 0 && !$0.isTerminated && $0.bundleIdentifier?.isEmpty == false
+        }), let bundle = helper.bundleIdentifier else { throw XCTSkip("Needs another bundled process") }
+        let pid = helper.processIdentifier
+        func snapshot() -> WheelInputTap.Options {
+            let options = mouse.inputOptions(target: nil, healthCheck: true,
+                                             frontPID: own.processIdentifier, applications: [own, helper])
+            XCTAssertEqual(options.running, [pid])
+            XCTAssertEqual(options.applications[pid], helper)
+            XCTAssertEqual(options.profile(for: pid), mouse.effectiveWheelProfile(for: bundle))
+            return options
+        }
+
+        mouse.speed = 2
+        XCTAssertTrue(snapshot().profiles.isEmpty)
+        mouse.excludedApps = bundle.uppercased()
+        let excluded = snapshot()
+        XCTAssertEqual(excluded.excluded, [pid])
+        XCTAssertTrue(excluded.profiles.isEmpty)
+        mouse.excludedApps = ""
+        mouse.acceleratesSeries = true
+        XCTAssertTrue(snapshot().profile(for: pid).acceleratesSeries)
+        mouse.temporarilyPrecise = true
+        XCTAssertFalse(snapshot().profile(for: pid).smooth)
+        mouse.temporarilyPrecise = false
+        mouse.acceleratesSeries = false
+        for profile in ApplicationWheelProfile.allCases {
+            mouse.applicationProfiles = [bundle: profile]
+            XCTAssertTrue(snapshot().excluded.isEmpty)
+        }
+        mouse.applicationProfiles = [:]
+        XCTAssertTrue(snapshot().profiles.isEmpty)
+    }
+
     func testIsolatedStepAt60HzWithAndWithoutSynchronousFirstPixel() {
         for (distance, duration, legacy, scoped, single) in [
             (90.72, 4.35, [73, 23], [73, 24], 91),

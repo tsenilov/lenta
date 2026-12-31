@@ -170,6 +170,15 @@ final class DictationLongTests: XCTestCase {
         XCTAssertEqual(render("I remember that period well", "en"), "I remember that period well")
     }
 
+    func testHereAfterPronounRequiresAnImperativeForVoiceCommands() {
+        for phrase in ["У нас здесь точка А", "У меня здесь новая строка в таблице",
+                       "Для нас здесь новый абзац", "Жди. Меня здесь точка А"] {
+            XCTAssertEqual(render(phrase, "ru"), phrase)
+        }
+        XCTAssertEqual(render("Ждите нас здесь новая строка далее", "ru"), "Ждите нас здесь\nДалее")
+        XCTAssertEqual(render("Встреть меня здесь запятая пожалуйста", "ru"), "Встреть меня здесь, пожалуйста")
+    }
+
     func testCommandsAfterPronounsAndChainedBreaks() {
         XCTAssertEqual(render("Проверь это точка новая строка открой отчёт", "ru"), "Проверь это.\nОткрой отчёт")
         XCTAssertEqual(render("Проверь это новая строка дальше", "ru"), "Проверь это\nДальше")

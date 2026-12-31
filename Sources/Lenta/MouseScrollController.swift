@@ -334,16 +334,29 @@ import LentaCore
             if excludesWheel(for: target.bundleID) { options.excluded.insert(target.pid) }
             options.profiles[target.pid] = effectiveWheelProfile(for: target.bundleID)
         } else {
+            let hasExclusions = !excludedBundleIDs.isEmpty
+            let hasOverrides = !applicationProfiles.isEmpty
+            // Before adding any entries, profile(for:) returns the tap's default.
+            // Acceleration and temporary precision may require an explicit profile.
+            let inherited = effectiveWheelProfile(for: nil)
+            let needsExplicitProfile = inherited != options.profile(for: ownPID)
             pids.reserveCapacity(applications.count)
+            options.applications.reserveCapacity(applications.count)
+            options.running.reserveCapacity(applications.count)
+            if hasOverrides || needsExplicitProfile { options.profiles.reserveCapacity(applications.count) }
             for app in applications {
                 let pid = app.processIdentifier
                 pids.append(pid)
                 guard pid > 0, pid != ownPID, !app.isTerminated else { continue }
                 options.applications[pid] = app
                 options.running.insert(pid)
-                let bundle = app.bundleIdentifier
-                if excludesWheel(for: bundle) { options.excluded.insert(pid) }
-                options.profiles[pid] = effectiveWheelProfile(for: bundle)
+                let bundle = hasExclusions || hasOverrides ? app.bundleIdentifier : nil
+                if hasExclusions, excludesWheel(for: bundle) { options.excluded.insert(pid) }
+                if hasOverrides {
+                    options.profiles[pid] = effectiveWheelProfile(for: bundle)
+                } else if needsExplicitProfile {
+                    options.profiles[pid] = inherited
+                }
             }
         }
         inputSnapshotBuilds += 1

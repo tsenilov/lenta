@@ -259,6 +259,107 @@ struct DictationDestination {
         return AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &count) == .success && count == 0
     }
 
+    // Chromium omits the paragraph separator in AXSelectedTextRange.
+    // Only project a position when both the focused paragraph and the
+    // global range independently agree on the same UTF-16 offset.
+    static func paragraphRange(_ value: String, raw: CFRange, local: CFRange) -> CFRange? {
+        let lines = value.split(separator: "\n", omittingEmptySubsequences: false)
+        guard lines.count == 2, local.location >= 0, local.length >= 0,
+              local.location <= lines[1].utf16.count, local.length <= lines[1].utf16.count - local.location,
+              raw.location == lines[0].utf16.count + local.location, raw.length == local.length else { return nil }
+        let range = CFRange(location: raw.location + 1, length: raw.length)
+        guard let bounds = Range(NSRange(location: range.location, length: range.length), in: value),
+              bounds.lowerBound.samePosition(in: value) != nil, bounds.upperBound.samePosition(in: value) != nil,
+              bounds.lowerBound.utf16Offset(in: value) == range.location,
+              bounds.upperBound.utf16Offset(in: value) == range.location + range.length else { return nil }
+        return range
+    }
+
+    private func paragraphGroups(_ count: Int) -> [AXUIElement]? {
+        var n: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success,
+              n == count, let groups = read(kAXChildrenAttribute) as? [AXUIElement], groups.count == count,
+              groups.allSatisfy({ Self.read($0, kAXRoleAttribute) as? String == kAXGroupRole }) else { return nil }
+        return groups
+    }
+
+    private func singleParagraph(_ previous: String) -> Bool {
+        guard multilineWebEditor, !previous.isEmpty, let context, let groups = paragraphGroups(1),
+              let value = draftValue(), !value.contains("\n"), context.matches(previous, value: value),
+              let range = Self.selection(of: groups[0]), context.owns(previous, value: value, caret: range),
+              Self.read(groups[0], kAXSelectedTextAttribute) as? String == "" else { return false }
+        return true
+    }
+
+    // A final correction may span the paragraph boundary. Chromium
+    // excludes its separator from both the selected range and fragment.
+    // Accept that encoding only inside the exact guarded replacement.
+    static func crossingRange(_ logical: CFRange, value: String) -> CFRange? {
+        guard logical.location >= 0, logical.length > 1, logical.location <= value.utf16.count,
+              logical.length <= value.utf16.count - logical.location,
+              let line = value.firstIndex(of: "\n"), line == value.lastIndex(of: "\n"),
+              let indices = Range(NSRange(location: logical.location, length: logical.length), in: value),
+              indices.lowerBound < line, indices.upperBound > value.index(after: line) else { return nil }
+        return CFRange(location: logical.location, length: logical.length - 1)
+    }
+
+    private func selectedDraft(_ range: CFRange) -> String? {
+        if let selectedText, selectedText.contains("\n"), let context,
+           let value = draftValue(), context.matches(selectedText, value: value),
+           let physical = Self.crossingRange(range, value: value), paragraphGroups(2) != nil,
+           let raw = Self.selection(of: field), raw.location == physical.location, raw.length == physical.length,
+           let fragment = Self.selectedFragment(field, range: physical),
+           fragment.utf16.elementsEqual(selectedText.filter { $0 != "\n" }.utf16) {
+            return selectedText
+        }
+        return Self.selectedFragment(field, range: range)
+    }
+
+    private func projected(_ raw: CFRange, in value: String) -> CFRange? {
+        guard multilineWebEditor, context?.beganOnSingleLine == true, value.contains("\n") else { return raw }
+        var n: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success else { return nil }
+        if n == 0 { return raw }
+        guard let groups = paragraphGroups(2), let local = Self.selection(of: groups[1]),
+              let selected = Self.read(groups[1], kAXSelectedTextAttribute) as? String,
+              selected.utf16.count == local.length else { return nil }
+        if raw.length > 0, let selectedText, selectedText.contains("\n"),
+           let physical = Self.crossingRange(initialSelection, value: value),
+           physical.location == raw.location, physical.length == raw.length,
+           selected.utf16.elementsEqual(selectedText.filter { $0 != "\n" }.utf16) {
+            return initialSelection
+        }
+        if raw.length == 0 {
+            var unused: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(groups[0], kAXSelectedTextAttribute as CFString,
+                                                 &unused) == .noValue else { return nil }
+        }
+        return Self.paragraphRange(value, raw: raw, local: local)
+    }
+
+    private func logicalSelection() -> CFRange? {
+        guard let raw = Self.selection(of: field) else { return nil }
+        guard multilineWebEditor, context?.beganOnSingleLine == true else { return raw }
+        guard let value = draftValue() else { return nil }
+        return projected(raw, in: value)
+    }
+
+    private func physicalRange(_ logical: CFRange) -> CFRange? {
+        guard multilineWebEditor, context?.beganOnSingleLine == true else { return logical }
+        guard let value = draftValue() else { return nil }
+        guard value.contains("\n") else { return logical }
+        var n: CFIndex = 0
+        guard AXUIElementGetAttributeValueCount(field, kAXChildrenAttribute as CFString, &n) == .success else { return nil }
+        if n == 0 { return logical }
+        guard n == 2 else { return nil }
+        if let cross = Self.crossingRange(logical, value: value) { return cross }
+        guard logical.location > 0 else { return nil }
+        let raw = CFRange(location: logical.location - 1, length: logical.length)
+        let first = value.prefix { $0 != "\n" }.utf16.count
+        let local = CFRange(location: raw.location - first, length: raw.length)
+        return Self.paragraphRange(value, raw: raw, local: local) == nil ? nil : raw
+    }
+
     static func webDraft(_ text: String, confirmed: String, flatStorage: () -> Bool) -> String {
         let candidate = multilineWebPreview(text, confirmed: confirmed)
         if candidate.utf8.contains(10), !confirmed.utf8.contains(10), !flatStorage() {
@@ -270,7 +371,20 @@ struct DictationDestination {
     func previewText(_ text: String, confirmed: String = "") -> String {
         guard webEditor else { return text }
         guard multilineWebEditor else { return Self.webPreview(text) }
-        return Self.webDraft(text, confirmed: confirmed) { hasFlatTextStorage(confirmed: confirmed) }
+        let candidate = Self.multilineWebPreview(text, confirmed: confirmed)
+        guard candidate.contains("\n"), !confirmed.contains("\n") else { return candidate }
+        if hasFlatTextStorage(confirmed: confirmed) { return candidate }
+        guard singleParagraph(confirmed) else { return Self.webPreview(candidate) }
+        return Self.richPreview(candidate)
+    }
+
+    static func richPreview(_ candidate: String) -> String {
+        guard let line = candidate.firstIndex(of: "\n") else { return candidate }
+        let tail = candidate[candidate.index(after: line)...]
+        if tail.count >= 2, !tail.contains("\n"), tail.last?.isLetter == true { return candidate }
+        var head = candidate[..<line]
+        while let last = head.last, ".,!?;:… ".contains(last) { head.removeLast() }
+        return String(head)
     }
 
     // Single-line web inputs cannot accept LF. Resolve the visible form
@@ -331,9 +445,9 @@ struct DictationDestination {
     private func unchanged(_ range: CFRange) -> Bool {
         guard stillFocused else { return false }
         if let context, !context.matches(selectedText ?? "", value: draftValue()) { return false }
-        guard let now = Self.selection(of: field),
+        guard let now = logicalSelection(),
               now.location == range.location, now.length == range.length else { return false }
-        return Self.sameSelection(range, now, before: selectedText, after: Self.selectedFragment(field, range: now))
+        return Self.sameSelection(range, now, before: selectedText, after: selectedDraft(now))
     }
 
     // A single Unicode event pair targets only this process. No clipboard,
@@ -428,7 +542,8 @@ struct DictationDestination {
               fields[0] as? String == kAXTextAreaRole, let value = fields[1] as? String,
               let caret = Self.selectedRange(fields[2] as AnyObject) else { return nil }
         guard let normalized = Self.draftValue(value, webEditor: true) else { return nil }
-        return (normalized, caret)
+        guard let logical = projected(caret, in: normalized) else { return nil }
+        return (normalized, logical)
     }
 
     @MainActor private func insert(_ text: String, inline: Bool, liveWebLine: Bool = false,
@@ -452,21 +567,41 @@ struct DictationDestination {
         guard sessionActive(), (webEditor && inline) || unchanged(range) else { return false }
         let multiline = webEditor && text.utf8.contains(10)
         let wasPresent = inline || (multiline && context != nil) ? nil : matches(text, start: range.location)
-        return await Self.deliverOnce(multilineWebCommit: multiline, sessionActive: sessionActive, send: {
+        var adjusted = false
+        // A paragraph and its child are updated in separate AX transactions.
+        // Leave one frame before observing the result of a rich append.
+        let settle = liveWebLine && paragraphGroups(multiline ? 1 : 2) != nil
+        return await Self.deliverOnce(multilineWebCommit: multiline, settleParagraph: settle, sessionActive: sessionActive, send: {
             return webEditor ? sendWebText(text, at: range, sessionActive: sessionActive)
                 : sendNativeText(text, at: range, inline: inline, sessionActive: sessionActive)
         }, confirm: {
             guard stillFocused else { return nil }
             if liveWebLine {
                 guard let snapshot = liveWebSnapshot() else { return nil }
-                return context?.confirmsWebAppend(text, value: snapshot.value, caret: snapshot.caret)
+                if let status = context?.confirmsWebAppend(text, value: snapshot.value, caret: snapshot.caret) {
+                    return status
+                }
+                // A Chromium paragraph insert can leave the caret before
+                // the final letter. Never re-send, select text or post keys.
+                let end = range.location + text.utf16.count
+                guard multiline, !adjusted, let context, context.matches(text, value: snapshot.value),
+                      snapshot.caret.length == 0, snapshot.caret.location == end - 1,
+                      text.last?.isLetter == true, paragraphGroups(2) != nil,
+                      var physical = physicalRange(CFRange(location: end, length: 0)),
+                      let position = AXValueCreate(.cfRange, &physical),
+                      let check = liveWebSnapshot(), check.value.utf16.elementsEqual(snapshot.value.utf16),
+                      check.caret.location == end - 1, check.caret.length == 0,
+                      stillFocused, !Self.modifiersHeld, sessionActive() else { return nil }
+                adjusted = true
+                let result = AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, position)
+                return result == .success ? false : nil
             }
             // The final multiline commit will never be replaced. Chromium's
             // caret may exclude line breaks, so verify the entire field instead.
             if multiline, let context {
                 return context.confirmsWebCommit(text, value: draftValue())
             }
-            if inline { return context?.owns(text, value: draftValue(), caret: Self.selection(of: field)) }
+            if inline { return context?.owns(text, value: draftValue(), caret: logicalSelection()) }
             let now = matches(text, start: range.location)
             let caret = now == true && wasPresent != false ? Self.selection(of: field) : nil
             return Self.confirmed(before: wasPresent, after: now, caret: caret,
@@ -475,7 +610,7 @@ struct DictationDestination {
     }
 
     @MainActor static func deliverOnce(
-        multilineWebCommit: Bool = false,
+        multilineWebCommit: Bool = false, settleParagraph: Bool = false,
         now: () -> ContinuousClock.Instant = { .now },
         sleep: @MainActor (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) },
         sessionActive: @MainActor () -> Bool, send: () -> Bool, confirm: () -> Bool?
@@ -487,6 +622,7 @@ struct DictationDestination {
         let deadline = start.advanced(by: .milliseconds(multilineWebCommit ? 1_000 : 600))
         let offsets = multilineWebCommit ? [0, 35, 110, 245, 495, 700, 925] : [0, 35, 110, 245, 495]
         for offset in offsets {
+            if settleParagraph && offset == 0 { continue }
             if offset > 0 {
                 do { try await sleep(start.advanced(by: .milliseconds(offset))) }
                 catch { return false }
@@ -505,13 +641,15 @@ extension DictationDestination {
     struct DraftContext {
         let start: Int
         let originalLength: Int
+        let beganOnSingleLine: Bool
         private let digest: SHA256.Digest
 
-        init?(value: String?, caret: CFRange) {
+        init?(value: String?, caret: CFRange, beganOnSingleLine: Bool? = nil) {
             guard let value, caret.length == 0, value.utf16.count <= 65_536,
                   DictationDestination.replacing(caret, in: value, with: "") != nil else { return nil }
             start = caret.location
             originalLength = value.utf16.count
+            self.beganOnSingleLine = beganOnSingleLine ?? !value.contains("\n")
             digest = SHA256.hash(data: Data(value.utf8))
         }
 
@@ -617,7 +755,8 @@ extension DictationDestination {
                 let offset = context.start + previous[..<old].utf16.count
                 let range = CFRange(location: offset, length: tail.utf16.count)
                 guard let base = replacing(range, in: value, with: "", expectedSelection: tail),
-                      let shifted = DraftContext(value: base, caret: CFRange(location: offset, length: 0)),
+                      let shifted = DraftContext(value: base, caret: CFRange(location: offset, length: 0),
+                                                 beganOnSingleLine: context.beganOnSingleLine),
                       shifted.canReplace(tail, with: replacement, in: value) else {
                     // Removing the tail may join graphemes across the caret.
                     self.context = context
@@ -648,7 +787,7 @@ extension DictationDestination {
 
     private func ownsDraft(_ draft: String) -> Bool {
         guard let context, stillFocused else { return false }
-        return context.owns(draft, value: draftValue(), caret: Self.selection(of: field))
+        return context.owns(draft, value: draftValue(), caret: logicalSelection())
     }
 
     func canPreviewInline() -> Bool {
@@ -663,8 +802,8 @@ extension DictationDestination {
 
     @MainActor private func selectDraft(_ draft: String, sessionActive: @MainActor () -> Bool) -> Self? {
         guard let context else { return nil }
-        var range = context.range(for: draft)
-        guard !draft.isEmpty, let selection = AXValueCreate(.cfRange, &range),
+        let range = context.range(for: draft)
+        guard var physical = physicalRange(range), !draft.isEmpty, let selection = AXValueCreate(.cfRange, &physical),
               ownsDraft(draft), sessionActive() else { return nil }
         let result = AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, selection)
         // A timed-out selection request may still take effect. On the web
@@ -756,7 +895,7 @@ extension DictationDestination {
             if !allowSelection && !edit.removed.isEmpty { return .skippedForSelection }
             let liveWebLine = webEditor && !allowSelection && text.utf8.contains(10)
             if liveWebLine && edit.inserted.utf8.contains(10) &&
-                (edit.inserted.contains("\n\n") || !hasFlatTextStorage(confirmed: previous)) {
+                (edit.inserted.contains("\n\n") || (!hasFlatTextStorage(confirmed: previous) && !singleParagraph(previous))) {
                 return .skippedForSelection
             }
             if liveWebLine, let refusal = edit.liveWebRefusal(snapshot: liveWebSnapshot()) {
@@ -782,10 +921,10 @@ extension DictationDestination {
                                                  multilineWebCommit: edit.inserted.utf8.contains(10),
                                                  sessionActive: sessionActive, observe: {
                 guard target.stillFocused, context.matches(previous, value: draftValue()),
-                      let range = Self.selection(of: field) else { return nil }
+                      let range = target.logicalSelection() else { return nil }
                 let expected = target.initialSelection
                 let exact = range.location == expected.location && range.length == expected.length
-                let fragment = exact ? target.read(kAXSelectedTextAttribute) as? String : nil
+                let fragment = exact ? target.selectedDraft(range) : nil
                 return DraftSelection(range: range, fragment: fragment)
             }, insert: {
                 // Only restore a selection confirmed as ours. A rejected
@@ -811,7 +950,7 @@ extension DictationDestination {
 
     @MainActor private func restoreCaret(sessionActive: @MainActor () -> Bool) {
         guard sessionActive(), unchanged(initialSelection), sessionActive() else { return }
-        var caret = CFRange(location: initialSelection.location + initialSelection.length, length: 0)
+        guard var caret = physicalRange(CFRange(location: initialSelection.location + initialSelection.length, length: 0)) else { return }
         if let value = AXValueCreate(.cfRange, &caret) {
             AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, value)
         }
