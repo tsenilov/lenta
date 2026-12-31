@@ -421,7 +421,7 @@ final class DriveStorageTests: XCTestCase {
     @MainActor func testSettingsRetentionWaitsForCompletePagesAndRanksExactDeviceTimestamps() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root); DriveHTTP.handler = nil }
-        let data = try SettingsSnapshot(model: AppModel(testDirectory: root)).data()
+        let data = try SettingsSnapshot(model: AppModel(testDirectory: root, pasteboard: isolatedPasteboard())).data()
         let prefix = "lenta-settings-v1-" + String(repeating: "a", count: 64) + "-"
         let provider = settingsProvider()
         for incomplete in [false, true] {
@@ -464,7 +464,7 @@ final class DriveStorageTests: XCTestCase {
     @MainActor func testRetentionKeepsTheJustUploadedSettingsAfterClockRollback() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root); DriveHTTP.handler = nil }
-        let data = try SettingsSnapshot(model: AppModel(testDirectory: root)).data()
+        let data = try SettingsSnapshot(model: AppModel(testDirectory: root, pasteboard: isolatedPasteboard())).data()
         let prefix = "lenta-settings-v1-" + String(repeating: "a", count: 64) + "-"
         let provider = settingsProvider()
         let uploaded = prefix + "1700000000000.json"
@@ -511,7 +511,7 @@ final class DriveStorageTests: XCTestCase {
             DriveHTTP.handler = nil
         }
         defaults.removeObject(forKey: "settings.backup.last")
-        let model = AppModel(testDirectory: root)
+        let model = AppModel(testDirectory: root, pasteboard: isolatedPasteboard())
         model.automaticSettingsBackups = true
         let provider = settingsProvider()
         var trace: [String] = []
@@ -1000,7 +1000,7 @@ final class DriveStorageTests: XCTestCase {
         _ = try await provider.list()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let snapshot = try SettingsSnapshot(model: AppModel(testDirectory: root)).data()
+        let snapshot = try SettingsSnapshot(model: AppModel(testDirectory: root, pasteboard: isolatedPasteboard())).data()
         let outcome = try await provider.saveSettingsBackup(name: prefix + "1700000000009.json", bytes: snapshot, devicePrefix: prefix, deviceName: "Work Mac")
         XCTAssertEqual(outcome, .saved)
         let lists = queries.filter { $0.httpMethod == "GET" && $0.url?.path.hasSuffix("/files") == true }

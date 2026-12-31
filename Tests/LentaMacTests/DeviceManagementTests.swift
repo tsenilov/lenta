@@ -6,7 +6,7 @@ final class DeviceManagementTests: XCTestCase {
     @MainActor func testHiddenDeviceStillSynchronizesAndVisibilitySurvivesRestart() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let aDir = root.appendingPathComponent("a"), a = AppModel(testDirectory:aDir,deviceID:"a"), b = AppModel(testDirectory:root.appendingPathComponent("b"),deviceID:"b"), cloud = AccountCloud()
+        let aDir = root.appendingPathComponent("a"), a = AppModel(testDirectory:aDir, pasteboard: isolatedPasteboard(),deviceID:"a"), b = AppModel(testDirectory:root.appendingPathComponent("b"), pasteboard: isolatedPasteboard(),deviceID:"b"), cloud = AccountCloud()
         a.provider = cloud; b.provider = cloud; a.auth.connected = true; b.auth.connected = true
         for _ in 0..<3 { await a.synchronize(); await b.synchronize() }
         XCTAssertEqual(a.otherDevices.map(\.id),["b"])
@@ -18,7 +18,7 @@ final class DeviceManagementTests: XCTestCase {
         let id = UUID(); b.change(.insert(ClipContent(kind:.text,text:"Still shared",source:"Test",deviceName:"B",fingerprint:"still")),clip:id); b.change(.favorite(true),clip:id)
         await b.synchronize(); await a.synchronize()
         XCTAssertEqual(a.favoriteCount,1,"Hiding is local navigation, never revocation")
-        let reopened = AppModel(testDirectory:aDir,deviceID:"a")
+        let reopened = AppModel(testDirectory:aDir, pasteboard: isolatedPasteboard(),deviceID:"a")
         XCTAssertTrue(reopened.otherDevices.isEmpty); XCTAssertTrue(reopened.hiddenDeviceIDs.contains("b"))
         try reopened.setDeviceHidden("b",hidden:false); XCTAssertEqual(reopened.otherDevices.map(\.id),["b"])
     }

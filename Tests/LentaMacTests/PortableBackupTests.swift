@@ -31,7 +31,7 @@ final class PortableBackupTests: XCTestCase {
     @MainActor func testExportImmediatelyAfterQueuedEditIncludesAcceptedCard() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = AppModel(testDirectory: root.appendingPathComponent("source"))
+        let source = AppModel(testDirectory: root.appendingPathComponent("source"), pasteboard: isolatedPasteboard())
         let archive = root.appendingPathComponent("queued.lentabackup")
         let password = "Synthetic recovery password"
         let id = UUID()
@@ -45,7 +45,7 @@ final class PortableBackupTests: XCTestCase {
         await fulfillment(of: [done], timeout: 10)
         guard !source.archiveBusy else { return }
         try await export.value
-        let restored = AppModel(testDirectory: root.appendingPathComponent("restored"))
+        let restored = AppModel(testDirectory: root.appendingPathComponent("restored"), pasteboard: isolatedPasteboard())
         try await restored.restoreArchive(from: archive, password: password)
         XCTAssertEqual(restored.replica.clips[id]?.content?.value.text, "Queued before export")
     }
@@ -108,8 +108,8 @@ extension PortableBackupTests {
     @MainActor func testModelRestoreKeepsNewWritesInLiveJournalAndRejectsCorruption() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let source = AppModel(testDirectory:root.appendingPathComponent("source"),deviceID:"source"), targetDirectory = root.appendingPathComponent("target")
-        let target = AppModel(testDirectory:targetDirectory,deviceID:"target"), restored = UUID(), existing = UUID(), after = UUID()
+        let source = AppModel(testDirectory:root.appendingPathComponent("source"), pasteboard: isolatedPasteboard(),deviceID:"source"), targetDirectory = root.appendingPathComponent("target")
+        let target = AppModel(testDirectory:targetDirectory, pasteboard: isolatedPasteboard(),deviceID:"target"), restored = UUID(), existing = UUID(), after = UUID()
         try source.createCollection("Проект")
         source.change(.insert(ClipContent(kind:.text,text:"Recovered",source:"Test",deviceName:"Old",fingerprint:"recover")),clip:restored)
         source.change(.favorite(true),clip:restored); source.change(.collection("Проект"),clip:restored)
@@ -128,7 +128,7 @@ extension PortableBackupTests {
         XCTAssertEqual(target.theme, .system)
         XCTAssertNil(target.collectionCatalog.appearance)
         target.change(.insert(ClipContent(kind:.text,text:"After restore",source:"Test",deviceName:"New",fingerprint:"after")),clip:after)
-        let restarted = AppModel(testDirectory:targetDirectory,deviceID:"target")
+        let restarted = AppModel(testDirectory:targetDirectory, pasteboard: isolatedPasteboard(),deviceID:"target")
         XCTAssertEqual(Set(restarted.replica.visible.map(\.id)),Set([existing,restored,after]),"New writes must land in Journal, never the moved staging URL")
         XCTAssertNil(restarted.fatalError)
     }

@@ -173,8 +173,8 @@ import LentaCore
         }
         UserDefaults.standard.set(false, forKey: "search.ocr.enabled")
         let folder = root.appendingPathComponent("source")
-        let source = AppModel(testDirectory: folder, deviceID: "source")
-        let target = AppModel(testDirectory: root.appendingPathComponent("target"), deviceID: "target")
+        let source = AppModel(testDirectory: folder, pasteboard: isolatedPasteboard(), deviceID: "source")
+        let target = AppModel(testDirectory: root.appendingPathComponent("target"), pasteboard: isolatedPasteboard(), deviceID: "target")
         let id = UUID(), kept = UUID(), purged = UUID(), stale = UUID()
         let content = ClipContent(kind: .image, text: "hidden payload", source: "Fixture", deviceName: "Mac",
                                   fingerprint: "hidden", representations: ["public.png": Data([1])])
@@ -209,7 +209,7 @@ import LentaCore
         XCTAssertEqual(target.replica.visible.map(\.id), [kept])
         XCTAssertTrue(target.replica.clips[id]?.deleted == true)
         XCTAssertTrue(target.replica.purgedOperationIDs.contains(stale))
-        let reopened = AppModel(testDirectory: folder, deviceID: "source")
+        let reopened = AppModel(testDirectory: folder, pasteboard: isolatedPasteboard(), deviceID: "source")
         XCTAssertNil(reopened.textIndex.entries[id])
     }
 }

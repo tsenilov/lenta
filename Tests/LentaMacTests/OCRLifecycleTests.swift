@@ -423,7 +423,7 @@ final class OCRLifecycleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at:root) }
         let previous = UserDefaults.standard.object(forKey:"archive.backup.enabled")
         defer { UserDefaults.standard.set(previous,forKey:"archive.backup.enabled") }
-        let model = AppModel(testDirectory:root), id = UUID()
+        let model = AppModel(testDirectory:root, pasteboard: isolatedPasteboard()), id = UUID()
         model.change(.insert(ClipContent(kind:.text,text:"Keep",source:"Test",deviceName:"Mac",fingerprint:"keep")),clip:id)
         XCTAssertThrowsError(try model.configureArchivePassword("пароль"),"Six Cyrillic characters must not pass a twelve-character minimum")
         try model.configureArchivePassword("Long recovery password"); model.automaticArchiveBackups = true

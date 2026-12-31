@@ -237,7 +237,7 @@ final class OrganizationTests: XCTestCase {
         for item in cases {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            let model = AppModel(testDirectory: root, deviceID: "multi-drop")
+            let model = AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "multi-drop")
             for (i, id) in ids.enumerated() {
                 let clip = ClipContent(kind: .text, text: "Card \(i)", source: "Test", deviceName: "Mac",
                                        copiedAt: Date(timeIntervalSince1970: Double(7 - i)), fingerprint: id.uuidString)
@@ -258,13 +258,13 @@ final class OrganizationTests: XCTestCase {
                 XCTAssertFalse(move(group, to: target))
                 XCTAssertEqual(model.historyOrder, expected)
             }
-            XCTAssertEqual(AppModel(testDirectory: root, deviceID: "multi-drop").orderedHistory.map(\.id), expected)
+            XCTAssertEqual(AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "multi-drop").orderedHistory.map(\.id), expected)
         }
     }
     @MainActor func testFavoriteAndCollectionOrdersSurviveChronologicalViewAndReload() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let m = AppModel(testDirectory: root, deviceID: "sort-scope")
+        let m = AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "sort-scope")
         let ids = (0..<3).map { _ in UUID() }
         for (i, id) in ids.enumerated() {
             m.change(.insert(ClipContent(kind: .text, text: "\(i)", source: "Test", deviceName: "Mac", copiedAt: Date(timeIntervalSince1970: Double(i)), fingerprint: id.uuidString)), clip: id)
@@ -276,7 +276,7 @@ final class OrganizationTests: XCTestCase {
             XCTAssertEqual(m.clips.map(\.id), [ids[0],ids[2],ids[1]])
             m.sortCardsByDate(in: section); XCTAssertEqual(m.clips.map(\.id), [ids[2],ids[1],ids[0]])
             m.restoreManualOrder(in: section); XCTAssertEqual(m.clips.map(\.id), [ids[0],ids[2],ids[1]])
-            let loaded = AppModel(testDirectory: root, deviceID: "sort-scope"); loaded.section = section
+            let loaded = AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "sort-scope"); loaded.section = section
             XCTAssertEqual(loaded.clips.map(\.id), m.clips.map(\.id))
         }
         let snapshot = SettingsSnapshot(model: m)
@@ -286,7 +286,7 @@ final class OrganizationTests: XCTestCase {
         try m.clearSection("Избранное"); XCTAssertEqual(m.favoriteCount, 0); XCTAssertEqual(m.replica.visible.count, 3)
         try m.deleteCollection("Project"); XCTAssertFalse(m.collections.contains("Project")); XCTAssertEqual(m.replica.visible.count, 3)
         XCTAssertTrue(m.replica.visible.allSatisfy { $0.collection?.value == "" })
-        XCTAssertFalse(AppModel(testDirectory: root, deviceID: "sort-scope").collections.contains("Project"))
+        XCTAssertFalse(AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "sort-scope").collections.contains("Project"))
     }
     @MainActor func testBinaryContentCannotBePastedAsPlainText() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), pb = NSPasteboard.withUniqueName()
@@ -334,7 +334,7 @@ final class OrganizationTests: XCTestCase {
     @MainActor func testSettingsBackupIsPortableAndDoesNotContainSecretsOrHistory() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let m = AppModel(testDirectory: root), data = try SettingsSnapshot(model: m).data()
+        let m = AppModel(testDirectory: root, pasteboard: isolatedPasteboard()), data = try SettingsSnapshot(model: m).data()
         let decoded = try SettingsSnapshot.decode(data); XCTAssertEqual(decoded.retentionDays, m.retentionDays)
         XCTAssertEqual(decoded.mouseSpeed, m.mouse.speed)
         XCTAssertEqual(decoded.mouseMinimumStep, m.mouse.minimumStep)
@@ -352,7 +352,7 @@ final class OrganizationTests: XCTestCase {
     @MainActor func testSettingsSnapshotAllowsUUIDAcrossShelvesButRejectsWithinShelfDuplicate() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let m = AppModel(testDirectory: root)
+        let m = AppModel(testDirectory: root, pasteboard: isolatedPasteboard())
         let snapshot = SettingsSnapshot(model: m)
         let sharedID = UUID()
         var valid = snapshot

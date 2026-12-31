@@ -83,7 +83,7 @@ final class LibraryToolsTests: XCTestCase {
     @MainActor func testLateSequenceCompletionAfterRestartKeepsNewOccurrence() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:directory) }
-        let model = AppModel(testDirectory:directory), id = UUID()
+        let model = AppModel(testDirectory:directory, pasteboard: isolatedPasteboard()), id = UUID()
         model.change(.insert(ClipContent(kind:.text,text:"Keep",source:"Test",deviceName:"Mac",fingerprint:"keep")),clip:id)
         let old = try XCTUnwrap(model.prepareNextSequenceEntry())
         model.restartPasteSequence(); let current = try XCTUnwrap(model.prepareNextSequenceEntry())
@@ -93,7 +93,7 @@ final class LibraryToolsTests: XCTestCase {
     @MainActor func testEmptySequenceStartsWhenHistoryFirstBecomesAvailable() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = AppModel(testDirectory: directory)
+        let model = AppModel(testDirectory: directory, pasteboard: isolatedPasteboard())
 
         XCTAssertNil(model.prepareNextSequenceEntry())
         XCTAssertFalse(model.sequenceStarted)
@@ -116,7 +116,7 @@ final class LibraryToolsTests: XCTestCase {
     @MainActor func testNonemptySequenceRemainsExhaustedAfterAllEntriesArePruned() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = AppModel(testDirectory: directory)
+        let model = AppModel(testDirectory: directory, pasteboard: isolatedPasteboard())
 
         let first = UUID()
         model.change(.insert(ClipContent(kind: .text, text: "First", source: "Test", deviceName: "Mac", fingerprint: "first")), clip: first)
@@ -167,7 +167,7 @@ final class LibraryToolsTests: XCTestCase {
         model.filter = ClipFilter(); XCTAssertEqual(model.clips.count, 2)
         model.query = "First"; XCTAssertEqual(model.clips.map(\.id), [a])
         model.query = ""; model.change(.delete, clip: a); XCTAssertEqual(model.clips.count, 1, "Cached search invalidates after mutation")
-        let reloaded = AppModel(testDirectory: directory); reloaded.section = "Избранное"; XCTAssertEqual(reloaded.clips.map(\.id), [c])
+        let reloaded = AppModel(testDirectory: directory, pasteboard: isolatedPasteboard()); reloaded.section = "Избранное"; XCTAssertEqual(reloaded.clips.map(\.id), [c])
     }
 }
 
@@ -177,7 +177,7 @@ extension LibraryToolsTests {
         let old = UserDefaults.standard.object(forKey: "search.ocr.enabled")
         defer { try? FileManager.default.removeItem(at: directory); UserDefaults.standard.set(old, forKey: "search.ocr.enabled") }
         UserDefaults.standard.set(false, forKey: "search.ocr.enabled")
-        let model = AppModel(testDirectory: directory), id = UUID()
+        let model = AppModel(testDirectory: directory, pasteboard: isolatedPasteboard()), id = UUID()
         let image = NSImage(size: NSSize(width: 600, height: 120)); image.lockFocus()
         NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 600, height: 120).fill()
         ("LENTA SEARCH 7429" as NSString).draw(at: NSPoint(x: 20, y: 35), withAttributes: [.font:NSFont.boldSystemFont(ofSize: 42), .foregroundColor:NSColor.black])
@@ -206,7 +206,7 @@ extension LibraryToolsTests {
     @MainActor func testBatchCollectionUsesRenamedIdentityAndSurvivesRestart() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let model = AppModel(testDirectory:root,deviceID:"batch"), ids = (0..<30).map { _ in UUID() }
+        let model = AppModel(testDirectory:root, pasteboard: isolatedPasteboard(),deviceID:"batch"), ids = (0..<30).map { _ in UUID() }
         for id in ids { model.change(.insert(ClipContent(kind:.text,text:id.uuidString,source:"Test",deviceName:"Mac",fingerprint:id.uuidString)),clip:id) }
         try model.createCollection("Original",select:false)
         try model.renameCollection("Original",to:"Renamed")
@@ -215,13 +215,13 @@ extension LibraryToolsTests {
         XCTAssertTrue(model.marked.isEmpty)
         XCTAssertTrue(ids.allSatisfy { model.replica.clips[$0]?.collection?.value == identity })
         XCTAssertEqual(model.collections,["Renamed"])
-        let reopened = AppModel(testDirectory:root,deviceID:"batch"); reopened.section = "Renamed"
+        let reopened = AppModel(testDirectory:root, pasteboard: isolatedPasteboard(),deviceID:"batch"); reopened.section = "Renamed"
         XCTAssertEqual(Set(reopened.clips.map(\.id)),Set(ids))
     }
     @MainActor func testBatchWriteFailureKeepsSelectionAndExistingJournal() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let model = AppModel(testDirectory:root,deviceID:"batch"), a = UUID(), b = UUID()
+        let model = AppModel(testDirectory:root, pasteboard: isolatedPasteboard(),deviceID:"batch"), a = UUID(), b = UUID()
         for id in [a,b] { model.change(.insert(ClipContent(kind:.text,text:"Keep",source:"Test",deviceName:"Mac",fingerprint:id.uuidString)),clip:id) }
         let journal = root.appendingPathComponent("Local/Journal"), parked = root.appendingPathComponent("SavedJournal")
         try FileManager.default.moveItem(at:journal,to:parked)
@@ -231,7 +231,7 @@ extension LibraryToolsTests {
         XCTAssertEqual(model.marked,Set([a,b])); XCTAssertNotNil(model.error)
         XCTAssertEqual(model.favoriteCount,0); XCTAssertEqual(model.replica.visible.count,2)
         try FileManager.default.removeItem(at:journal); try FileManager.default.moveItem(at:parked,to:journal)
-        let reopened = AppModel(testDirectory:root,deviceID:"batch")
+        let reopened = AppModel(testDirectory:root, pasteboard: isolatedPasteboard(),deviceID:"batch")
         XCTAssertEqual(reopened.replica.visible.count,2); XCTAssertEqual(reopened.favoriteCount,0)
     }
 }
@@ -241,7 +241,7 @@ extension LibraryToolsTests {
     @MainActor func testCompoundSearchAndUnchangedSyncPreserveRevisionButRemoteChangesInvalidate() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
-        let a = AppModel(testDirectory:root.appendingPathComponent("a"),deviceID:"a"), b = AppModel(testDirectory:root.appendingPathComponent("b"),deviceID:"b"), cloud = AccountCloud(), id = UUID()
+        let a = AppModel(testDirectory:root.appendingPathComponent("a"), pasteboard: isolatedPasteboard(),deviceID:"a"), b = AppModel(testDirectory:root.appendingPathComponent("b"), pasteboard: isolatedPasteboard(),deviceID:"b"), cloud = AccountCloud(), id = UUID()
         a.provider = cloud; b.provider = cloud; a.auth.connected = true; b.auth.connected = true
         a.change(.insert(ClipContent(kind:.image,text:"Image",source:"Test",deviceName:"Mac",fingerprint:"caption",representations:["public.png":Data([1])],additionalItems:[ClipItem(representations:[:],text:"Hidden caption 4731")])),clip:id)
         a.query = "4731"; XCTAssertEqual(a.clips.map(\.id),[id])

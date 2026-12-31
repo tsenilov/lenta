@@ -360,7 +360,7 @@ final class ClipboardContentTests: XCTestCase {
     @MainActor func testCollectionRenameKeepsIdentityColorManualOrderAndSync() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let a = AppModel(testDirectory: root.appendingPathComponent("a"), deviceID: "a"), b = AppModel(testDirectory: root.appendingPathComponent("b"), deviceID: "b")
+        let a = AppModel(testDirectory: root.appendingPathComponent("a"), pasteboard: isolatedPasteboard(), deviceID: "a"), b = AppModel(testDirectory: root.appendingPathComponent("b"), pasteboard: isolatedPasteboard(), deviceID: "b")
         let cloud = AccountCloud(); a.provider = cloud; b.provider = cloud; a.auth.connected = true; b.auth.connected = true
         let ids = [UUID(), UUID()]
         for id in ids { a.change(.insert(ClipContent(kind: .text, text: id.uuidString, source: "Test", deviceName: "Mac", fingerprint: id.uuidString)), clip: id); a.change(.collection("Проект"), clip: id) }
@@ -375,7 +375,7 @@ final class ClipboardContentTests: XCTestCase {
         await b.synchronize(); await a.synchronize(); await b.synchronize(); await a.synchronize()
         XCTAssertTrue(b.collections.contains("Рабочее")); XCTAssertFalse(b.collections.contains("Проект"))
         XCTAssertEqual(a.records(in: "Рабочее").count, 3)
-        let reopened = AppModel(testDirectory: root.appendingPathComponent("a"), deviceID: "a"); reopened.section = "Рабочее"
+        let reopened = AppModel(testDirectory: root.appendingPathComponent("a"), pasteboard: isolatedPasteboard(), deviceID: "a"); reopened.section = "Рабочее"
         XCTAssertTrue(reopened.collections.contains("Рабочее")); XCTAssertEqual(reopened.savedOrder(in: "Рабочее"), order)
         XCTAssertThrowsError(try a.renameCollection("Рабочее", to: "История"))
     }

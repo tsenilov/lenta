@@ -107,7 +107,7 @@ final class PerformanceImprovementTests: XCTestCase {
     @MainActor func testIncrementalAppMetadataSeesDeletionAndCollectionChanges() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root, deviceID: "performance"), id = UUID()
+        let model = AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: "performance"), id = UUID()
         _ = model.library
         let saved = await model.changeAsync(.insert(ClipContent(kind: .text, text: "A", source: "Test", deviceName: "Mac", fingerprint: "a")), clip: id)
         XCTAssertTrue(saved); XCTAssertEqual(model.library.visible.map(\.id), [id])
@@ -124,7 +124,7 @@ final class PerformanceImprovementTests: XCTestCase {
     @MainActor func testRejectedCloudBackupCannotReleaseTheActiveArchive() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = AppModel(testDirectory: directory), cloud = PausedArchiveCloud()
+        let model = AppModel(testDirectory: directory, pasteboard: isolatedPasteboard()), cloud = PausedArchiveCloud()
         model.provider = cloud
         model.auth.connected = true
         let id = UUID()
@@ -155,7 +155,7 @@ final class PerformanceImprovementTests: XCTestCase {
     @MainActor func testBusyArchiveRejectsBeforeWaitingForEditsThatNeedItsLock() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root), id = UUID()
+        let model = AppModel(testDirectory: root, pasteboard: isolatedPasteboard()), id = UUID()
         model.change(.insert(ClipContent(kind: .text, text: "Keep", source: "Test", deviceName: "Mac", fingerprint: "keep")), clip: id)
         let cloud = PausedArchiveCloud()
         model.provider = cloud; model.auth.connected = true
@@ -186,7 +186,7 @@ final class PerformanceImprovementTests: XCTestCase {
     @MainActor func testTerminationWaitsOnlyForAcceptedLocalWritesAndRejectsNewEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let model = AppModel(testDirectory: root), id = UUID()
+        let model = AppModel(testDirectory: root, pasteboard: isolatedPasteboard()), id = UUID()
         model.change(.insert(ClipContent(kind: .text, text: "Keep", source: "Test", deviceName: "Mac", fingerprint: "keep")), clip: id)
         XCTAssertFalse(model.hasPendingWrites)
         model.requestChange(.favorite(true), clip: id)
@@ -195,7 +195,7 @@ final class PerformanceImprovementTests: XCTestCase {
         model.requestChange(.delete, clip: id)
         await model.prepareForTermination()
         XCTAssertFalse(model.hasPendingWrites)
-        let reopened = AppModel(testDirectory: root, deviceID: model.deviceID)
+        let reopened = AppModel(testDirectory: root, pasteboard: isolatedPasteboard(), deviceID: model.deviceID)
         XCTAssertTrue(reopened.replica.clips[id]!.isFavorite)
         XCTAssertFalse(reopened.replica.clips[id]!.deleted)
     }
