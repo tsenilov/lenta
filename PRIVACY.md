@@ -142,6 +142,11 @@ per Mac after cleanup. Protected Drive backups are not deleted automatically.
 Local export uses a separately password-protected settings file. Older JSON
 backups remain readable. New full archives omit the payloads and titles of
 deleted cards and retain deletion markers.
+After a switch from protected to standard sync, Lenta keeps an encrypted local
+list of card IDs selected for standard Drive archives. It contains no card text
+or titles. The list is scoped to the account, device and conversion. It lets
+later archives include deletion markers for those cards without including the
+earlier protected history. Older archives may lack these markers.
 
 ## Previews and file transfers
 

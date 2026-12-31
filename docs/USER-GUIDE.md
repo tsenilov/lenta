@@ -493,6 +493,10 @@ For a new full archive, enter and confirm a separate password of at least
 12 characters and at most 1024 UTF-8 bytes. Keep it safe. To restore, choose
 a local or Drive backup, enter the password once and confirm the merge.
 This Mac keeps its settings. New archives retain deletion markers without deleted payloads.
+After switching from a protected group to standard sync, use the latest full
+Drive backup from this Mac. Starting with 0.5.64, Lenta tracks cards included in
+these backups so that later copies can record their deletion. Merging older
+copies may bring back cards deleted before this tracking began.
 
 If history changes during preparation, restore stops and asks you to pause
 recording and retry. A pending recovery error may require restarting Lenta;
