@@ -20,11 +20,16 @@ public struct ArchiveManifest: Codable, Sendable {
     public var catalog: Data
     public var settings: Data
     public var devices: Data
+    /// Previously backed-up ordinary cards erased by a peer. Carry only the
+    /// card identities, never the other device's journal or protected IDs.
+    public var removedCards: Set<UUID>?
     public init(operationCount: Int, catalog: Data, settings: Data, devices: Data) {
         self.operationCount = operationCount; self.catalog = catalog; self.settings = settings; self.devices = devices
     }
     public func validate() throws {
-        guard version == 1, (0...100_000).contains(operationCount), catalog.count <= 1_000_000,
+        guard (version == 1 && removedCards == nil) || (version == 2 && removedCards?.isEmpty == false),
+              (0...100_000).contains(operationCount),
+              (removedCards?.count ?? 0) <= 100_000 - operationCount, catalog.count <= 1_000_000,
               settings.count <= 4_000_000, devices.count <= 1_000_000, createdAt.timeIntervalSince1970.isFinite else { throw HistoryError.oversizedRecord }
     }
 }
@@ -148,7 +153,7 @@ public enum StreamingArchive {
             let bytes = try frame(from: input, cipher: cipher, maximum: maximumManifestFrameBytes)
             let manifest = try JSONDecoder().decode(ArchiveManifest.self, from: bytes)
             try manifest.validate()
-            guard manifest.operationCount == 0, manifest.catalog.isEmpty, manifest.devices.isEmpty,
+            guard manifest.operationCount == 0, manifest.removedCards == nil, manifest.catalog.isEmpty, manifest.devices.isEmpty,
                   !manifest.settings.isEmpty else { throw HistoryError.invalidOperation }
             try finish(input, cipher: cipher, count: 0)
             return manifest.settings

@@ -6,4 +6,5 @@ Lenta 0.5.64 · macOS 14+ · Apple Silicon and Intel
 • Settings use fewer borders. A single switch sorts history by date and preserves your manual order.
 • Settings search reflects available Google Drive actions. Letters assigned to paste shortcuts still work when typing a search query.
 • Offline edits to deleted cards no longer put their contents or old titles back in the sync queue.
+• After switching to standard sync, new Drive backups can record deletions made on other Macs. Restore these backups with Lenta 0.5.64 or later.
 • On macOS 27.3 and later, mouse wheel processing checks the full process list less often.

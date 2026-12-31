@@ -27,6 +27,17 @@ struct ConvertedArchiveIndex: Sendable {
         return Self(key: key, clips: clips)
     }
 
+    func peerDeletions(in replica: Replica) -> Set<UUID> {
+        var deleted = Set<UUID>()
+        for op in replica.operations.values where op.stamp.device != replica.device && clips.contains(op.clipID) {
+            switch op.change {
+            case .delete, .purge: deleted.insert(op.clipID)
+            default: break
+            }
+        }
+        return deleted
+    }
+
     /// Persist before any remote write whose outcome may be unknown.
     @MainActor func remember(_ operations: [HistoryOperation], in store: any SecretStore) async throws {
         let bytes = try await Task.detached(priority: .utility) { () throws -> Data? in

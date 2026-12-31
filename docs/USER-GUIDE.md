@@ -497,6 +497,9 @@ After switching from a protected group to standard sync, use the latest full
 Drive backup from this Mac. Starting with 0.5.64, Lenta tracks cards included in
 these backups so that later copies can record their deletion. Merging older
 copies may bring back cards deleted before this tracking began.
+When another Mac deletes a card from one of these backups, restoring a new
+backup with that deletion marker requires Lenta 0.5.64 or later. This version
+continues to read older backups.
 
 If history changes during preparation, restore stops and asks you to pause
 recording and retry. A pending recovery error may require restarting Lenta;

@@ -3978,7 +3978,7 @@ import UniformTypeIdentifiers
         let conversion = try enrollment == .simple ? enrollmentContext?.account.recordedConversion() : nil
         let generation = auth.generation
         var index: ConvertedArchiveIndex?
-        if let conversion, conversion.cutoff > 0, protected == nil {
+        if let conversion, protected == nil {
             guard let account = auth.revisionScope else { throw HistoryError.invalidOperation }
             index = try await ConvertedArchiveIndex.load(store: secrets, account: account, device: deviceID,
                                                          conversion: conversion)
@@ -4060,13 +4060,23 @@ import UniformTypeIdentifiers
                                        settings: try protected.settingsProjection(model: self).data(),
                                        devices: try JSONEncoder().encode([SyncDevice(id: deviceID, name: deviceName)]))
         } else if let simpleConversion {
-            guard let session, simpleConversion.cutoff == 0 || index != nil else { throw HistoryError.invalidOperation }
-            let eligible = try simpleHistoryFilter(session, conversion: simpleConversion, archivedClips: index?.clips ?? [])
+            guard let session, let index else { throw HistoryError.invalidOperation }
+            let eligible = try simpleHistoryFilter(session, conversion: simpleConversion, archivedClips: index.clips)
             let catalog = try collectionCatalog.sourceSnapshot(for: deviceID, includeAppearance: false)
             operations = session.replica.operations.values.filter { eligible($0, []) && session.permitsPublication($0) }
-            manifest = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
-                                       settings: try SettingsSnapshot(model: self).data(),
-                                       devices: try JSONEncoder().encode(knownDevices))
+            // The archive is source-scoped. A peer can remove a card
+            // completely, leaving no local purge operation to export.
+            let removed = index.peerDeletions(in: session.replica)
+            var snapshot = ArchiveManifest(operationCount: operations.count, catalog: try catalog.canonicalSourceData(for: deviceID),
+                                           settings: try SettingsSnapshot(model: self).data(),
+                                           devices: try JSONEncoder().encode(knownDevices))
+            if !removed.isEmpty {
+                // Older readers must reject this copy rather than silently
+                // ignoring deletion evidence they do not understand.
+                snapshot.version = 2
+                snapshot.removedCards = removed
+            }
+            manifest = snapshot
         } else {
             operations = Array(replica.operations.values)
             manifest = ArchiveManifest(operationCount: operations.count, catalog: try JSONEncoder().encode(collectionCatalog),
@@ -4089,11 +4099,24 @@ import UniformTypeIdentifiers
         guard let generation = historyKeys?.generation else { throw HistoryError.corruptRecord }
         let before = revision, live = localDirectory.appendingPathComponent(generation.rawValue), cipher = try Vault(rawKey:rawKey)
         do {
-            let prepared = try await PortableBackupFile.stage(from:url,password:password,existingDirectory:live,localKey:rawKey,purgedIDs:replica.purgedOperationIDs)
+            let prepared = try await PortableBackupFile.stage(from: url, password: password, existingDirectory: live,
+                                                              localKey: rawKey, purgedIDs: replica.purgedOperationIDs,
+                                                              prior: replica)
             var keepStaging = false
             defer {
                 // A failed transaction may require this exact directory at startup.
                 if !keepStaging && !ArchiveRestoreTransaction.recoveryRequired(store:secrets, generation:generation) { try? FileManager.default.removeItem(at:prepared.directory) }
+            }
+            try Task.checkCancellation()
+            guard before == revision else { throw LentaError.message(L10n.tr("История изменилась во время подготовки. Рабочие записи сохранены; повторите восстановление после паузы записи.")) }
+            // Work only on the staged journal. A previously interrupted
+            // local purge still belongs to the live sync writer.
+            let staged = try await HistorySession.openForRestore(device: deviceID, directory: prepared.directory,
+                                                                 cipher: cipher)
+            for id in prepared.manifest.removedCards ?? [] where replica.clips[id]?.deleted != true {
+                try Task.checkCancellation()
+                try await staged.changeAsync(.delete, clipID: id)
+                try await staged.purgeAsync(id)
             }
             try Task.checkCancellation()
             guard before == revision else { throw LentaError.message(L10n.tr("История изменилась во время подготовки. Рабочие записи сохранены; повторите восстановление после паузы записи.")) }
@@ -4108,9 +4131,7 @@ import UniformTypeIdentifiers
             guard devices.count <= 1000, devices.allSatisfy(\.valid), Set(devices.map(\.id)).count == devices.count else { throw LentaError.message(L10n.tr("Повреждён список устройств в архиве.")) }
             let mergedDevices = Array(Dictionary((devices+knownDevices).map { ($0.id,$0) },uniquingKeysWith:{ _,local in local }).values)
             guard mergedDevices.count <= 1000 else { throw LentaError.message(L10n.tr("После объединения получится слишком много устройств (максимум 1000). Рабочая история сохранена.")) }
-            // Authenticate every local envelope and apply purges in staging before exchange.
-            let staged = try HistorySession(device: deviceID,
-                journal: EncryptedFileJournal(directory: prepared.directory, cipher: cipher), cipher: cipher)
+            let blocked = try ProtectedCloudSync.restoredHistory(in: secrets)
             // An imported backup does not prove that records bearing this
             // Mac's old device ID were authored by its current signing key.
             let previousIDs = Set(replica.operations.keys)
@@ -4118,7 +4139,6 @@ import UniformTypeIdentifiers
             let imported = staged.replica.operations.values.lazy.filter {
                 $0.stamp.device == localWriter && !previousIDs.contains($0.id)
             }.map(\.id)
-            let blocked = try ProtectedCloudSync.restoredHistory(in: secrets)
             let excluded = blocked.union(imported)
             if excluded != blocked {
                 try secrets.set(try ProtectedCloudSync.encode(excluded), account: ProtectedCloudSync.restoredHistoryKey)

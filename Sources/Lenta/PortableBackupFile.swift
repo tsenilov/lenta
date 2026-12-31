@@ -54,7 +54,8 @@ enum PortableBackupFile {
     }
     /// Build a merged encrypted journal beside the active one. The caller must
     /// validate metadata and commit the directory only after this returns.
-    static func stage(from url: URL, password: String, existingDirectory: URL, localKey: Data, purgedIDs: Set<UUID>) async throws -> Staged {
+    static func stage(from url: URL, password: String, existingDirectory: URL, localKey: Data,
+                      purgedIDs: Set<UUID>, prior: Replica? = nil) async throws -> Staged {
         let work = Task.detached(priority:.utility) { () throws -> Staged in
             let header = try StreamingArchive.header(at:url), archiveCipher = try key(password:password,header:header), local = try Vault(rawKey:localKey)
             let staging = existingDirectory.deletingLastPathComponent().appendingPathComponent("Journal-restore-" + UUID().uuidString)
@@ -75,6 +76,15 @@ enum PortableBackupFile {
                         guard try manager.attributesOfItem(atPath:destination.path)[.type] as? FileAttributeType == .typeRegular,
                               try OperationCodec.decode(BoundedFile.read(destination,maximumBytes:OperationCodec.maximumBytes),name:name,cipher:local) == operation else { throw HistoryError.identityCollision }
                     } else {
+                        // Older archives can carry a payload whose operation
+                        // ID was unknown when a newer deletion was restored.
+                        // Preserve all deletion evidence and collision checks.
+                        if prior?.clips[operation.clipID]?.deleted == true {
+                            switch operation.change {
+                            case .delete, .purge: break
+                            default: return
+                            }
+                        }
                         try OperationCodec.encode(operation,cipher:local).write(to:destination,options:.atomic)
                         try manager.setAttributes([.posixPermissions:0o600],ofItemAtPath:destination.path)
                     }

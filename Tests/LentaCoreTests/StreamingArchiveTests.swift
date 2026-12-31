@@ -11,6 +11,22 @@ private struct ArchiveTestCipher: EnvelopeCipher {
     }
 }
 final class StreamingArchiveTests: XCTestCase {
+    func testPeerDeletionEvidenceRequiresAnExplicitManifestVersion() throws {
+        var manifest = ArchiveManifest(operationCount: 0, catalog: Data(), settings: Data(), devices: Data())
+        try manifest.validate()
+        manifest.removedCards = [UUID()]
+        XCTAssertThrowsError(try manifest.validate())
+        manifest.version = 2
+        try manifest.validate()
+        manifest.operationCount = 100_000
+        XCTAssertThrowsError(try manifest.validate())
+        manifest.operationCount = 0
+        manifest.removedCards = []
+        XCTAssertThrowsError(try manifest.validate())
+        manifest.removedCards = nil
+        XCTAssertThrowsError(try manifest.validate())
+    }
+
     func testWriteReleasesRecordTemporariesAndRoundTripsInOrder() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

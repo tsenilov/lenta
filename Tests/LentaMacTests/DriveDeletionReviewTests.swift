@@ -76,7 +76,11 @@ import LentaCore
         try await checkConvertedArchive(synchronizeJournal: false)
     }
 
-    private func checkConvertedArchive(synchronizeJournal: Bool) async throws {
+    func testConvertedArchiveKeepsPeerDeletionInEitherRestoreOrder() async throws {
+        try await checkConvertedArchive(synchronizeJournal: true, peerDeletes: true)
+    }
+
+    private func checkConvertedArchive(synchronizeJournal: Bool, peerDeletes: Bool = false) async throws {
         try await isolated { root in
             let fixture = SimpleAccountSyncTests.DriveFixture()
             let prior = SimpleAccountHTTP.reply
@@ -121,7 +125,24 @@ import LentaCore
 
             // Both markers are newer than the cutoff. Only one belongs in
             // this ordinary backup. The old protected ID must stay private.
-            source.eraseStorageSelection([ordinary.clipID, protectedCard.clipID])
+            if peerDeletes {
+                let peer = model("Peer", in: root, board: isolatedPasteboard())
+                defer { peer.beginTermination() }
+                try peer.auth.completeAccountAuthorization(GoogleTokens(accessToken: "fixture", refreshToken: "fixture",
+                    expiresAt: Date().addingTimeInterval(3600)), accountID: "drive-deletion-fixture")
+                peer.provider = GoogleDriveProvider(auth: peer.auth, session: session, tokenOverride: { "fixture" })
+                await peer.synchronize()
+                XCTAssertNotNil(peer.replica.clips[ordinary.clipID]?.content)
+                XCTAssertNil(peer.replica.clips[protectedCard.clipID])
+                peer.requestChange(.delete, clip: ordinary.clipID)
+                await peer.waitForPendingEdits()
+                await peer.synchronize()
+                XCTAssertFalse(peer.syncFailed, peer.error ?? "")
+                await source.synchronize()
+                source.eraseStorageSelection([protectedCard.clipID])
+            } else {
+                source.eraseStorageSelection([ordinary.clipID, protectedCard.clipID])
+            }
             await source.waitForPendingEdits()
             XCTAssertTrue(source.replica.purgedOperationIDs.contains(ordinary.id))
             XCTAssertTrue(source.replica.purgedOperationIDs.contains(protectedCard.id))
@@ -137,13 +158,42 @@ import LentaCore
             let header = try StreamingArchive.header(at: fresh)
             let cipher = try PortableBackupFile.key(password: password, header: header)
             var records = [HistoryOperation]()
-            _ = try StreamingArchive.read(from: fresh, expectedHeader: header, cipher: cipher) { records.append($0) }
+            let manifest = try StreamingArchive.read(from: fresh, expectedHeader: header, cipher: cipher) { records.append($0) }
             XCTAssertFalse(records.contains { $0.clipID == protectedCard.clipID })
             XCTAssertTrue(records.contains { $0.id == kept.id })
-            XCTAssertTrue(records.contains { op in
-                guard op.clipID == ordinary.clipID, case .purge(let ids) = op.change else { return false }
-                return ids.contains(ordinary.id)
-            }, "Merging a stale archive requires the original purge list")
+            XCTAssertEqual(manifest.version, peerDeletes ? 2 : 1)
+            XCTAssertEqual(manifest.removedCards, peerDeletes ? [ordinary.clipID] : nil)
+            if peerDeletes {
+                XCTAssertFalse(records.contains { $0.stamp.device == "test-Peer" })
+                let previousIDs: Set<UUID>
+                do {
+                    let reverse = model("Reverse", in: root, board: isolatedPasteboard())
+                    defer { reverse.beginTermination() }
+                    try await reverse.restoreArchive(from: fresh, password: password)
+                    previousIDs = Set(reverse.replica.operations.keys)
+                    XCTAssertEqual(reverse.replica.clips[ordinary.clipID]?.deleted, true)
+                }
+                do {
+                    let reopened = model("Reverse", in: root, board: isolatedPasteboard())
+                    defer { reopened.beginTermination() }
+                    XCTAssertFalse(reopened.temporaryStorage)
+                    XCTAssertEqual(Set(reopened.replica.operations.keys), previousIDs)
+                    try await reopened.restoreArchive(from: old, password: password)
+                    XCTAssertEqual(Set(reopened.replica.operations.keys), previousIDs)
+                    XCTAssertEqual(reopened.replica.visible.map(\.id), [kept.clipID])
+                    XCTAssertNil(reopened.replica.operations[ordinary.id])
+                }
+                let after = model("Reverse", in: root, board: isolatedPasteboard())
+                defer { after.beginTermination() }
+                XCTAssertFalse(after.temporaryStorage)
+                XCTAssertEqual(after.replica.visible.map(\.id), [kept.clipID])
+                XCTAssertEqual(Set(after.replica.operations.keys), previousIDs)
+            } else {
+                XCTAssertTrue(records.contains { op in
+                    guard op.clipID == ordinary.clipID, case .purge(let ids) = op.change else { return false }
+                    return ids.contains(ordinary.id)
+                }, "Merging a stale archive requires the original purge list")
+            }
             XCTAssertFalse(records.contains { $0.id == ordinary.id })
 
             try await restored.restoreArchive(from: old, password: password)
@@ -156,6 +206,25 @@ import LentaCore
             try await restored.restoreArchive(from: old, password: password)
             XCTAssertEqual(restored.replica.visible.map(\.id), [kept.clipID])
             XCTAssertNil(restored.replica.operations[ordinary.id])
+        }
+    }
+
+    func testUnrelatedImportDoesNotConsumeAnInterruptedLocalDeletion() async throws {
+        try await isolated { root in
+            let a = model("Live", in: root, board: isolatedPasteboard())
+            let b = model("Archive", in: root, board: isolatedPasteboard())
+            defer { a.beginTermination(); b.beginTermination() }
+            let pending = try insert("Pending local operation", on: a)
+            XCTAssertTrue(a.change(.delete, clip: pending.clipID))
+            let control = try insert("Control", on: b)
+            let file = root.appendingPathComponent("unrelated.lentabackup")
+            let password = "Synthetic backup password"
+            try await b.exportArchive(to: file, password: password)
+            try await a.restoreArchive(from: file, password: password)
+            XCTAssertEqual(a.replica.visible.map(\.id), [control.clipID])
+            XCTAssertEqual(a.replica.clips[pending.clipID]?.deleted, true)
+            XCTAssertNotNil(a.replica.operations[pending.id])
+            XCTAssertFalse(a.replica.purgedOperationIDs.contains(pending.id))
         }
     }
 

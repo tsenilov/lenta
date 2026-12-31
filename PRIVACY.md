@@ -147,6 +147,9 @@ list of card IDs selected for standard Drive archives. It contains no card text
 or titles. The list is scoped to the account, device and conversion. It lets
 later archives include deletion markers for those cards without including the
 earlier protected history. Older archives may lack these markers.
+When a different Mac deletes one of those cards, the encrypted archive
+manifest records the card ID. It omits the other Mac’s operation log. Copies
+with this additional field require Lenta 0.5.64 or later to restore.
 
 ## Previews and file transfers
 

@@ -359,11 +359,23 @@ private extension HistoryOperation {
 
     package static func open(device: String, directory: URL, cipher: any EnvelopeCipher) async throws
         -> (session: HistorySession, library: LibrarySnapshot) {
+        try await load(device: device, directory: directory, cipher: cipher) { LibrarySnapshot(replica: $0) }
+    }
+
+    // Staging is never displayed. Avoid building a second full search and
+    // collection index for a journal that will be moved after validation.
+    package static func openForRestore(device: String, directory: URL, cipher: any EnvelopeCipher) async throws -> HistorySession {
+        try await load(device: device, directory: directory, cipher: cipher) { _ in () }.session
+    }
+
+    private static func load<Projection: Sendable>(device: String, directory: URL, cipher: any EnvelopeCipher,
+                                                   project: @escaping @Sendable (Replica) -> Projection) async throws
+        -> (session: HistorySession, library: Projection) {
         let journal = try EncryptedFileJournal(directory: directory, cipher: cipher)
         let records = try await journal.initialRecords()
         let (replay, library) = try await Task.detached(priority: .userInitiated) {
             let state = try Self.replay(records, device: device, fullyEnumerated: true)
-            return (state, LibrarySnapshot(replica: state.replica))
+            return (state, project(state.replica))
         }.value
         try Task.checkCancellation()
         let session = HistorySession(replay: replay, journal: journal, cipher: cipher)
