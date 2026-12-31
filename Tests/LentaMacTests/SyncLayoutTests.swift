@@ -180,6 +180,36 @@ import XCTest
             XCTAssertEqual(actions.contains(L10n.tr("Подключиться снова")), state == "disconnected", name)
             XCTAssertEqual(rendered.contains { $0.label == L10n.tr("Сохранить имя Mac") }, state != "disconnected", name)
             XCTAssertEqual(actions.contains(L10n.tr("Синхронизировать сейчас")), state == "devices" || state == "offline", name)
+            for key in ["Войти через Google", "Выйти из Google", "Переподключить Google Drive…",
+                        "Синхронизировать сейчас", "Доверять этой папке", "Подключиться снова", "Сохранить имя Mac"] {
+                let row = L10n.tr(key)
+                let indexed = try XCTUnwrap(SettingsDestination.results(key).first { $0.page == .sync && $0.row == row })
+                let resolved = preferences.resolveSearchResult(indexed)
+                XCTAssertEqual(resolved != nil, rendered.contains { $0.label == row }, "\(name) · \(key)")
+                if let resolved {
+                    XCTAssertTrue(rendered.contains(try XCTUnwrap(resolved.rowID)), "\(name) · \(key)")
+                }
+            }
+            let retry = try XCTUnwrap(SettingsDestination.results(L10n.tr("Повторить")).first {
+                $0.page == .sync && $0.row == L10n.tr("Синхронизировать сейчас")
+            })
+            for key in ["Синхронизировать конкретную папку…", "Подключить с выбором папки…"] {
+                let indexed = try XCTUnwrap(SettingsDestination.results(key).first { $0.page == .sync && $0.row == L10n.tr(key) })
+                let resolved = preferences.resolveSearchResult(indexed)
+                if state == "sign-in" || state == "signing-in" {
+                    XCTAssertEqual(resolved != nil, key == "Подключить с выбором папки…", name)
+                } else {
+                    XCTAssertEqual(resolved?.row, L10n.tr("Папка Google Drive"), name)
+                }
+                if let resolved { XCTAssertTrue(rendered.contains(try XCTUnwrap(resolved.rowID)), name) }
+            }
+            if state == "offline" || state == "devices" {
+                let match = try XCTUnwrap(preferences.resolveSearchResult(retry))
+                XCTAssertEqual(match.row, retry.row)
+                XCTAssertEqual(match.label, state == "offline" ? L10n.tr("Повторить") : L10n.tr("Синхронизировать сейчас"))
+            } else {
+                XCTAssertNil(preferences.resolveSearchResult(retry))
+            }
             XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1, name)
             XCTAssertGreaterThan(anchor.bounds.height, 0, name)
             XCTAssertGreaterThan(scroll.contentView.bounds.width, 300, name)

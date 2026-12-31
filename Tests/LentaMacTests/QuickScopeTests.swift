@@ -155,6 +155,34 @@ final class QuickScopeTests: XCTestCase {
         XCTAssertEqual(delivered, [.paste, .paste])
     }
 
+    @MainActor func testLocalPasteBindingsDoNotConsumeSearchTyping() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keys = KeyboardShortcuts(defaults: defaults)
+        let editor = NSTextView()
+        let modified: NSEvent.ModifierFlags = [.command, .option]
+        for flags in [NSEvent.ModifierFlags(), .shift, modified] {
+            let binding = KeyBinding(code: 0, modifiers: flags.rawValue, key: "A")
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: "ф", charactersIgnoringModifiers: "ф",
+                isARepeat: false, keyCode: 0))
+            try keys.set(binding, for: .plainPaste)
+            XCTAssertTrue(SearchEditor.allowsPaste(binding, editing: false))
+            XCTAssertEqual(QuickCommand.resolve(event, shortcuts: keys), .plain)
+            let active = flags == modified
+            XCTAssertEqual(SearchEditor.allowsPaste(binding, editing: true), active)
+            XCTAssertEqual(QuickCommand.plainPasteKey(keys, editing: true), active ? binding : nil)
+            XCTAssertEqual(QuickCommand.resolve(event, shortcuts: keys, editor: editor), active ? .plain : nil)
+            XCTAssertNil(QuickCommand.resolve(event, shortcuts: keys, editor: editor, choosingScope: true))
+        }
+        XCTAssertTrue(SearchEditor.allowsPaste(ShortcutAction.paste.initial, editing: true))
+        XCTAssertTrue(SearchEditor.allowsPaste(ShortcutAction.plainPaste.initial, editing: true))
+        let enter = KeyBinding(code: 76, modifiers: 0, key: "↵")
+        try keys.set(enter, for: .plainPaste)
+        XCTAssertNil(QuickCommand.plainPasteKey(keys, editing: true))
+    }
+
     @MainActor func testPreviewAndPlainPasteUsePhysicalKeys() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

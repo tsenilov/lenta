@@ -534,6 +534,7 @@ final class ClipboardPanel: NSPanel {
                 if let selected = self.model.focusedClip { self.model.previewRequested?(selected, self.model.highlightQuery(for: selected)) }; return nil
             }
             for action in [ShortcutAction.paste, .plainPaste] where shortcuts.binding(action).matches(event) {
+                guard SearchEditor.allowsPaste(shortcuts.binding(action), editing: editingText) else { return event }
                 guard SearchEditor.isCurrent(searchEditor, query: self.model.query) else { return nil }
                 if !event.isARepeat { self.pasteSelected(plain: action == .plainPaste) }; return nil
             }

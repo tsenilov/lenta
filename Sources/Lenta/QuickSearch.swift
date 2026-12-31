@@ -162,6 +162,13 @@ enum RecordingPause {
 // The field editor can contain the next keystroke before SwiftUI publishes it.
 // Only gate result commands. Marked input still belongs to the input method.
 @MainActor enum SearchEditor {
+    // Local shelf bindings may use ordinary keys. While typing, keep those
+    // keys (including Shift + a letter) available to the field editor.
+    static func allowsPaste(_ key: KeyBinding, editing: Bool) -> Bool {
+        !editing || [36, 76].contains(key.code) ||
+            !key.flags.intersection([.command, .control, .option]).isEmpty
+    }
+
     static func isCurrent(_ editor: NSTextView?, query: String) -> Bool {
         guard let editor else { return true }
         return !editor.hasMarkedText() && editor.string == query
@@ -287,6 +294,13 @@ enum QuickCommand: Equatable {
         }
     }
 
+    @MainActor static func plainPasteKey(_ shortcuts: KeyboardShortcuts, editing: Bool) -> KeyBinding? {
+        let key = shortcuts.binding(.plainPaste)
+        // Bare Return always pastes the original. Space always types a space.
+        if key.flags.isEmpty && [36, 76, 49].contains(key.code) { return nil }
+        return SearchEditor.allowsPaste(key, editing: editing) ? key : nil
+    }
+
     @MainActor static func resolve(_ event: NSEvent, shortcuts: KeyboardShortcuts,
                                    editor: NSTextView? = nil, choosingScope: Bool = false) -> Self? {
         guard editor?.hasMarkedText() != true else { return nil }
@@ -297,8 +311,8 @@ enum QuickCommand: Equatable {
         }
         let bare = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         if bare && [36, 76].contains(event.keyCode) { return .paste }
-        if bare && event.keyCode == 49 { return nil }
-        if shortcuts.binding(.plainPaste).matches(event) { return .plain }
+        if choosingScope || (bare && event.keyCode == 49) { return nil }
+        if plainPasteKey(shortcuts, editing: editor != nil)?.matches(event) == true { return .plain }
         if previewKey.matches(event) && previewAvailable(shortcuts) { return .preview }
         return nil
     }
@@ -689,9 +703,9 @@ struct QuickSearchView: View {
 
     private func footer(_ input: Request, pending: Bool) -> some View {
         let current = pending ? nil : selection.rows.first { $0.id == selection.id }?.content?.value
-        let plain = model.shortcuts.binding(.plainPaste)
+        let plain = QuickCommand.plainPasteKey(model.shortcuts, editing: focused == .query)
         let hint = Self.commandHint(for: current, preview: QuickCommand.previewAvailable(model.shortcuts),
-                                    plainKey: plainPaste == nil ? nil : plain.title)
+                                    plainKey: plainPaste == nil ? nil : plain?.title)
         return HStack {
             if input.allWords {
                 Text(L10n.tr("Все слова"))

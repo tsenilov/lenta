@@ -233,20 +233,31 @@ struct PreferencesView: View {
         if item.page == .data, model.needsBackupConnection,
            item.row == L10n.tr("Копии на Google Drive…") || item.row == L10n.tr("Создать копию сейчас") {
             let awaiting = auth.signingIn || model.reconnectingGoogleDrive
-            let canSignIn = auth.configured && !awaiting && auth.signInBlock == nil && !model.temporaryStorage
-            let action = canSignIn ? L10n.tr("Войти через Google") : nil
+            let action = primaryDriveAction.searchRow
             let reason = awaiting ? L10n.tr("Ожидаем подтверждение в браузере") : L10n.tr("Сначала подключите Google Drive.")
             return SettingsDestination(page: .sync, heading: "Google Drive", label: action ?? "Google Drive",
                                        row: action, reason: reason)
         }
         guard item.page == .sync else { return item }
-        let accountVisible = auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive
-        if item.row == L10n.tr("Выйти из Google") && !accountVisible { return nil }
-        if item.row == L10n.tr("Переподключить Google Drive…") &&
-            (!accountVisible || !model.canUseGoogleDrive || model.simpleDeviceDisconnected) { return nil }
-        if item.row == L10n.tr("Войти через Google") && (auth.connected || !auth.configured || auth.signingIn) { return nil }
-        if item.heading == L10n.tr("Папка Google Drive") && inlineFolder {
-            return SettingsDestination(page: .sync, heading: "Google Drive", label: item.heading, row: item.heading)
+        if item.heading == "Google Drive", let row = item.row {
+            let accountVisible = auth.connected && !auth.signingIn && !model.reconnectingGoogleDrive
+            if row == L10n.tr("Выйти из Google") { return accountVisible ? item : nil }
+            if row == L10n.tr("Переподключить Google Drive…") {
+                return accountVisible && model.canUseGoogleDrive && !model.simpleDeviceDisconnected ? item : nil
+            }
+            guard row == primaryDriveAction.searchRow else { return nil }
+            if row == L10n.tr("Синхронизировать сейчас") {
+                return SettingsDestination(page: .sync, heading: item.heading, label: driveSyncActionTitle, row: row)
+            }
+        }
+        if item.row == L10n.tr("Сохранить имя Mac") && model.simpleDeviceDisconnected { return nil }
+        if item.heading == L10n.tr("Папка Google Drive") {
+            if inlineFolder {
+                return SettingsDestination(page: .sync, heading: "Google Drive", label: item.heading, row: item.heading)
+            }
+            if item.row == L10n.tr("Подключить с выбором папки…") && model.canUseGoogleDrive { return nil }
+            if item.row == L10n.tr("Синхронизировать конкретную папку…") &&
+                (!model.canUseGoogleDrive || model.syncEnrollment == .simple) { return nil }
         }
         let protection = L10n.tr("Защищённая синхронизация")
         guard item.heading == protection || item.heading == L10n.tr("Устройства Ленты") else { return item }
@@ -588,22 +599,53 @@ struct PreferencesView: View {
         }.onDisappear { retention.cancel(); confirmCleanup = false }
     }
 
+    // The search index and the visible primary control must follow the same
+    // account state, including transient states with no searchable action.
+    private enum DriveAction {
+        case signingIn, migrating, temporaryStorage, blocked(String), disconnected
+        case recovery(GoogleOAuth.RecoveryScope), consent, join(String), sync, signIn, unavailable
+
+        var searchRow: String? {
+            switch self {
+            case .disconnected: return L10n.tr("Подключиться снова")
+            case .consent: return L10n.tr("Доверять этой папке")
+            case .sync: return L10n.tr("Синхронизировать сейчас")
+            case .signIn: return L10n.tr("Войти через Google")
+            default: return nil
+            }
+        }
+    }
+
+    private var primaryDriveAction: DriveAction {
+        if auth.signingIn || model.reconnectingGoogleDrive { return .signingIn }
+        if model.changingDriveLocation { return .migrating }
+        if model.temporaryStorage { return .temporaryStorage }
+        if let block = auth.signInBlock { return .blocked(block.message) }
+        if model.simpleDeviceDisconnected { return .disconnected }
+        if let recovery = model.googleRecoveryRequired { return .recovery(recovery) }
+        guard auth.connected else { return auth.configured ? .signIn : .unavailable }
+        if model.sharedFolderNeedsConsent { return .consent }
+        if let pending = model.pendingDriveLocation, pending.folderID != nil { return .join(pending.name) }
+        return .sync
+    }
+
     @ViewBuilder private var driveAction: some View {
-        if auth.signingIn || model.reconnectingGoogleDrive {
+        switch primaryDriveAction {
+        case .signingIn:
             HStack {
                 ProgressView().controlSize(.small)
                 if auth.signingIn { Button(L10n.tr("Отменить вход")) { auth.cancelSignIn() } }
             }
-        } else if model.changingDriveLocation {
+        case .migrating:
             HStack {
                 ProgressView().controlSize(.small)
                 Button(L10n.tr("Отменить перенос")) { model.cancelDriveMigration() }.disabled(model.committingDriveLocation)
             }
-        } else if model.temporaryStorage {
+        case .temporaryStorage:
             caption(L10n.tr("Вход в Google недоступен, пока Лента использует временное хранилище."))
-        } else if let block = auth.signInBlock {
-            caption(block.message)
-        } else if model.simpleDeviceDisconnected {
+        case .blocked(let message):
+            caption(message)
+        case .disconnected:
             Button {
                 Task {
                     do { try await model.reconnectSimpleDevice() }
@@ -611,24 +653,22 @@ struct PreferencesView: View {
                 }
             } label: { PreferenceActionLabel(title: L10n.tr("Подключиться снова")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Подключиться снова"))
-        } else if let recovery = model.googleRecoveryRequired {
+        case .recovery(let recovery):
             caption(googleRecoveryInstructions(recovery))
             Button { reconnectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Восстановить доступ к Google Drive…")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage)
-        } else if auth.connected {
-            if model.sharedFolderNeedsConsent {
-                Button(L10n.tr("Доверять этой папке")) { Task { await model.approveSharedFolder() } }
-                    .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Доверять этой папке"))
-            } else if let pending = model.pendingDriveLocation, pending.folderID != nil {
-                Button { Task { await model.chooseDriveFolder(join: true) } } label: {
-                    PreferenceActionLabel(title: L10n.tr("Подключить «{0}» на этом Mac…", arguments: [pending.name]))
-                }.buttonStyle(.borderedProminent).disabled(googleBusy)
-            } else {
-                Button { Task { await model.synchronize() } } label: {
-                    PreferenceActionLabel(title: driveSyncActionTitle)
-                }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
-            }
-        } else if auth.configured {
+        case .consent:
+            Button(L10n.tr("Доверять этой папке")) { Task { await model.approveSharedFolder() } }
+                .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Доверять этой папке"))
+        case .join(let name):
+            Button { Task { await model.chooseDriveFolder(join: true) } } label: {
+                PreferenceActionLabel(title: L10n.tr("Подключить «{0}» на этом Mac…", arguments: [name]))
+            }.buttonStyle(.borderedProminent).disabled(googleBusy)
+        case .sync:
+            Button { Task { await model.synchronize() } } label: {
+                PreferenceActionLabel(title: driveSyncActionTitle)
+            }.buttonStyle(.borderedProminent).disabled(googleBusy).settingsRow(L10n.tr("Синхронизировать сейчас"))
+        case .signIn:
             if auth.showPreviousAccountHint {
                 caption(L10n.tr("Войдите снова в прежний Google-аккаунт. Локальная история сохранена."))
             } else {
@@ -636,7 +676,7 @@ struct PreferencesView: View {
             }
             Button { connectGoogle() } label: { PreferenceActionLabel(title: L10n.tr("Войти через Google")) }
                 .buttonStyle(.borderedProminent).disabled(googleBusy || model.temporaryStorage).settingsRow(L10n.tr("Войти через Google"))
-        } else {
+        case .unavailable:
             Link(destination: URL(string: "https://github.com/tsenilov/lenta/releases/latest")!) {
                 PreferenceActionLabel(title: L10n.tr("Для входа через Google установите официальную версию Ленты."))
             }
