@@ -357,6 +357,46 @@ final class DictationDestinationTests: XCTestCase {
         }
     }
 
+    func testFinalWebCorrectionRetractsVisibleBreaksInsideOnePhysicalSelection() throws {
+        typealias Destination = DictationDestination
+        let left = "До 🪴[", right = "] После"
+        let context = try XCTUnwrap(Destination.DraftContext(value: left + right,
+                                    caret: .init(location: left.utf16.count, length: 0)))
+        for (prefix, removed, inserted) in [
+            ("Один!\nВторой пример", ".\nТретья строка", ". Третья строка."),
+            ("Один", "!\nВторой пример.\nТретья строка", "! Второй пример. Третья строка."),
+            ("Один", "!\nВторой пример.\nТретья строка", "! Второй пример.\nТретья строка."),
+            ("Первый.\nВторой", "👩🏽‍💻\nТретий", "👩🏽‍💻Третий"),
+            ("Первый", ". \nВторой", ". Второй"),
+            ("Первый.\nВторой", "!\nТретий", "!")
+        ] {
+            let previous = prefix + removed, final = prefix + inserted
+            let value = left + previous + right
+            let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                           text: final, value: value, web: true))
+            XCTAssertEqual(edit.removed, removed)
+            XCTAssertEqual(edit.inserted, inserted)
+            let logical = edit.context.range(for: edit.removed)
+            let physical = try XCTUnwrap(Destination.crossingRange(logical, value: value))
+            XCTAssertEqual(physical.location, (left + prefix).filter { $0 != "\n" }.utf16.count)
+            XCTAssertEqual(physical.length, removed.filter { $0 != "\n" }.utf16.count)
+            XCTAssertEqual(Destination.replacing(logical, in: value, with: edit.inserted,
+                                                 expectedSelection: edit.removed), left + final + right)
+            XCTAssertTrue(edit.context.matches(edit.inserted, value: left + final + right))
+            XCTAssertFalse(edit.context.matches(edit.inserted, value: left + final + final + right))
+        }
+    }
+
+    func testRetractingBreakInNativeEditorKeepsMinimalSelection() throws {
+        typealias Destination = DictationDestination
+        let context = try XCTUnwrap(Destination.DraftContext(value: "", caret: .init(location: 0, length: 0)))
+        let previous = "Первая.\nВторая"
+        let edit = try XCTUnwrap(Destination.DraftEdit(context: context, previous: previous,
+                                                       text: "Первая. Вторая", value: previous, web: false))
+        XCTAssertEqual(edit.removed, "\nВторая")
+        XCTAssertEqual(edit.inserted, " Вторая")
+    }
+
     func testLiveWebBreakNeedsPrintableTextBeforeTheBreak() {
         let preview = DictationDestination.multilineWebPreview
         let first = "Привет, мир"

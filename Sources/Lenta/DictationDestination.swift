@@ -933,10 +933,18 @@ extension DictationDestination {
                     new = b
                 }
             }
-            // Shortening needs a nonempty replacement. A web paragraph
+            // Chromium omits LF from physical ranges. When retracting a
+            // break, include the preceding grapheme on both sides of the
+            // edit so the selection starts inside the previous paragraph.
+            let removesBreak = web && old < previous.endIndex && previous[old] == "\n"
+            // Shortening needs a nonempty replacement. An inserted web
             // break also needs a leading printable character in the same event.
-            let needsLeadingText = multiline && (new == text.endIndex || text[new...].utf8.contains(10))
-            while new > text.startIndex && (new == text.endIndex || (needsLeadingText && text[new].isWhitespace)) {
+            let needsLeadingText = removesBreak || (multiline && (new == text.endIndex || text[new...].utf8.contains(10)))
+            if removesBreak || new == text.endIndex, new > text.startIndex {
+                previous.formIndex(before: &old)
+                text.formIndex(before: &new)
+            }
+            while needsLeadingText, new > text.startIndex, text[new].isWhitespace {
                 previous.formIndex(before: &old)
                 text.formIndex(before: &new)
             }
